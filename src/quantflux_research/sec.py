@@ -16,8 +16,10 @@ from quantflux_research.registry import Source, load_catalog
 from quantflux_research.store import (
     SOURCE_ID,
     SUBMISSIONS_ID,
+    RawPayload,
     Snapshot,
     lake_root,
+    save_archive,
     save_snapshot,
 )
 
@@ -47,6 +49,50 @@ def ingest(
     url = HttpUrl(source.endpoint_template.format(cik=cik))
     if url.scheme != "https" or url.host != source.host:
         raise ValueError("SEC endpoint does not match the catalog host")
+    raw, retrieved_at = _fetch(root, source, url, user_agent, client)
+    archives: list[RawPayload] = []
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("Expected an SEC JSON object")
+    if source.id == SOURCE_ID:
+        if type(payload.get("cik")) is not int or payload["cik"] != int(cik):
+            raise ValueError("SEC Company Facts response has the wrong CIK")
+        if not isinstance(payload.get("facts"), dict):
+            raise ValueError("SEC Company Facts response is missing facts")
+    else:
+        reported_cik = payload.get("cik")
+        if not isinstance(reported_cik, str) or normalize_cik(reported_cik) != cik:
+            raise ValueError("SEC Submissions response has the wrong CIK")
+        accepted = filing_acceptances(payload)
+        entries = payload["filings"].get("files", [])
+        if not isinstance(entries, list):
+            raise ValueError("Invalid SEC Submissions archive index")
+        filenames = []
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(
+                rf"CIK{cik}-submissions-[0-9]+\.json", name
+            ):
+                raise ValueError("Invalid SEC Submissions archive filename")
+            if name in filenames:
+                raise ValueError("Duplicate SEC Submissions archive filename")
+            filenames.append(name)
+        for filename in filenames:
+            archive_url = HttpUrl(f"https://{source.host}/submissions/{filename}")
+            archive_raw, archive_time = _fetch(
+                root, source, archive_url, user_agent, client
+            )
+            merge_acceptances(accepted, acceptance_columns(json.loads(archive_raw)))
+            archives.append(save_archive(root, archive_url, archive_time, archive_raw))
+
+    return save_snapshot(
+        root, cik, url, retrieved_at, raw, source_id=source.id, archives=tuple(archives)
+    )
+
+
+def _fetch(
+    root: Path, source: Source, url: HttpUrl, user_agent: str, client: httpx.Client
+) -> tuple[bytes, datetime]:
     headers = {"User-Agent": user_agent, "Accept-Encoding": "identity"}
 
     root.mkdir(parents=True, exist_ok=True)
@@ -81,21 +127,7 @@ def ingest(
                 )
             )
 
-    payload = json.loads(raw)
-    if not isinstance(payload, dict):
-        raise ValueError("Expected an SEC JSON object")
-    if source.id == SOURCE_ID:
-        if type(payload.get("cik")) is not int or payload["cik"] != int(cik):
-            raise ValueError("SEC Company Facts response has the wrong CIK")
-        if not isinstance(payload.get("facts"), dict):
-            raise ValueError("SEC Company Facts response is missing facts")
-    else:
-        reported_cik = payload.get("cik")
-        if not isinstance(reported_cik, str) or normalize_cik(reported_cik) != cik:
-            raise ValueError("SEC Submissions response has the wrong CIK")
-        filing_acceptances(payload)
-
-    return save_snapshot(root, cik, url, retrieved_at, bytes(raw), source_id=source.id)
+    return bytes(raw), retrieved_at
 
 
 def filing_acceptances(payload: dict) -> dict[str, datetime]:
@@ -103,6 +135,12 @@ def filing_acceptances(payload: dict) -> dict[str, datetime]:
     recent = filings.get("recent") if isinstance(filings, dict) else None
     if not isinstance(recent, dict):
         raise ValueError("SEC Submissions response is missing recent filings")
+    return acceptance_columns(recent)
+
+
+def acceptance_columns(recent: dict) -> dict[str, datetime]:
+    if not isinstance(recent, dict):
+        raise ValueError("Invalid SEC filing columns")
     accessions = recent.get("accessionNumber")
     timestamps = recent.get("acceptanceDateTime")
     if not isinstance(accessions, list) or not isinstance(timestamps, list):
@@ -125,6 +163,14 @@ def filing_acceptances(payload: dict) -> dict[str, datetime]:
         if accepted.setdefault(accession, available_at) != available_at:
             raise ValueError("Conflicting acceptance timestamps for an accession")
     return accepted
+
+
+def merge_acceptances(
+    target: dict[str, datetime], incoming: dict[str, datetime]
+) -> None:
+    for accession, available_at in incoming.items():
+        if target.setdefault(accession, available_at) != available_at:
+            raise ValueError("Conflicting acceptance timestamps for an accession")
 
 
 def main() -> None:

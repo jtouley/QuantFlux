@@ -8,7 +8,12 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from quantflux_research.sec import filing_acceptances, normalize_cik
+from quantflux_research.sec import (
+    acceptance_columns,
+    filing_acceptances,
+    merge_acceptances,
+    normalize_cik,
+)
 from quantflux_research.store import (
     SOURCE_ID,
     SUBMISSIONS_ID,
@@ -82,6 +87,10 @@ def query_fundamentals(
         raise ValueError("No SEC facts for this taxonomy, concept, and unit")
 
     accepted = filing_acceptances(json.loads(read_payload(root, submissions)))
+    for archive in submissions.archives:
+        merge_acceptances(
+            accepted, acceptance_columns(json.loads(read_payload(root, archive)))
+        )
     eligible: dict[tuple[date | None, date, str], Fundamental] = {}
     missing = 0
     for item in items:

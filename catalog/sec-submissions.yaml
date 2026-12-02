@@ -10,7 +10,7 @@ requests_per_second: 10
 rate_limit_scope: shared across SEC requests from all machines
 user_agent_required: true
 refresh: weekdays
-row_grain: One accession in the recent filing history for an issuer.
+row_grain: One accession in the recent or archived filing history for an issuer.
 caveats:
   - The recent filing history is bounded. Older submissions can live in separate archives.
   - Only rows with a valid acceptance timestamp can establish point-in-time availability.

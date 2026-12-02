@@ -63,7 +63,7 @@ Each result identifies both snapshots. Values are exact decimal strings.
 By default the tool reads the most recent snapshots for the requested CIK. To
 replay a query, pass the `companyfacts_version` and `submissions_version` values
 from its result manifests. Use `get_provenance` with a source ID and dataset
-version to inspect any retained manifest. Historical coverage depends on the SEC's recent
-submissions list.
-The result counts facts excluded for missing acceptance timestamps. The oldest
-covered filing can differ from the original filing until archives are ingested.
+version to inspect any retained manifest. Submissions refreshes fetch the
+issuer's listed historical archives and record each archive's URL, retrieval time,
+and SHA-256 in the parent manifest. Refresh older local Submissions snapshots to
+include archives. The result counts facts excluded for missing acceptance timestamps.

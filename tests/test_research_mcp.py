@@ -73,6 +73,15 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                         accessions, [100, 120, 999], strict=True
                     )
                 ]
+                old_accession = "0000000123-24-000001"
+                facts.append({"accn": old_accession, "val": 80, "end": "2023-12-31"})
+                archive_name = "CIK0000000123-submissions-001.json"
+                archive_raw = json.dumps(
+                    {
+                        "accessionNumber": [old_accession],
+                        "acceptanceDateTime": ["2024-02-01T14:00:00Z"],
+                    }
+                ).encode()
                 units = {"USD": facts}
                 companyfacts = {
                     "cik": 123,
@@ -83,13 +92,14 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     {
                         "cik": "0000000123",
                         "filings": {
+                            "files": [{"name": archive_name}],
                             "recent": {
                                 "accessionNumber": accessions[:2],
                                 "acceptanceDateTime": [
                                     "2025-02-01T09:00:00-05:00",
                                     "2025-03-01T14:00:00Z",
                                 ],
-                            }
+                            },
                         },
                     }
                 ).encode()
@@ -99,6 +109,8 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     assert request.headers["User-Agent"] == "QuantFlux qa@example.com"
                     if str(request.url) == url:
                         return httpx.Response(200, stream=httpx.ByteStream(raw))
+                    if request.url.path == f"/submissions/{archive_name}":
+                        return httpx.Response(200, stream=httpx.ByteStream(archive_raw))
                     assert request.url.path == "/submissions/CIK0000000123.json"
                     return httpx.Response(200, stream=httpx.ByteStream(submissions))
 
@@ -194,6 +206,22 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     replayed.structuredContent["companyfacts"]["dataset_version"]
                     == snapshot.dataset_version
                 )
+
+                archive_query = await session.call_tool(
+                    "get_fundamentals", {**pinned, "period_start": "2023-01-01"}
+                )
+                assert not archive_query.isError
+                assert archive_query.structuredContent is not None
+                assert (
+                    archive_query.structuredContent["rows"][0]["accession"]
+                    == old_accession
+                )
+                archive = archive_query.structuredContent["submissions"]["archives"][0]
+                assert archive["source_url"].endswith(archive_name)
+                assert archive["raw_sha256"] == hashlib.sha256(archive_raw).hexdigest()
+                assert (
+                    root / "raw" / archive["raw_sha256"]
+                ).read_bytes() == archive_raw
 
                 provenance = await session.call_tool(
                     "get_provenance",

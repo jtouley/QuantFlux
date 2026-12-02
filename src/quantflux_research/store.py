@@ -15,14 +15,18 @@ SUBMISSIONS_ID = "sec-submissions"
 VERSION_PATTERN = r"^[0-9]{20}-[0-9a-f]{32}$"
 
 
-class Snapshot(BaseModel):
+class RawPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    cik: str = Field(pattern=r"^[0-9]{10}$")
     source_url: HttpUrl
     retrieved_at: AwareDatetime
     raw_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class Snapshot(RawPayload):
+    cik: str = Field(pattern=r"^[0-9]{10}$")
     dataset_version: str = Field(pattern=VERSION_PATTERN)
+    archives: tuple[RawPayload, ...] = ()
 
 
 def lake_root() -> Path:
@@ -53,6 +57,7 @@ def save_snapshot(
     raw: bytes,
     *,
     source_id: str = SOURCE_ID,
+    archives: tuple[RawPayload, ...] = (),
 ) -> Snapshot:
     if retrieved_at.utcoffset() is None:
         raise ValueError("Retrieval timestamp requires a timezone")
@@ -64,6 +69,7 @@ def save_snapshot(
         retrieved_at=retrieved_at,
         raw_sha256=hashlib.sha256(raw).hexdigest(),
         dataset_version=version,
+        archives=archives,
     )
     _publish(root / "raw" / snapshot.raw_sha256, raw)
     _publish(
@@ -113,8 +119,16 @@ def get_snapshot(
     return snapshot
 
 
-def read_payload(root: Path, snapshot: Snapshot) -> bytes:
+def read_payload(root: Path, snapshot: RawPayload) -> bytes:
     raw = (root / "raw" / snapshot.raw_sha256).read_bytes()
     if hashlib.sha256(raw).hexdigest() != snapshot.raw_sha256:
         raise ValueError("Raw payload does not match its manifest SHA-256")
     return raw
+
+
+def save_archive(
+    root: Path, url: HttpUrl, retrieved_at: datetime, raw: bytes
+) -> RawPayload:
+    digest = hashlib.sha256(raw).hexdigest()
+    _publish(root / "raw" / digest, raw)
+    return RawPayload(source_url=url, retrieved_at=retrieved_at, raw_sha256=digest)
