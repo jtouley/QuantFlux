@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quantflux-research"
+version = "0.1.0"
+description = "Read-only market research over reviewed sources"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.26,<2", "pydantic>=2.11,<3", "PyYAML>=6.0.2,<7"]
+
+[project.scripts]
+quantflux-research = "quantflux_research.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quantflux_research"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"catalog" = "quantflux_research/catalog"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
