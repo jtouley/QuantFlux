@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec import ingest
+from quantflux_research.sec import filing_acceptances, ingest
 from quantflux_research.store import SOURCE_ID, latest_snapshot
 
 
@@ -41,3 +41,19 @@ def test_rejected_responses_leave_no_snapshot(
             )
     assert latest_snapshot(tmp_path) is None
     assert not (tmp_path / "raw").exists()
+
+
+@pytest.mark.parametrize(
+    "recent",
+    [
+        {"accessionNumber": ["x"], "acceptanceDateTime": []},
+        {"accessionNumber": ["x"], "acceptanceDateTime": ["2025-01-01T12:00:00"]},
+        {
+            "accessionNumber": ["x", "x"],
+            "acceptanceDateTime": ["2025-01-01T12:00:00Z", "2025-01-02T12:00:00Z"],
+        },
+    ],
+)
+def test_invalid_acceptance_metadata_is_rejected(recent: dict) -> None:
+    with pytest.raises(ValueError):
+        filing_acceptances({"filings": {"recent": recent}})

@@ -1,4 +1,4 @@
-"""Fetch SEC Company Facts into the local raw lake."""
+"""Fetch SEC Company Facts or Submissions into the local raw lake."""
 
 import argparse
 import fcntl
@@ -13,18 +13,30 @@ import httpx
 from pydantic import HttpUrl
 
 from quantflux_research.registry import Source, load_catalog
-from quantflux_research.store import SOURCE_ID, Snapshot, lake_root, save_snapshot
+from quantflux_research.store import (
+    SOURCE_ID,
+    SUBMISSIONS_ID,
+    Snapshot,
+    lake_root,
+    save_snapshot,
+)
 
 MAX_BODY_BYTES = 32 * 1024 * 1024
 _CONTACT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 
 
+def normalize_cik(cik: str) -> str:
+    if not re.fullmatch(r"[0-9]{1,10}", cik) or int(cik) == 0:
+        raise ValueError("CIK must be a positive number of at most 10 ASCII digits")
+    return cik.zfill(10)
+
+
 def ingest(
     root: Path, source: Source, cik: str, user_agent: str, client: httpx.Client
 ) -> Snapshot:
-    if not re.fullmatch(r"[0-9]{1,10}", cik) or int(cik) == 0:
-        raise ValueError("CIK must be a positive number of at most 10 ASCII digits")
-    cik = cik.zfill(10)
+    cik = normalize_cik(cik)
+    if source.id not in (SOURCE_ID, SUBMISSIONS_ID):
+        raise ValueError("Unsupported SEC dataset")
     if (
         not user_agent.isascii()
         or not user_agent.isprintable()
@@ -70,27 +82,65 @@ def ingest(
             )
 
     payload = json.loads(raw)
-    if (
-        not isinstance(payload, dict)
-        or type(payload.get("cik")) is not int
-        or payload["cik"] != int(cik)
-        or not isinstance(payload.get("facts"), dict)
-    ):
-        raise ValueError("SEC response is not Company Facts for the requested CIK")
+    if not isinstance(payload, dict):
+        raise ValueError("Expected an SEC JSON object")
+    if source.id == SOURCE_ID:
+        if type(payload.get("cik")) is not int or payload["cik"] != int(cik):
+            raise ValueError("SEC Company Facts response has the wrong CIK")
+        if not isinstance(payload.get("facts"), dict):
+            raise ValueError("SEC Company Facts response is missing facts")
+    else:
+        reported_cik = payload.get("cik")
+        if not isinstance(reported_cik, str) or normalize_cik(reported_cik) != cik:
+            raise ValueError("SEC Submissions response has the wrong CIK")
+        filing_acceptances(payload)
 
-    return save_snapshot(root, cik, url, retrieved_at, bytes(raw))
+    return save_snapshot(root, cik, url, retrieved_at, bytes(raw), source_id=source.id)
+
+
+def filing_acceptances(payload: dict) -> dict[str, datetime]:
+    filings = payload.get("filings")
+    recent = filings.get("recent") if isinstance(filings, dict) else None
+    if not isinstance(recent, dict):
+        raise ValueError("SEC Submissions response is missing recent filings")
+    accessions = recent.get("accessionNumber")
+    timestamps = recent.get("acceptanceDateTime")
+    if not isinstance(accessions, list) or not isinstance(timestamps, list):
+        raise ValueError("SEC filing accession and timestamp columns are required")
+    if len(accessions) != len(timestamps):
+        raise ValueError(
+            "SEC filing accession and timestamp columns have different lengths"
+        )
+
+    accepted = {}
+    for accession, timestamp in zip(accessions, timestamps, strict=True):
+        if not isinstance(accession, str) or not isinstance(timestamp, str):
+            raise ValueError("Invalid SEC filing accession or acceptance timestamp")
+        if not timestamp:
+            continue
+        available_at = datetime.fromisoformat(timestamp)
+        if available_at.utcoffset() is None:
+            raise ValueError("SEC acceptance timestamp requires a timezone")
+        available_at = available_at.astimezone(UTC)
+        if accepted.setdefault(accession, available_at) != available_at:
+            raise ValueError("Conflicting acceptance timestamps for an accession")
+    return accepted
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cik", help="SEC Central Index Key")
+    parser.add_argument(
+        "--dataset", choices=("companyfacts", "submissions"), default="companyfacts"
+    )
     args = parser.parse_args()
+    source_id = SOURCE_ID if args.dataset == "companyfacts" else SUBMISSIONS_ID
 
     try:
         with httpx.Client(timeout=20) as client:
             snapshot = ingest(
                 lake_root(),
-                load_catalog()[SOURCE_ID],
+                load_catalog()[source_id],
                 args.cik,
                 os.environ.get("QUANTFLUX_SEC_USER_AGENT", ""),
                 client,

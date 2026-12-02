@@ -1,14 +1,24 @@
 """Read-only stdio MCP server for market research."""
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, HttpUrl
+from pydantic import AwareDatetime, BaseModel, HttpUrl
 
+from quantflux_research.fundamentals import (
+    FundamentalsResult,
+    Revision,
+    query_fundamentals,
+)
 from quantflux_research.registry import Source, load_catalog
-from quantflux_research.store import SOURCE_ID, lake_root, latest_snapshot
+from quantflux_research.store import (
+    Snapshot,
+    lake_root,
+    latest_snapshot,
+    snapshot_by_version,
+)
 
 
 class DatasetDescription(BaseModel):
@@ -38,7 +48,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         source = sources.get(source_id)
         if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        snapshot = latest_snapshot(root) if source_id == SOURCE_ID else None
+        snapshot = latest_snapshot(root, source_id)
         if snapshot is None:
             return DatasetDescription(source=source)
         return DatasetDescription(
@@ -55,6 +65,47 @@ def create_server(root: Path | None = None) -> FastMCP:
     def list_caveats(source_id: str) -> DatasetDescription:
         """Show interpretation caveats with their source declaration and load status."""
         return describe_dataset(source_id)
+
+    @server.tool(annotations=read_only)
+    def get_provenance(source_id: str, dataset_version: str) -> Snapshot:
+        """Look up an immutable manifest by catalog source ID and dataset version."""
+        if source_id not in sources:
+            raise ValueError("Unknown source ID. Call list_sources for available IDs.")
+        return snapshot_by_version(root, source_id, dataset_version)
+
+    @server.tool(annotations=read_only)
+    def get_fundamentals(
+        cik: str,
+        taxonomy: str,
+        concept: str,
+        unit: str,
+        as_of: AwareDatetime,
+        period_start: date,
+        period_end: date,
+        revision: Revision = "first_filed",
+        companyfacts_version: str | None = None,
+        submissions_version: str | None = None,
+    ) -> FundamentalsResult:
+        """Read one XBRL concept with a filing acceptance cutoff.
+
+        The period window filters fiscal period end dates, inclusive. first_filed
+        selects the earliest covered filing. latest_as_of selects the latest
+        covered filing at or before as_of. Archive coverage can be incomplete.
+        Supply both dataset versions from an earlier result to replay it.
+        """
+        return query_fundamentals(
+            root,
+            cik=cik,
+            taxonomy=taxonomy,
+            concept=concept,
+            unit=unit,
+            as_of=as_of,
+            period_start=period_start,
+            period_end=period_end,
+            revision=revision,
+            companyfacts_version=companyfacts_version,
+            submissions_version=submissions_version,
+        )
 
     return server
 
