@@ -1,0 +1,17 @@
+id: sec-companyfacts
+title: SEC EDGAR Company Facts
+source_url: https://www.sec.gov/developer
+endpoint_template: https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json
+host: data.sec.gov
+adapter: https_json
+access: public
+license_url: https://www.sec.gov/privacy.htm
+requests_per_second: 10
+rate_limit_scope: shared across SEC requests from all machines
+user_agent_required: true
+refresh: weekdays
+row_grain: An as-filed XBRL observation for one issuer, concept, unit, period and filing.
+caveats:
+  - Use filing acceptance time to establish when a fact was available to the market.
+  - Later filings can restate earlier periods. Preserve the accession identifier.
+  - Company Facts covers standardized concepts and can omit issuer-specific tags.
