@@ -1,8 +1,13 @@
 # QuantFlux
 
-QuantFlux v2 starts with a read-only market research MCP server. The initial catalog
-declares SEC EDGAR Company Facts and Submissions, including the source URL, access rules, row grain,
-and point-in-time caveats.
+QuantFlux v2 has two MCP servers. `quantflux-research` answers research
+questions from primary sources with provenance. `quantflux-exec` is the gateway
+every order passes through, behind a risk gate and a person's confirmation.
+
+The research catalog declares SEC EDGAR Company Facts and Submissions, including
+the source URL, access rules, row grain, and point-in-time caveats. The exec
+gateway runs on a simulated broker only: no live or paper broker adapter exists
+yet, and live mode is refused.
 
 ## Run the research server
 
@@ -67,3 +72,49 @@ version to inspect any retained manifest. Submissions refreshes fetch the
 issuer's listed historical archives and record each archive's URL, retrieval time,
 and SHA-256 in the parent manifest. Refresh older local Submissions snapshots to
 include archives. The result counts facts excluded for missing acceptance timestamps.
+Each `get_fundamentals` result is recorded in the lake under `results/` and
+returns a `result_id`. Order proposals cite these IDs as evidence.
+
+## Run the exec gateway (simulated broker)
+
+Copy the templates, then set your own limits. Both paths are gitignored.
+
+```sh
+cp config/risk.example.yaml config/risk.yaml
+mkdir -p strategies && cp examples/strategy.example.yaml strategies/example-swing.yaml
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_SIM_STATE="$PWD/sim.json"
+uv run --locked --no-editable quantflux-exec
+```
+
+`sim.json` seeds the simulator:
+`{"cash": "100000", "quotes": {"SPY": {"price": "500", "as_of": "2026-01-05T15:00:00Z"}}}`.
+Quotes keep the timestamps you give them, so the freshness check refuses old ones.
+
+| Tool | Does |
+| --- | --- |
+| `get_portfolio` | Positions, cash and margin use, keyed by account alias |
+| `propose_order` | Records a thesis, cited research result IDs, the order and an exit plan. Places nothing. |
+| `check_order` | Runs the gate and returns each check, the max loss and the broker it routes to |
+| `place_order` | Re-checks, asks the person to confirm every field, re-checks again, then routes |
+| `cancel_order` | Cancels an open order this gateway placed |
+| `kill_switch` | Cancels open orders and blocks new risk |
+
+The gate runs 18 checks: kill switch, account, closing orders, instrument,
+option cover, option premium, shorts, margin, crypto, order type, position size,
+daily loss, drawdown, order budget, day trades, data freshness, wash sales and
+regime. A missing quote, delta, strategy or regime reading fails the check. An
+entry needs a cited `get_regime` result; that research tool does not exist yet,
+so entries are refused outside tests.
+
+Every proposal, check, confirmation, order and fill is one immutable JSON file
+under `lake/ledger/`. Each check records the SHA-256 of the limits file it used.
+Only the owner clears the kill switch, from a shell:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin clear-kill-switch --reason "reviewed"
+```
+
+A client that cannot show an elicitation prompt is refused. For paper trading
+only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
+prompt and records that in the ledger.

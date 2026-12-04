@@ -53,6 +53,7 @@ class FundamentalsResult(BaseModel):
     companyfacts: Snapshot
     submissions: Snapshot
     method: str
+    result_id: str | None = None
 
 
 def query_fundamentals(

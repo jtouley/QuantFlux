@@ -202,6 +202,16 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 assert not replayed.isError
                 assert replayed.structuredContent is not None
                 assert replayed.structuredContent["rows"] == data["rows"]
+                result_id = data["result_id"]
+                assert replayed.structuredContent["result_id"] != result_id
+                recorded = json.loads(
+                    (root / "results" / f"{result_id}.json").read_bytes()
+                )
+                assert recorded["tool"] == "get_fundamentals"
+                assert recorded["result"]["rows"] == data["rows"]
+                assert recorded["result"]["companyfacts"]["raw_sha256"] == digest
+                same = await session.call_tool("get_fundamentals", request)
+                assert same.structuredContent["result_id"] == result_id
                 assert (
                     replayed.structuredContent["companyfacts"]["dataset_version"]
                     == snapshot.dataset_version

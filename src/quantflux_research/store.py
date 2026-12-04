@@ -33,7 +33,7 @@ def lake_root() -> Path:
     return Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
 
 
-def _publish(path: Path, data: bytes) -> None:
+def publish(path: Path, data: bytes) -> None:
     """Make a complete file visible without overwriting an existing entry."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent) as temporary:
@@ -71,8 +71,8 @@ def save_snapshot(
         dataset_version=version,
         archives=archives,
     )
-    _publish(root / "raw" / snapshot.raw_sha256, raw)
-    _publish(
+    publish(root / "raw" / snapshot.raw_sha256, raw)
+    publish(
         root / "manifests" / source_id / f"{version}.json",
         snapshot.model_dump_json().encode(),
     )
@@ -130,5 +130,5 @@ def save_archive(
     root: Path, url: HttpUrl, retrieved_at: datetime, raw: bytes
 ) -> RawPayload:
     digest = hashlib.sha256(raw).hexdigest()
-    _publish(root / "raw" / digest, raw)
+    publish(root / "raw" / digest, raw)
     return RawPayload(source_url=url, retrieved_at=retrieved_at, raw_sha256=digest)

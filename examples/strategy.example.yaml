@@ -1,0 +1,8 @@
+# Template for strategies/<id>.yaml. The strategies/ folder is gitignored.
+# The filename must match the id.
+id: example-swing
+asset_classes: [stock, option]   # any of stock, option, crypto, short
+universe: [SPY, QQQ]
+allow_short_expiry: false        # options under the minimum days to expiry
+registered_for_stress: false     # may add long risk in a stressed regime
+runner_orders_per_day: 0         # budget when the runner places its orders

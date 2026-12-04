@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "quantflux-research"
 version = "0.1.0"
-description = "Read-only market research over reviewed sources"
+description = "Market research over reviewed sources and a gated order gateway"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["httpx>=0.28,<1", "mcp>=1.26,<2", "pydantic>=2.11,<3", "PyYAML>=6.0.2,<7"]
@@ -13,12 +13,14 @@ dependencies = ["httpx>=0.28,<1", "mcp>=1.26,<2", "pydantic>=2.11,<3", "PyYAML>=
 [project.scripts]
 quantflux-research = "quantflux_research.server:main"
 quantflux-refresh-sec = "quantflux_research.sec:main"
+quantflux-exec = "quantflux_exec.server:main"
+quantflux-exec-admin = "quantflux_exec.admin:main"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.11,<1"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/quantflux_research"]
+packages = ["src/quantflux_research", "src/quantflux_exec"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "catalog" = "quantflux_research/catalog"

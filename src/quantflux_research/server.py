@@ -13,6 +13,7 @@ from quantflux_research.fundamentals import (
     query_fundamentals,
 )
 from quantflux_research.registry import Source, load_catalog
+from quantflux_research.results import record_result
 from quantflux_research.store import (
     Snapshot,
     lake_root,
@@ -92,8 +93,10 @@ def create_server(root: Path | None = None) -> FastMCP:
         selects the earliest covered filing. latest_as_of selects the latest
         covered filing at or before as_of. Archive coverage can be incomplete.
         Supply both dataset versions from an earlier result to replay it.
+        The result is recorded in the lake under result_id, which an order
+        proposal cites as evidence.
         """
-        return query_fundamentals(
+        result = query_fundamentals(
             root,
             cik=cik,
             taxonomy=taxonomy,
@@ -106,6 +109,10 @@ def create_server(root: Path | None = None) -> FastMCP:
             companyfacts_version=companyfacts_version,
             submissions_version=submissions_version,
         )
+        result_id = record_result(
+            root, "get_fundamentals", result.model_dump(mode="json")
+        )
+        return result.model_copy(update={"result_id": result_id})
 
     return server
 

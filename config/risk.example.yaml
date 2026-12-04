@@ -1,0 +1,39 @@
+# Template for config/risk.yaml, which is gitignored and never committed.
+# Every field is required. The zeros below refuse every order: set your own
+# limits. Percentages are percent of total equity (2 means 2%).
+# No MCP tool can change this file. The gateway records its SHA-256 with every
+# check, so the ledger shows which limits each order was held to.
+mode: paper                 # live is refused until a live broker adapter exists
+accounts:                   # our aliases only, never a broker account number
+  alpaca: qf-alpaca-paper
+options:
+  max_premium_per_trade_pct: 0
+  max_premium_total_pct: 0
+  min_days_to_expiry: 7
+shorts:
+  max_per_name_pct: 0
+  max_gross_pct: 0
+margin:
+  max_gross_exposure_ratio: 0     # gross exposure as a multiple of equity
+  min_maintenance_cushion_pct: 15 # equity over the estimated requirement
+  assumed_maintenance_rate_pct: 30
+crypto_max_pct: 0
+position_max_per_underlying_pct: 0
+order:
+  max_limit_distance_pct: 1
+  llm_orders_per_day: 0
+  proposal_ttl_seconds: 900
+loss:
+  max_daily_loss_pct: 2
+  max_drawdown_pct: 10
+day_trades:
+  max_per_5_days: 3
+  exempt_brokers: []        # add a broker once it confirms the old rule is gone
+freshness:
+  llm_quote_seconds: 900
+  runner_quote_seconds: 5
+  regime_seconds: 86400
+wash_sale:
+  window_days: 30
+  advisory: true            # true until holdings outside these brokers are fed in
+near_limit_fraction: 0.8    # checks at this share of a limit are shown as warnings
