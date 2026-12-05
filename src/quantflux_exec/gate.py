@@ -19,6 +19,7 @@ from quantflux_exec.models import (
     Frozen,
     Leg,
     LossSale,
+    OptionContract,
     Order,
     Portfolio,
     Position,
@@ -253,58 +254,137 @@ def check_instrument(order: Order, ctx: GateContext) -> Check:
     return _pass(name, "Registered asset class and symbol")
 
 
+Holding = tuple[str, str, OptionContract | None, Decimal]
+
+
+def _book(ctx: GateContext) -> list[Holding]:
+    """Every holding as (underlying, asset class, contract, quantity)."""
+    return [
+        (p.underlying, p.asset_class, p.option, p.quantity)
+        for p in ctx.portfolio.positions
+    ]
+
+
+def _projected(order: Order, ctx: GateContext) -> list[Holding]:
+    """The book as it would be after the order fills in full."""
+    return _book(ctx) + [
+        (order.underlying, leg.asset_class, leg.option, leg.sign * units(order, leg))
+        for leg in order.legs
+    ]
+
+
+def _uncovered(holdings: list[Holding], underlying: str, right: str) -> list:
+    """Short options of one right left without a long option to cap them.
+
+    A long option caps a short one when it expires no earlier. Returns the
+    uncovered (contract, contracts) pairs.
+    """
+    net: dict[OptionContract, Decimal] = {}
+    for name, _, option, quantity in holdings:
+        if name == underlying and option is not None and option.right == right:
+            net[option] = net.get(option, Decimal(0)) + quantity
+    longs = sorted(
+        ([option, quantity] for option, quantity in net.items() if quantity > 0),
+        key=lambda item: item[0].expiry,
+    )
+    shorts = sorted(
+        ((option, -quantity) for option, quantity in net.items() if quantity < 0),
+        key=lambda item: item[0].expiry,
+        reverse=True,
+    )
+    left = []
+    for option, short in shorts:
+        for long in longs:
+            if long[0].expiry >= option.expiry and long[1] > 0:
+                used = min(long[1], short)
+                long[1] -= used
+                short -= used
+        if short > 0:
+            left.append((option, short))
+    return left
+
+
+def _call_shortfall(holdings: list[Holding], underlying: str) -> Decimal:
+    """Uncapped short calls, in contracts, beyond what held shares cover."""
+    short = sum(
+        (quantity for _, quantity in _uncovered(holdings, underlying, "call")),
+        Decimal(0),
+    )
+    shares = sum(
+        quantity
+        for name, asset_class, _, quantity in holdings
+        if name == underlying and asset_class == "stock"
+    )
+    return max(Decimal(0), short - max(Decimal(0), shares) / HUNDRED)
+
+
+def _put_obligation(holdings: list[Holding]) -> Decimal:
+    """Cash needed to secure every uncapped short put in the book."""
+    return sum(
+        (
+            contracts * HUNDRED * option.strike
+            for name in {holding[0] for holding in holdings}
+            for option, contracts in _uncovered(holdings, name, "put")
+        ),
+        Decimal(0),
+    )
+
+
+def order_debit(order: Order, ctx: GateContext) -> Decimal | None:
+    """Most cash an order can spend, or None when no price bounds it."""
+    if len(order.legs) > 1:
+        if order.limit_price is None:
+            return None
+        return max(Decimal(0), order.limit_price) * order.quantity * HUNDRED
+    leg = order.legs[0]
+    if leg.side == "sell":
+        return Decimal(0)
+    price = order.limit_price or order.stop_price
+    if price is None:
+        quote = leg_quote(order, leg, ctx)
+        if quote is None:
+            return None
+        price = quote.price
+    return units(order, leg) * leg.multiplier * price
+
+
 def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
+    """Every short option stays capped, on the book as it would be after a fill.
+
+    Runs for exits too: selling the long leg of a spread or the shares under a
+    covered call would leave a naked short. An order may leave a shortfall
+    only if it makes no shortfall worse.
+    """
     name = "options_defined_risk"
     legs = [leg for leg in order.legs if leg.option]
-    if order.purpose != "entry" or not legs:
-        return _pass(name, "No option risk opened")
-    expiries = {leg.option.expiry for leg in legs}
-    if len(expiries) > 1:
-        return _fail(name, "Legs with different expiries have no defined risk here")
-    days = (expiries.pop() - trading_date(ctx)).days
-    allowed = ctx.strategy is not None and ctx.strategy.allow_short_expiry
-    if days < 0 or (days < ctx.limits.options.min_days_to_expiry and not allowed):
-        return _fail(name, f"Expiry is {days} days away")
+    if order.purpose == "entry" and legs:
+        expiries = {leg.option.expiry for leg in legs}
+        if len(expiries) > 1:
+            return _fail(name, "Legs with different expiries have no defined risk here")
+        days = (expiries.pop() - trading_date(ctx)).days
+        allowed = ctx.strategy is not None and ctx.strategy.allow_short_expiry
+        if days < 0 or (days < ctx.limits.options.min_days_to_expiry and not allowed):
+            return _fail(name, f"Expiry is {days} days away")
 
-    def uncovered(right: str) -> Decimal:
-        return -sum(
-            leg.sign * units(order, leg) for leg in legs if leg.option.right == right
-        )
+    before = _book(ctx)
+    after = _projected(order, ctx)
+    if _call_shortfall(after, order.underlying) > _call_shortfall(
+        before, order.underlying
+    ):
+        return _fail(name, "Short calls would exceed long calls and held shares")
 
-    positions = ctx.portfolio.positions
-    if uncovered("call") > 0:
-        shares = sum(
-            position.quantity
-            for position in positions
-            if position.underlying == order.underlying
-            and position.asset_class == "stock"
-        )
-        written = sum(
-            -position.quantity
-            for position in positions
-            if position.underlying == order.underlying
-            and position.option is not None
-            and position.option.right == "call"
-            and position.quantity < 0
-        )
-        if shares / HUNDRED - written < uncovered("call"):
-            return _fail(name, "Short calls exceed long calls and held shares")
-    if uncovered("put") > 0:
-        reserved = sum(
-            -position.quantity * position.multiplier * position.option.strike
-            for position in positions
-            if position.option is not None
-            and position.option.right == "put"
-            and position.quantity < 0
-        )
-        needed = sum(
-            units(order, leg) * leg.multiplier * leg.option.strike
-            for leg in legs
-            if leg.option.right == "put" and leg.side == "sell"
-        )
-        if ctx.portfolio.cash - reserved < needed:
-            return _fail(name, "Short puts exceed long puts and free cash")
-    return _pass(name, "Every short option is covered")
+    def put_shortfall(holdings: list[Holding], cash: Decimal) -> Decimal:
+        return max(Decimal(0), _put_obligation(holdings) - cash)
+
+    debit = order_debit(order, ctx)
+    cash = ctx.portfolio.cash
+    if debit is None:
+        if _put_obligation(after) > _put_obligation(before):
+            return _fail(name, "No price to measure the cash short puts need")
+        debit = Decimal(0)
+    if put_shortfall(after, cash - debit) > put_shortfall(before, cash):
+        return _fail(name, "Short puts would exceed long puts and free cash")
+    return _pass(name, "Every short option stays covered after the order")
 
 
 def check_options_size(order: Order, ctx: GateContext) -> Check:
@@ -344,10 +424,10 @@ def check_shorts(order: Order, ctx: GateContext) -> Check:
     borrow = ctx.borrow.get(order.underlying)
     if borrow is None or not (borrow.shortable and borrow.easy_to_borrow):
         return _fail(name, "No locate: not shortable or hard to borrow")
-    price = order.limit_price
-    if price is None or order.attached_stop is None or order.attached_stop <= price:
-        return _fail(name, "A short needs a limit and a stop above it")
-    notional = units(order, order.legs[0]) * price
+    if order.attached_stop is None:
+        return _fail(name, "A short needs an attached stop")
+    # Order validation guarantees a limit price below the attached stop.
+    notional = units(order, order.legs[0]) * order.limit_price
     short = [
         position
         for position in ctx.portfolio.positions

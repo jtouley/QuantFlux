@@ -79,6 +79,28 @@ def test_incoherent_orders_are_rejected_before_the_gate(fields, legs) -> None:
         type(order()).model_validate(base | fields)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"attached_stop": 99},
+        {"attached_stop": 105, "legs": (leg(),)},
+        {"attached_stop": 105, "purpose": "exit"},
+        {"attached_stop": 105, "order_type": "stop", "stop_price": 1},
+    ],
+)
+def test_attached_stops_sit_on_the_protective_side(fields) -> None:
+    base = SHORT.model_dump() | fields
+    if base["purpose"] == "exit":
+        base["legs"] = [leg("buy", effect="close").model_dump()]
+    if base["order_type"] == "stop":
+        base["limit_price"] = None
+    with pytest.raises(ValidationError):
+        type(SHORT).model_validate(base)
+    two_legs = DEBIT_SPREAD.model_dump() | {"attached_stop": 1}
+    with pytest.raises(ValidationError):
+        type(SHORT).model_validate(two_legs)
+
+
 def test_option_legs_carry_a_contract() -> None:
     with pytest.raises(ValidationError):
         leg(asset_class="option")
@@ -175,6 +197,80 @@ def test_short_calls_need_shares_and_short_puts_need_cash() -> None:
     assert status(check, secured_put, context(*reserved)) == "fail"
 
 
+def test_closing_a_hedge_cannot_leave_a_naked_short() -> None:
+    check = gate.check_options_defined_risk
+    spread = (position(2, CALL, price="5"), position(-2, FAR_CALL, price="2"))
+    sell_hedge = order(leg("sell", option=CALL), purpose="exit", quantity=2)
+    assert status(check, sell_hedge, context(*spread)) == "fail"
+    assert not gate.passed(
+        gate.run_gate(sell_hedge, context(*spread, kill_switch=True))
+    )
+    buy_back = order(leg(option=FAR_CALL), purpose="exit", quantity=2, limit_price=2)
+    assert status(check, buy_back, context(*spread)) == "pass"
+    close_both = order(
+        leg("sell", option=CALL),
+        leg(option=FAR_CALL),
+        purpose="exit",
+        quantity=2,
+        limit_price=-3,
+    )
+    assert status(check, close_both, context(*spread)) == "pass"
+
+    covered = (position(200), position(-2, FAR_CALL, price="2"))
+    sell_shares = order(leg("sell"), purpose="exit", quantity=150)
+    assert status(check, sell_shares, context(*covered)) == "fail"
+    assert (
+        status(
+            check,
+            sell_shares.model_copy(update={"quantity": 1}),
+            context(position(201), position(-2, FAR_CALL, price="2")),
+        )
+        == "pass"
+    )
+
+    later = contract(110, expiry=date(2026, 5, 15))
+    earlier = contract(100, expiry=date(2026, 3, 20))
+    calendar = (position(1, earlier), position(-1, later))
+    sell_rest = order(leg("sell"), purpose="exit")
+    # The long call expires first, so only the shares cap the later short.
+    assert status(check, sell_rest, context(*calendar, position(10))) == "fail"
+    shares_cap = (position(1, later), position(-1, earlier), position(10))
+    assert status(check, sell_rest, context(*shares_cap)) == "pass"
+
+    naked = (position(-3, FAR_CALL, price="2"),)
+    partial = order(leg(option=FAR_CALL), purpose="exit", limit_price=2)
+    assert status(
+        check, partial.model_copy(update={"quantity": 1}), context(*naked)
+    ) == ("pass")
+
+
+def test_closing_a_long_put_needs_cash_for_the_short_put() -> None:
+    check = gate.check_options_defined_risk
+    spread = (position(-2, PUT, price="4"), position(2, FAR_PUT, price="1"))
+    sell_hedge = order(leg("sell", option=FAR_PUT), purpose="exit", quantity=2)
+    assert status(check, sell_hedge, context(*spread)) == "pass"
+    assert status(check, sell_hedge, context(*spread, cash=19_999)) == "fail"
+    buy_stock = order(quantity=1)
+    assert status(check, buy_stock, context(position(-2, PUT), cash=20_000)) == "fail"
+    assert status(check, buy_stock, context(position(-2, PUT), cash=20_100)) == "pass"
+    spread_stop = order(
+        leg("sell", option=PUT),
+        leg("sell", option=FAR_PUT),
+        order_type="stop",
+        stop_price=1,
+    )
+    assert status(check, spread_stop, context()) == "fail"
+    market = order(leg(), purpose="flatten", order_type="market")
+    no_quote = context(position(-10), quotes={})
+    assert status(check, market, no_quote) == "pass"
+    assert gate.order_debit(market, context()) == 1000
+    assert gate.order_debit(market, no_quote) is None
+    stop_buy = order(leg(), purpose="exit", order_type="stop", stop_price=105)
+    assert gate.order_debit(stop_buy, context()) == 1050
+    assert gate.order_debit(DEBIT_SPREAD, context()) == 600
+    assert gate.order_debit(CREDIT_SPREAD, context()) == 0
+
+
 def test_premium_at_risk() -> None:
     assert gate.premium_at_risk(LONG_CALL) == 1000
     assert gate.premium_at_risk(DEBIT_SPREAD) == 600
@@ -226,8 +322,6 @@ def test_shorts_need_alpaca_a_locate_and_a_stop() -> None:
     assert (
         status(check, SHORT.model_copy(update={"attached_stop": None}), ctx) == "fail"
     )
-    low_stop = SHORT.model_copy(update={"attached_stop": Decimal(99)})
-    assert status(check, low_stop, ctx) == "fail"
     no_alpaca = LIVE.model_copy(update={"accounts": {"robinhood": "qf-rh-agentic"}})
     assert status(check, SHORT, context(borrow=BORROW, limits=no_alpaca)) == "fail"
 

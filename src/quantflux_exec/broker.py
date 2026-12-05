@@ -2,6 +2,9 @@
 
 No live adapter exists yet. The simulator fills marketable orders at the quote
 so the gate, ledger and confirmation flow can be exercised without a broker.
+Resting limit and stop orders fill when `set_quote` moves the price through
+them. An entry's attached stop rests at the simulator as a protective order
+once the entry fills, and is cancelled when its position is closed.
 """
 
 import json
@@ -9,6 +12,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Protocol
+from uuid import uuid4
 
 from quantflux_exec.models import (
     Borrow,
@@ -26,6 +30,8 @@ SIM_SHORT_MAINTENANCE = Decimal("0.30")
 
 
 class Fill(Frozen):
+    fill_id: str
+    broker_order_id: str
     instrument: str
     quantity: Decimal
     price: Decimal
@@ -35,6 +41,7 @@ class BrokerOrder(Frozen):
     broker_order_id: str
     status: Literal["open", "filled", "rejected", "cancelled"]
     fills: tuple[Fill, ...] = ()
+    stop_order_id: str | None = None
 
 
 class Book(Frozen):
@@ -63,6 +70,8 @@ class Broker(Protocol):
     def submit(
         self, order: Order, client_order_id: str, today: date
     ) -> BrokerOrder: ...
+
+    def executions(self) -> tuple[Fill, ...]: ...
 
     def cancel(self, broker_order_id: str) -> bool: ...
 
@@ -102,8 +111,13 @@ class SimBroker:
         self.borrowable = dict(borrow or {})
         self.holdings: dict[str, _Holding] = {}
         self.open_orders: dict[str, Order] = {}
+        self.protective: set[str] = set()
+        self.stops_for: dict[str, str] = {}
+        self.fills: list[Fill] = []
         self.losses: list[LossSale] = []
         self.day_trades: list[date] = []
+        # Order IDs are unique per simulator run, so a restart never reuses one.
+        self.run_id = uuid4().hex[:12]
         self._next_id = 0
 
     @classmethod
@@ -164,34 +178,108 @@ class SimBroker:
 
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
         self._next_id += 1
-        order_id = f"sim-{self._next_id}"
-        prices = {}
+        order_id = f"sim-{self.run_id}-{self._next_id}"
+        keys = {instrument_key(order.underlying, leg.option) for leg in order.legs}
+        if not keys <= set(self.market):
+            return BrokerOrder(broker_order_id=order_id, status="rejected")
+        stop_id = None
+        if order.attached_stop is not None:
+            stop_id = f"{order_id}-stop"
+            self.stops_for[order_id] = stop_id
+        self.open_orders[order_id] = order
+        before = len(self.fills)
+        self._work(today)
+        fills = tuple(f for f in self.fills[before:] if f.broker_order_id == order_id)
+        return BrokerOrder(
+            broker_order_id=order_id,
+            status="open" if order_id in self.open_orders else "filled",
+            fills=fills,
+            stop_order_id=stop_id,
+        )
+
+    def set_quote(self, key: str, quote: Quote, today: date) -> None:
+        """Move a price and fill every resting order it reaches."""
+        self.market[key] = quote
+        self._work(today)
+
+    def executions(self) -> tuple[Fill, ...]:
+        return tuple(self.fills)
+
+    def _work(self, today: date) -> None:
+        """Fill resting orders until none can fill at the current quotes."""
+        progress = True
+        while progress:
+            progress = False
+            for order_id, order in list(self.open_orders.items()):
+                if order_id in self.open_orders and self._fill(order_id, order, today):
+                    progress = True
+
+    def _fill(self, order_id: str, order: Order, today: date) -> bool:
+        legs = []
         for leg in order.legs:
             quote = self.market.get(instrument_key(order.underlying, leg.option))
             if quote is None:
-                return BrokerOrder(broker_order_id=order_id, status="rejected")
-            prices[leg] = quote.price
+                return False
+            legs.append((leg, quote.price))
         multi = len(order.legs) > 1
-        net = sum(
-            (leg.sign if multi else 1) * leg.ratio * prices[leg] for leg in prices
-        )
+        net = sum((leg.sign if multi else 1) * leg.ratio * price for leg, price in legs)
         buying = multi or order.legs[0].side == "buy"
-        marketable = order.order_type == "market" or (
-            order.order_type == "limit"
-            and (order.limit_price >= net if buying else order.limit_price <= net)
-        )
-        if not marketable:
-            self.open_orders[order_id] = order
-            return BrokerOrder(broker_order_id=order_id, status="open")
-        fills = []
-        for leg, price in prices.items():
+        if order.stop_price is not None:
+            triggered = net >= order.stop_price if buying else net <= order.stop_price
+            if not triggered:
+                return False
+        if order.limit_price is not None:
+            if not (order.limit_price >= net if buying else order.limit_price <= net):
+                return False
+        del self.open_orders[order_id]
+        self.protective.discard(order_id)
+        for leg, price in legs:
             key = instrument_key(order.underlying, leg.option)
             quantity = leg.sign * leg.ratio * order.quantity
             self._apply(order.underlying, leg, key, quantity, price, today)
-            fills.append(Fill(instrument=key, quantity=quantity, price=price))
-        return BrokerOrder(
-            broker_order_id=order_id, status="filled", fills=tuple(fills)
-        )
+            self.fills.append(
+                Fill(
+                    fill_id=f"{order_id}-{len(self.fills) + 1}",
+                    broker_order_id=order_id,
+                    instrument=key,
+                    quantity=quantity,
+                    price=price,
+                )
+            )
+        stop_id = self.stops_for.pop(order_id, None)
+        if stop_id is not None:
+            leg = order.legs[0]
+            closing = leg.model_copy(
+                update={
+                    "side": "sell" if leg.side == "buy" else "buy",
+                    "effect": "close",
+                }
+            )
+            self.open_orders[stop_id] = Order(
+                strategy_id=order.strategy_id,
+                account_alias=order.account_alias,
+                underlying=order.underlying,
+                legs=(closing,),
+                quantity=order.quantity * leg.ratio,
+                order_type="stop",
+                stop_price=order.attached_stop,
+                purpose="exit",
+                source=order.source,
+            )
+            self.protective.add(stop_id)
+        self._retire_stops()
+        return True
+
+    def _retire_stops(self) -> None:
+        """Cancel protective stops whose position is gone or too small to close."""
+        for stop_id in sorted(self.protective):
+            stop = self.open_orders[stop_id]
+            leg = stop.legs[0]
+            holding = self.holdings.get(instrument_key(stop.underlying, leg.option))
+            held = Decimal(0) if holding is None else holding.quantity
+            if held * leg.sign >= 0 or abs(held) < stop.quantity:
+                del self.open_orders[stop_id]
+                self.protective.discard(stop_id)
 
     def _apply(self, underlying, leg, key, quantity, price, today) -> None:
         amount = quantity * leg.multiplier * price
@@ -214,9 +302,15 @@ class SimBroker:
             del self.holdings[key]
 
     def cancel(self, broker_order_id: str) -> bool:
+        if broker_order_id in self.protective:
+            raise ValueError("A protective stop is cancelled by closing its position")
+        self.stops_for.pop(broker_order_id, None)
         return self.open_orders.pop(broker_order_id, None) is not None
 
     def cancel_all(self) -> int:
-        count = len(self.open_orders)
-        self.open_orders.clear()
-        return count
+        """Cancel every open order except protective stops, which guard positions."""
+        cancelled = [key for key in self.open_orders if key not in self.protective]
+        for key in cancelled:
+            del self.open_orders[key]
+            self.stops_for.pop(key, None)
+        return len(cancelled)

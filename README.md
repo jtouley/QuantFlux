@@ -107,8 +107,22 @@ regime. A missing quote, delta, strategy or regime reading fails the check. An
 entry needs a cited `get_regime` result; that research tool does not exist yet,
 so entries are refused outside tests.
 
+The option check runs on the book as it would be after the fill, for exits as
+well as entries, so closing the long leg of a spread or the shares under a
+covered call is refused while the short leg is open.
+
+Orders proposed over MCP always use the LLM order budget. The cited research
+results are re-hashed on every check; an edited result file breaks its proposal.
+
+The simulator fills resting limit and stop orders when their price is reached.
+An entry's attached stop rests as a protective order once the entry fills. The
+kill switch and `cancel_order` leave protective stops in place; closing the
+position retires them. The simulator keeps no state across restarts, so each
+run writes to its own ledger under `lake/ledger/sim-<run id>/` and issues order
+IDs no other run uses.
+
 Every proposal, check, confirmation, order and fill is one immutable JSON file
-under `lake/ledger/`. Each check records the SHA-256 of the limits file it used.
+under the ledger. Each check records the SHA-256 of the limits file it used.
 Only the owner clears the kill switch, from a shell:
 
 ```sh

@@ -87,6 +87,14 @@ class Order(Frozen):
                 raise ValueError("Multi-leg orders hold option legs only")
             if len({(leg.option, leg.side) for leg in self.legs}) != len(self.legs):
                 raise ValueError("Duplicate legs")
+        if self.attached_stop is not None:
+            if self.purpose != "entry" or len(self.legs) != 1:
+                raise ValueError("Only a single-leg entry carries an attached stop")
+            if self.order_type != "limit":
+                raise ValueError("An attached stop needs a limit entry")
+            buying = self.legs[0].side == "buy"
+            if (self.attached_stop < self.limit_price) != buying:
+                raise ValueError("An attached stop sits below a buy and above a sell")
         effect = "open" if self.purpose == "entry" else "close"
         if any(leg.effect != effect for leg in self.legs):
             raise ValueError("Entries open every leg; exits and flattens close them")

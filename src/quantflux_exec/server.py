@@ -113,7 +113,38 @@ class Gateway:
         self.results_dir = results_dir
         self.clock = clock
 
+    def sync_fills(self) -> int:
+        """Record every broker fill the ledger lacks, resting and stop fills included.
+
+        A fill on an order this gateway never placed is recorded with no
+        proposal, which is the flag for reconciliation.
+        """
+        recorded = {event["payload"]["fill_id"] for event in self.ledger.events("fill")}
+        proposals = {}
+        for event in self.ledger.events("order"):
+            payload = event["payload"]
+            for key in ("broker_order_id", "stop_order_id"):
+                if payload.get(key):
+                    proposals[payload[key]] = payload["proposal_id"]
+        added = 0
+        for name, broker in sorted(self.brokers.items()):
+            for fill in broker.executions():
+                if fill.fill_id in recorded:
+                    continue
+                self.ledger.append(
+                    "fill",
+                    {
+                        "proposal_id": proposals.get(fill.broker_order_id),
+                        "broker": name,
+                    }
+                    | fill.model_dump(mode="json"),
+                    self.clock(),
+                )
+                added += 1
+        return added
+
     def portfolio(self) -> Portfolio:
+        self.sync_fills()
         now = self.clock()
         today = now.astimezone(EXCHANGE_TIME).date()
         books = [
@@ -141,15 +172,30 @@ class Gateway:
         path = self.results_dir / f"{result_id}.json"
         if not path.is_file():
             raise ValueError(f"Research result {result_id} is not in the ledger")
-        record = json.loads(path.read_bytes())
+        body = path.read_bytes()
+        if hashlib.sha256(body).hexdigest() != result_id:
+            raise ValueError(f"Research result {result_id} does not match its ID")
+        record = json.loads(body)
         if not isinstance(record, dict) or not isinstance(record.get("tool"), str):
             raise ValueError(f"Research result {result_id} is malformed")
         return record
 
     def propose(
-        self, order: Order, thesis: str, research_result_ids: list[str], exit_plan: str
+        self,
+        order: Order,
+        thesis: str,
+        research_result_ids: list[str],
+        exit_plan: str,
+        *,
+        runner: bool = False,
     ) -> str:
-        """Record a proposal. Places nothing."""
+        """Record a proposal. Places nothing.
+
+        Only a trusted runner entry point passes runner=True. Every other caller,
+        the MCP tools included, proposes on the LLM lane and its budget.
+        """
+        if order.source != ("runner" if runner else "llm"):
+            raise ValueError("Order source must match the caller's lane")
         if not research_result_ids:
             raise ValueError("A proposal must cite at least one research result")
         if len(set(research_result_ids)) != len(research_result_ids):
@@ -269,14 +315,17 @@ class Gateway:
                 reason="This proposal was already sent to the broker",
                 proposal_id=proposal_id,
             )
-        age = self.clock() - datetime.fromisoformat(event["at"])
-        if age > timedelta(seconds=self.limits.order.proposal_ttl_seconds):
+        if self._expired(event):
             return Placement(
                 placed=False,
                 reason="The proposal has expired. Propose it again.",
                 proposal_id=proposal_id,
             )
         return None
+
+    def _expired(self, proposal: dict[str, Any]) -> bool:
+        age = self.clock() - datetime.fromisoformat(proposal["at"])
+        return age > timedelta(seconds=self.limits.order.proposal_ttl_seconds)
 
     def confirmation_text(self, report: Report) -> str:
         """Everything the person is agreeing to, with no field left out or cut."""
@@ -350,7 +399,14 @@ class Gateway:
                 proposal_id=proposal_id,
                 report=final,
             )
-        _, order = self._proposal(proposal_id)
+        event, order = self._proposal(proposal_id)
+        if self._expired(event):
+            return Placement(
+                placed=False,
+                reason="The proposal expired before it was confirmed. Propose again.",
+                proposal_id=proposal_id,
+                report=final,
+            )
         now = self.clock()
         try:
             self.ledger.append(
@@ -381,16 +437,14 @@ class Gateway:
         self.ledger.append(
             "order",
             record
-            | {"status": result.status, "broker_order_id": result.broker_order_id},
+            | {
+                "status": result.status,
+                "broker_order_id": result.broker_order_id,
+                "stop_order_id": result.stop_order_id,
+            },
             self.clock(),
         )
-        for fill in result.fills:
-            self.ledger.append(
-                "fill",
-                {"proposal_id": proposal_id, "broker": final.route}
-                | fill.model_dump(mode="json"),
-                self.clock(),
-            )
+        self.sync_fills()
         return Placement(
             placed=result.status in ("open", "filled"),
             reason=f"Broker reports the order as {result.status}",
@@ -405,7 +459,10 @@ class Gateway:
         """Cancel an open order this gateway placed."""
         for event in self.ledger.events("order"):
             payload = event["payload"]
-            if payload.get("broker_order_id") == broker_order_id:
+            if broker_order_id in (
+                payload.get("broker_order_id"),
+                payload.get("stop_order_id"),
+            ):
                 done = self.brokers[payload["broker"]].cancel(broker_order_id)
                 self.ledger.append(
                     "cancel",
@@ -445,6 +502,8 @@ def create_server(gateway: Gateway) -> FastMCP:
         refused. A single-leg limit is a price; a multi-leg limit is the net
         debit (positive) or credit (negative) per unit.
         """
+        if order.source != "llm":
+            raise ValueError("Orders proposed over MCP use the llm source")
         return gateway.propose(order, thesis, research_result_ids, exit_plan)
 
     @server.tool(annotations=records)
@@ -508,12 +567,15 @@ def gateway_from_environment() -> Gateway:
     state = os.environ.get("QUANTFLUX_SIM_STATE")
     if state is None:
         raise ValueError("Set QUANTFLUX_SIM_STATE: the only broker is the simulator")
+    broker = SimBroker.from_file(Path(state))
     return Gateway(
         limits=limits,
         limits_sha256=hashlib.sha256(raw).hexdigest(),
         strategies=strategies,
-        brokers={"alpaca": SimBroker.from_file(Path(state))},
-        ledger=Ledger(lake),
+        brokers={"alpaca": broker},
+        # The simulator keeps no state across restarts, so each run gets its own
+        # ledger. A fresh book never meets an old run's orders, fills or peak.
+        ledger=Ledger(lake, namespace=f"sim-{broker.run_id}"),
         results_dir=lake / "results",
     )
 

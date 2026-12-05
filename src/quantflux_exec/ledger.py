@@ -32,8 +32,18 @@ _EVENT_ID = re.compile(r"^[0-9]{20}-[0-9a-f]{32}$")
 class Ledger:
     """Events are written once and never changed. Account numbers never land."""
 
-    def __init__(self, root: Path, aliases: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        aliases: Mapping[str, str] | None = None,
+        *,
+        namespace: str | None = None,
+    ) -> None:
         self.root = root / "ledger"
+        if namespace is not None:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", namespace):
+                raise ValueError("Invalid ledger namespace")
+            self.root = self.root / namespace
         self._aliases = dict(aliases or {})
 
     def append(

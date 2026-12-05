@@ -246,8 +246,12 @@ def test_proposals_must_cite_recorded_research(world) -> None:
         gateway.propose(order(), " ", [regime], EXIT_PLAN)
     with pytest.raises(ValueError, match="over 500"):
         gateway.propose(order(), "x" * 501, [regime], EXIT_PLAN)
-    (root / "results" / ("b" * 64 + ".json")).write_text("[]")
+    malformed = hashlib.sha256(b"[]").hexdigest()
+    (root / "results" / f"{malformed}.json").write_bytes(b"[]")
     with pytest.raises(ValueError, match="malformed"):
+        gateway.propose(order(), THESIS, [malformed], EXIT_PLAN)
+    (root / "results" / ("b" * 64 + ".json")).write_bytes(b'{"tool": "x"}')
+    with pytest.raises(ValueError, match="does not match"):
         gateway.propose(order(), THESIS, ["b" * 64], EXIT_PLAN)
     with pytest.raises(ValueError, match="Unknown proposal"):
         gateway.check("20260304150000000000-" + "0" * 32)
@@ -465,8 +469,129 @@ def test_gateway_from_environment(tmp_path: Path, monkeypatch) -> None:
         exec_server.gateway_from_environment()
     monkeypatch.setenv("QUANTFLUX_SIM_STATE", str(state))
     gateway = exec_server.gateway_from_environment()
+    again = exec_server.gateway_from_environment()
+    assert gateway.ledger.root != again.ledger.root
+    assert gateway.ledger.root.parent == tmp_path / "lake" / "ledger"
     assert gateway.limits_sha256 == hashlib.sha256(risk.read_bytes()).hexdigest()
     assert gateway.portfolio().equity == 1000
     (tmp_path / "strategies" / "other.yaml").write_text(STRATEGY.model_dump_json())
     with pytest.raises(ValueError):
         exec_server.gateway_from_environment()
+
+
+def test_tampered_research_result_breaks_its_proposal(world) -> None:
+    gateway, _, _, regime, root = world
+    proposal_id = gateway.propose(order(), THESIS, [regime], EXIT_PLAN)
+    path = root / "results" / f"{regime}.json"
+    path.write_bytes(path.read_bytes().replace(b"calm", b"CALM"))
+    with pytest.raises(ValueError, match="does not match"):
+        gateway.check(proposal_id)
+
+
+def test_mcp_callers_cannot_choose_the_runner_budget(world) -> None:
+    gateway, broker, _, regime, _ = world
+
+    async def journey(session, asked) -> None:
+        runner = arguments(order(source="runner"), regime)
+        refused = await session.call_tool("propose_order", runner)
+        assert refused.isError
+        assert "llm source" in refused.content[0].text
+
+    run(gateway, journey, YES)
+    assert list(gateway.ledger.events("proposal")) == []
+    with pytest.raises(ValueError, match="lane"):
+        gateway.propose(order(source="runner"), THESIS, [regime], EXIT_PLAN)
+    with pytest.raises(ValueError, match="lane"):
+        gateway.propose(order(), THESIS, [regime], EXIT_PLAN, runner=True)
+    gateway.propose(order(source="runner"), THESIS, [regime], EXIT_PLAN, runner=True)
+
+
+def test_proposal_that_expires_during_confirmation_is_not_sent(world) -> None:
+    gateway, broker, clock, regime, _ = world
+    proposal_id = gateway.propose(order(), THESIS, [regime], EXIT_PLAN)
+    report = gateway.check(proposal_id)
+    assert gateway.ready(proposal_id) is None
+    clock.now += timedelta(seconds=900)
+    broker.market["ACME"] = QUOTES["ACME"].model_copy(update={"as_of": clock.now})
+    refused = gateway.execute(report, gateway.confirmation_text(report), "elicitation")
+    assert refused.placed is False
+    assert "expired" in refused.reason
+    assert broker.holdings == {}
+    assert list(gateway.ledger.events("intent")) == []
+    assert list(gateway.ledger.events("order")) == []
+
+
+def place(gateway, regime, an_order):
+    report = gateway.check(gateway.propose(an_order, THESIS, [regime], EXIT_PLAN))
+    assert report.passed, [c for c in report.checks if c.status == "fail"]
+    return gateway.execute(report, gateway.confirmation_text(report), "elicitation")
+
+
+def test_short_rests_a_protective_stop_that_triggers(world) -> None:
+    gateway, broker, _, regime, _ = world
+    short = order(leg("sell"), quantity=10, limit_price=100, attached_stop=104)
+    placed = place(gateway, regime, short)
+    assert placed.status == "filled"
+    (stop_id,) = broker.protective
+    assert stop_id == f"{placed.broker_order_id}-stop"
+    assert broker.open_orders[stop_id].stop_price == 104
+
+    assert gateway.kill("test") == 0
+    assert stop_id in broker.open_orders
+    with pytest.raises(ValueError, match="protective"):
+        gateway.cancel(stop_id)
+
+    today = NOW.date()
+    broker.set_quote(
+        "ACME", QUOTES["ACME"].model_copy(update={"price": Decimal(103)}), today
+    )
+    assert broker.holdings["ACME"].quantity == -10
+    broker.set_quote(
+        "ACME", QUOTES["ACME"].model_copy(update={"price": Decimal(105)}), today
+    )
+    assert broker.holdings == {}
+    assert broker.open_orders == {}
+
+    gateway.portfolio()
+    fills = list(gateway.ledger.events("fill"))
+    assert [f["payload"]["broker_order_id"] for f in fills] == [
+        placed.broker_order_id,
+        stop_id,
+    ]
+    assert {f["payload"]["proposal_id"] for f in fills} == {placed.proposal_id}
+    assert gateway.sync_fills() == 0
+
+
+def test_closing_a_position_retires_its_stop_and_resting_orders_fill(world) -> None:
+    gateway, broker, _, regime, _ = world
+    entry = order(quantity=10, limit_price="99.5", attached_stop=95)
+    placed = place(gateway, regime, entry)
+    assert placed.status == "open"
+    assert broker.protective == set()
+    today = NOW.date()
+    broker.set_quote(
+        "ACME", QUOTES["ACME"].model_copy(update={"price": Decimal("99.4")}), today
+    )
+    assert broker.holdings["ACME"].quantity == 10
+    assert len(broker.protective) == 1
+
+    place(gateway, regime, order(leg("sell"), purpose="exit", limit_price="99.4"))
+    assert broker.holdings == {}
+    assert broker.open_orders == {} and broker.protective == set()
+    assert len(list(gateway.ledger.events("fill"))) == 2
+
+    unplaced = order(underlying="ACME", limit_price=1)
+    resting = broker.submit(unplaced, "outside", today)
+    broker.cancel(resting.broker_order_id)
+    stop_entry = order(leg("sell"), quantity=1, limit_price=200, attached_stop=210)
+    pending = broker.submit(stop_entry, "outside", today)
+    assert broker.cancel(pending.broker_order_id)
+    assert broker.stops_for == {}
+
+
+def test_simulator_runs_never_share_order_ids_or_ledgers(tmp_path: Path) -> None:
+    first, second = SimBroker(Decimal(1)), SimBroker(Decimal(1))
+    assert first.run_id != second.run_id
+    assert Ledger(tmp_path, namespace="sim-a").root != Ledger(tmp_path).root
+    with pytest.raises(ValueError):
+        Ledger(tmp_path, namespace="../escape")
