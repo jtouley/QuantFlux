@@ -8,8 +8,8 @@ description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
     return, and an estimate of what crossing the spread costs that day.
   usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Read a
-    row only from available_at. Built from licensed vendor data that is never handed to a model as
-    is; tools may return only results derived from it.
+    row only from available_at. Built from vendor data licensed for personal use, so results stay
+    private.
   limitations: The index starts at 1 on a symbol's first bar in the lake. The spread is the Abdi-Ranaldo
     estimate over the last 21 bars, floored at zero, and is noisy for thin names; a backtest adds its
     own slippage on top. Splits and dividends are applied only on or after their own dates.

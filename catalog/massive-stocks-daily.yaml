@@ -5,7 +5,7 @@ endpoint_template: https://api.massive.com/v2/aggs/grouped/locale/us/market/stoc
 host: api.massive.com
 adapter: massive
 access: private
-raw_to_model: false
+raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service
 requests_per_second: 1
 min_interval_seconds: 12
@@ -17,7 +17,7 @@ refresh: weekdays after 8 pm New York time
 row_grain: One file per trading day holding every US exchange-listed stock's unadjusted open, high, low, close, volume, VWAP and trade count.
 caveats:
   - "Licence (Market Data Terms, updated 2026-11-03): personal, non-business, non-commercial use only (s.1, s.3); downloading and storing is allowed; no sharing, redistribution or publication (s.5(c)); no AI or ML training (s.5(g)); delete every copy within 30 days of the licence ending (s.8). Keep private."
-  - "raw_to_model is false: tools return results derived from these prices, never the prices themselves, until the owner decides the terms allow more."
+  - "raw_to_model is true by the owner's decision (2026-12-11): this is personal, non-commercial use, and s.1 and the Individuals ToS (third-party tools act on the user's behalf) allow processing in the owner's own tools. Results stay private: never share, publish or use them to train a model."
   - The free plan serves two years of history; older days are refused with NOT_AUTHORIZED.
   - "Unadjusted, as traded. Returns come from splits and dividends in the build, using only events on or before each day, so no future corporate action leaks into a past price."
   - Each file holds the tickers that traded that day, including names later delisted, so a universe built from the files is free of survivorship bias over the period loaded.

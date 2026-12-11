@@ -164,11 +164,12 @@ uv run --locked --no-editable quantflux-build
   a year of daily files takes about 50 minutes. The key goes in
   `QUANTFLUX_MASSIVE_API_KEY`, sent as a header, never in a URL or manifest.
 - Licences: Massive allows personal storage and use but no sharing and no AI
-  training; Alpaca's market data agreement forbids serving its data through an
-  MCP server or to an AI tool. Both price sources are marked
-  `raw_to_model: false` in the catalog: no metric may read a model built on
-  them (`query.check_licence`), and the research server returns only results
-  derived from them, such as backtest scores and their provenance manifests.
+  training, so its entries allow tools to return its prices to your own model
+  session (`raw_to_model: true`). Alpaca's market data agreement forbids
+  serving its data through an MCP server or to an AI tool, so it is marked
+  `raw_to_model: false`: no metric may read a model built on it
+  (`query.check_licence`), and the server returns only results derived from it,
+  such as backtest scores.
 - Alpaca (`quantflux-refresh-prices alpaca-bars SPY AAPL --start 2016-01-01`)
   fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
   `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but

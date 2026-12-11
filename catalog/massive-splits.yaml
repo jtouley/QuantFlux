@@ -5,7 +5,7 @@ endpoint_template: https://api.massive.com/v3/reference/splits?execution_date.gt
 host: api.massive.com
 adapter: massive
 access: private
-raw_to_model: false
+raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service
 requests_per_second: 1
 min_interval_seconds: 12

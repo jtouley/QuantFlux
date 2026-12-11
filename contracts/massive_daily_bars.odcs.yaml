@@ -11,8 +11,7 @@ description:
   usage: Key a bar by symbol and its New York trading day (bar_start_ms is midnight New York time).
     Treat it as known from 4 pm New York time on that day.
   limitations: Prices are as traded, not adjusted for splits or dividends. A renamed ticker appears as
-    a new symbol. Licensed for personal use only and never handed to a model as is (raw_to_model is
-    false).
+    a new symbol. Licensed for personal, non-commercial use only; never shared or used for training.
 customProperties:
 - property: catalogSource
   value: massive-stocks-daily

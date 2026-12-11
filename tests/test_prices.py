@@ -377,15 +377,24 @@ def test_bars_reach_the_backtester(lake: Path) -> None:
     assert bars.days("SYNA") == DAYS
 
 
-def test_vendor_prices_reach_models_only_as_derived_results() -> None:
+def test_licences_decide_what_reaches_the_model(monkeypatch) -> None:
     assert upstream_sources("fct_daily_bars") == [
         "massive-dividends",
         "massive-splits",
         "massive-stocks-daily",
     ]
-    for source_id in ("massive-stocks-daily", "alpaca-stocks-daily"):
-        assert load_catalog()[source_id].raw_to_model is False
-    with pytest.raises(ValueError, match="may not be handed to a model"):
+    catalog = load_catalog()
+    # Alpaca's agreement bars MCP servers and AI tools; Massive allows the
+    # owner's own tools for personal use.
+    assert catalog["alpaca-stocks-daily"].raw_to_model is False
+    assert catalog["massive-stocks-daily"].raw_to_model is True
+    check_licence("fct_daily_bars")
+    barred = dict(catalog)
+    barred["massive-splits"] = catalog["massive-splits"].model_copy(
+        update={"raw_to_model": False}
+    )
+    monkeypatch.setattr("quantflux_research.query.load_catalog", lambda: barred)
+    with pytest.raises(ValueError, match="massive-splits, which may not be handed"):
         check_licence("fct_daily_bars")
     check_licence("fct_13f_holdings")
 
@@ -403,7 +412,7 @@ def test_price_sources_over_mcp(lake: Path) -> None:
             described = result.structuredContent
             assert described is not None and described["loaded"] is True
             assert described["periods"] == [d.isoformat() for d in DAYS]
-            assert described["source"]["raw_to_model"] is False
+            assert described["source"]["raw_to_model"] is True
             version = described["dataset_version"]
             result = await session.call_tool(
                 "get_provenance",
