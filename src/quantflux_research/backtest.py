@@ -1,0 +1,782 @@
+"""Daily backtests that cannot fool us (the spec's Evaluation section).
+
+- Time splits (train, validation, sealed) are declared in the strategy's
+  `research` section. The sealed window is refused until the strategy file's
+  SHA-256 is in eval/sealed/SHA256SUMS, and it is scored once: a second
+  sealed run is refused.
+- Decisions use point-in-time features at a day's close; trades fill at the
+  next day's close and pay the half-spread plus slippage on each side.
+- Realized gains are taxed each year by holding period (FIFO lots), losses
+  carried forward; open positions are liquidated and taxed at the end, for the
+  strategy and the buy-and-hold benchmark alike.
+- Validation is walk-forward by calendar year: each year's variant is the one
+  with the best Sharpe before that year. Every variant ever run for the
+  strategy is counted, and the Sharpe ratio is deflated for that many trials.
+- Intervals are 95% circular block-bootstrap intervals, paired with the
+  benchmark for the excess return.
+- Costs this engine does not model (shorts, options, margin, crypto) make it
+  refuse to run, never run without them.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import statistics
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext
+from quantflux_research.store import lake_root, publish
+
+TRADING_DAYS = 252
+BLOCK_DAYS = 21
+RESAMPLES = 1000
+EULER_GAMMA = 0.5772156649015329
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Window(Strict):
+    start: date
+    end: date
+
+    @model_validator(mode="after")
+    def ordered(self) -> "Window":
+        if self.end <= self.start:
+            raise ValueError("A window ends after it starts")
+        return self
+
+
+class Split(Strict):
+    train: Window
+    validation: Window
+    sealed: Window
+
+    @model_validator(mode="after")
+    def in_order(self) -> "Split":
+        if (
+            not self.train.end
+            < self.validation.start
+            <= self.validation.end
+            < self.sealed.start
+        ):
+            raise ValueError(
+                "train, validation and sealed run in order without overlap"
+            )
+        return self
+
+
+class Signal(Strict):
+    feature: str
+    params: dict[str, Any] = {}
+    select: Literal["top", "bottom"] = "top"
+    count: int = Field(gt=0, le=500)
+    min_value: float | None = None
+
+
+class Costs(Strict):
+    slippage_bps: float = Field(ge=5)
+    default_half_spread_bps: float | None = Field(default=None, ge=0)
+
+
+class Taxes(Strict):
+    short_term_rate: float = Field(ge=0, lt=1)
+    long_term_rate: float = Field(ge=0, lt=1)
+
+
+class Research(Strict):
+    hypothesis: str = Field(min_length=1)
+    benchmark: str
+    signal: Signal
+    grid: tuple[dict[str, Any], ...] = ()
+    rebalance: Literal["daily", "weekly", "monthly"]
+    costs: Costs
+    taxes: Taxes
+    split: Split
+    trials_before: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def known_feature(self) -> "Research":
+        if self.signal.feature not in FEATURES:
+            raise ValueError(f"Unknown feature {self.signal.feature}")
+        for change in self.grid:
+            self.variant(change)
+        return self
+
+    def variant(self, change: dict[str, Any]) -> Signal:
+        """The base signal with one grid entry's changes (params merge)."""
+        data = self.signal.model_dump()
+        for key, value in change.items():
+            if key == "params":
+                data["params"] = {**data["params"], **value}
+            else:
+                data[key] = value
+        return Signal.model_validate(data)
+
+    def variants(self) -> list[Signal]:
+        return [self.signal, *(self.variant(c) for c in self.grid)]
+
+
+class StrategyFile(BaseModel):
+    """The parts of strategies/<id>.yaml the backtester reads."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,63}$")
+    asset_classes: frozenset[str]
+    universe: frozenset[str] = Field(min_length=1)
+    research: Research
+
+
+def load_strategy(path: Path) -> tuple[StrategyFile, str]:
+    """The strategy and the SHA-256 of its file's bytes."""
+    raw = path.read_bytes()
+    strategy = StrategyFile.model_validate(yaml.safe_load(raw))
+    if path.stem != strategy.id:
+        raise ValueError("Strategy filename does not match its id")
+    unmodelled = strategy.asset_classes - {"stock"}
+    if unmodelled:
+        raise ValueError(
+            f"Backtests do not model {sorted(unmodelled)} costs yet (borrow fees, "
+            "option chains, margin), so they refuse to run"
+        )
+    return strategy, hashlib.sha256(raw).hexdigest()
+
+
+@dataclass
+class Lot:
+    opened: date
+    fraction: float  # of the position's current value this lot holds
+    basis: float
+
+
+@dataclass
+class Position:
+    value: float = 0.0
+    lots: list[Lot] = field(default_factory=list)
+    last_price: float = 0.0
+
+
+@dataclass
+class Ledger:
+    """Realized gains for the current tax year, and losses carried forward."""
+
+    short_term: float = 0.0
+    long_term: float = 0.0
+    carry_short: float = 0.0
+    carry_long: float = 0.0
+
+    def tax(self, taxes: Taxes) -> float:
+        st = self.short_term + self.carry_short
+        lt = self.long_term + self.carry_long
+        if st < 0 < lt:
+            lt, st = lt + st, 0.0
+        elif lt < 0 < st:
+            st, lt = st + lt, 0.0
+        self.carry_short, self.carry_long = min(st, 0.0), min(lt, 0.0)
+        self.short_term = self.long_term = 0.0
+        return (
+            max(st, 0.0) * taxes.short_term_rate + max(lt, 0.0) * taxes.long_term_rate
+        )
+
+
+def _sell(position: Position, amount: float, day: date, ledger: Ledger) -> None:
+    """Sell `amount` of a position's value, realizing gains on the oldest lots."""
+    remaining = amount / position.value if position.value else 0.0
+    while remaining > 1e-12 and position.lots:
+        lot = position.lots[0]
+        take = min(lot.fraction, remaining)
+        share = take / lot.fraction
+        proceeds = take * position.value
+        basis = lot.basis * share
+        gain = proceeds - basis
+        if (day - lot.opened).days > 365:
+            ledger.long_term += gain
+        else:
+            ledger.short_term += gain
+        lot.basis -= basis
+        lot.fraction -= take
+        remaining -= take
+        if lot.fraction <= 1e-12:
+            position.lots.pop(0)
+    position.value -= amount
+    total = sum(lot.fraction for lot in position.lots)
+    for lot in position.lots:
+        lot.fraction = lot.fraction / total if total else 0.0
+
+
+def _buy(position: Position, amount: float, day: date) -> None:
+    new_value = position.value + amount
+    for lot in position.lots:
+        lot.fraction *= position.value / new_value
+    position.lots.append(Lot(opened=day, fraction=amount / new_value, basis=amount))
+    position.value = new_value
+
+
+@dataclass
+class Series:
+    days: list[date]
+    returns: list[float]
+    costs: float = 0.0
+    taxes: float = 0.0
+    turnover: float = 0.0
+    notes: list[str] = field(default_factory=list)
+
+
+Targets = Callable[[date], dict[str, float]]
+
+
+def rebalance_days(calendar: list[date], every: str) -> set[date]:
+    if every == "daily":
+        return set(calendar)
+    key = (
+        (lambda d: d.isocalendar()[:2])
+        if every == "weekly"
+        else (lambda d: (d.year, d.month))
+    )
+    last: dict[Any, date] = {}
+    for day in calendar:
+        last[key(day)] = day
+    return set(last.values())
+
+
+def simulate(
+    bars: Bars,
+    calendar: list[date],
+    decide: Targets,
+    decision_days: set[date],
+    costs: Costs,
+    taxes: Taxes,
+) -> Series:
+    """Daily returns of following `decide` over `calendar`, net of costs and taxes."""
+    positions: dict[str, Position] = {}
+    cash, equity = 1.0, 1.0
+    ledger = Ledger()
+    pending: dict[str, float] | None = None
+    series = Series(days=[], returns=[])
+
+    def trade(symbol: str, delta: float, day: date) -> None:
+        nonlocal cash
+        bar = bars.on(symbol, day)
+        spread = (
+            bar.half_spread_bps if bar and bar.half_spread_bps is not None else None
+        )
+        spread = costs.default_half_spread_bps if spread is None else spread
+        if spread is None:
+            raise ValueError(
+                f"No spread for {symbol} on {day} and no default: costs unmodelled"
+            )
+        rate = (spread + costs.slippage_bps) / 10_000
+        if delta > 0:
+            delta /= 1 + rate  # the notional and its cost together fit the cash
+        cost = abs(delta) * rate
+        position = positions.setdefault(symbol, Position())
+        if bar is not None:
+            position.last_price = bar.close
+        if delta > 0:
+            _buy(position, delta, day)
+        else:
+            _sell(position, -delta, day, ledger)
+        cash -= delta + cost
+        series.costs += cost
+        series.turnover += abs(delta)
+
+    for index, day in enumerate(calendar):
+        for symbol, position in list(positions.items()):
+            bar = bars.on(symbol, day)
+            if bar is not None:
+                if position.last_price:
+                    position.value *= bar.close / position.last_price
+                position.last_price = bar.close
+            last = bars.last_day(symbol)
+            if position.value and (last is None or last < day):
+                series.notes.append(
+                    f"{symbol} has no bars after {last}; sold at its last close"
+                )
+                trade(symbol, -position.value, day)
+        if pending is not None:
+            current = cash + sum(p.value for p in positions.values())
+            deltas = {
+                symbol: pending.get(symbol, 0.0) * current
+                - positions.get(symbol, Position()).value
+                for symbol in sorted(set(pending) | set(positions))
+                if bars.on(symbol, day) is not None  # no bar today: no fill
+            }
+            # Sells first, so buys spend cash that exists.
+            for symbol, delta in sorted(deltas.items(), key=lambda item: item[1]):
+                if abs(delta) > 1e-9:
+                    trade(symbol, delta, day)
+            pending = None
+        final = index == len(calendar) - 1
+        if final:
+            for symbol, position in list(positions.items()):
+                if position.value:
+                    trade(symbol, -position.value, day)
+        if final or calendar[index + 1].year != day.year:
+            owed = ledger.tax(taxes)
+            cash -= owed
+            series.taxes += owed
+        now = cash + sum(p.value for p in positions.values())
+        series.days.append(day)
+        series.returns.append(now / equity - 1 if index else now - 1)
+        equity = now
+        if day in decision_days and not final:
+            pending = decide(day)
+    return series
+
+
+def signal_targets(
+    bars: Bars, universe: frozenset[str], signal: Signal, context: FeatureContext
+) -> Targets:
+    feature = FEATURES[signal.feature](context, signal.params)
+
+    def decide(day: date) -> dict[str, float]:
+        scored = []
+        for symbol in sorted(universe):
+            if bars.on(symbol, day) is None:
+                continue
+            value = feature(symbol, day)
+            if value is None or (
+                signal.min_value is not None and value < signal.min_value
+            ):
+                continue
+            scored.append((value, symbol))
+        scored.sort(reverse=signal.select == "top")
+        chosen = [symbol for _, symbol in scored[: signal.count]]
+        return {symbol: 1 / len(chosen) for symbol in chosen}
+
+    return decide
+
+
+def trading_days(bars: Bars, benchmark: str, window: Window) -> list[date]:
+    days = [d for d in bars.days(benchmark) if window.start <= d <= window.end]
+    if len(days) < 2:
+        raise ValueError(
+            f"The benchmark {benchmark} has no bars in {window.start}..{window.end}"
+        )
+    return days
+
+
+def compound(returns: list[float]) -> float:
+    growth = 1.0
+    for r in returns:
+        growth *= 1 + r
+    return growth
+
+
+def cagr(returns: list[float]) -> float:
+    growth = compound(returns)
+    if growth <= 0:
+        return -1.0
+    return growth ** (TRADING_DAYS / len(returns)) - 1
+
+
+def sharpe(returns: list[float]) -> float:
+    """Annualized, against a zero rate."""
+    if len(returns) < 2:
+        return 0.0
+    spread = statistics.stdev(returns)
+    return (
+        statistics.fmean(returns) / spread * math.sqrt(TRADING_DAYS) if spread else 0.0
+    )
+
+
+def max_drawdown(returns: list[float]) -> float:
+    peak, level, worst = 1.0, 1.0, 0.0
+    for r in returns:
+        level *= 1 + r
+        peak = max(peak, level)
+        worst = min(worst, level / peak - 1)
+    return worst
+
+
+class Interval(Strict):
+    estimate: float
+    low: float
+    high: float
+
+
+class Scores(Strict):
+    days: int
+    cagr: Interval
+    sharpe: Interval
+    max_drawdown: Interval
+    benchmark_cagr: Interval
+    excess_cagr: Interval
+    deflated_sharpe: float
+    trials: int
+    costs: float
+    taxes: float
+    turnover: float
+    beats_benchmark: bool
+
+
+def _percentiles(values: list[float]) -> tuple[float, float]:
+    ordered = sorted(values)
+    low = ordered[int(0.025 * (len(ordered) - 1))]
+    high = ordered[math.ceil(0.975 * (len(ordered) - 1))]
+    return low, high
+
+
+def deflated_sharpe(returns: list[float], trials: int) -> float:
+    """Probability the true Sharpe beats the best of `trials` unskilled tries.
+
+    Bailey and Lopez de Prado (2014), with per-period Sharpe ratios and the
+    expected maximum of `trials` draws from the estimator's null variance.
+    """
+    n = len(returns)
+    if n < 3:
+        return 0.0
+    mean = statistics.fmean(returns)
+    spread = statistics.pstdev(returns)
+    if not spread:
+        return 0.0
+    sr = mean / spread
+    skew = sum(((r - mean) / spread) ** 3 for r in returns) / n
+    kurtosis = sum(((r - mean) / spread) ** 4 for r in returns) / n
+    normal = statistics.NormalDist()
+    if trials > 1:
+        expected_max = (1 - EULER_GAMMA) * normal.inv_cdf(
+            1 - 1 / trials
+        ) + EULER_GAMMA * (normal.inv_cdf(1 - 1 / (trials * math.e)))
+        threshold = math.sqrt(1 / (n - 1)) * expected_max
+    else:
+        threshold = 0.0
+    variance = 1 - skew * sr + (kurtosis - 1) / 4 * sr**2
+    if variance <= 0:
+        return 0.0
+    return normal.cdf((sr - threshold) * math.sqrt(n - 1) / math.sqrt(variance))
+
+
+def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Scores:
+    """Point estimates with paired circular block-bootstrap 95% intervals."""
+    if strategy.days != benchmark.days:
+        raise ValueError("Strategy and benchmark must cover the same days")
+    s, b = strategy.returns, benchmark.returns
+    n = len(s)
+    rng = random.Random(seed)
+    samples: dict[str, list[float]] = {
+        k: [] for k in ("cagr", "sharpe", "dd", "bench", "excess")
+    }
+    block = min(BLOCK_DAYS, n)
+    for _ in range(RESAMPLES):
+        index: list[int] = []
+        while len(index) < n:
+            start = rng.randrange(n)
+            index.extend((start + k) % n for k in range(block))
+        index = index[:n]
+        rs, rb = [s[i] for i in index], [b[i] for i in index]
+        samples["cagr"].append(cagr(rs))
+        samples["sharpe"].append(sharpe(rs))
+        samples["dd"].append(max_drawdown(rs))
+        samples["bench"].append(cagr(rb))
+        samples["excess"].append(cagr(rs) - cagr(rb))
+
+    def interval(estimate: float, key: str) -> Interval:
+        low, high = _percentiles(samples[key])
+        return Interval(estimate=estimate, low=low, high=high)
+
+    excess = interval(cagr(s) - cagr(b), "excess")
+    return Scores(
+        days=n,
+        cagr=interval(cagr(s), "cagr"),
+        sharpe=interval(sharpe(s), "sharpe"),
+        max_drawdown=interval(max_drawdown(s), "dd"),
+        benchmark_cagr=interval(cagr(b), "bench"),
+        excess_cagr=excess,
+        deflated_sharpe=deflated_sharpe(s, trials),
+        trials=trials,
+        costs=strategy.costs,
+        taxes=strategy.taxes,
+        turnover=strategy.turnover,
+        beats_benchmark=excess.low > 0,
+    )
+
+
+class VariantResult(Strict):
+    signal: Signal
+    scores: Scores
+
+
+class Fold(Strict):
+    year: int
+    signal: Signal
+
+
+class BacktestReport(Strict):
+    strategy: str
+    strategy_sha256: str
+    window: Literal["train", "validation", "sealed"]
+    start: date
+    end: date
+    benchmark: str
+    variants: list[VariantResult] = []
+    folds: list[Fold] = []
+    scores: Scores
+    notes: list[str]
+    method: str
+
+
+class Backtester:
+    """Runs one strategy's windows, counting trials and guarding the sealed one."""
+
+    def __init__(
+        self,
+        lake: Path,
+        strategy: StrategyFile,
+        strategy_sha256: str,
+        bars: Bars,
+    ) -> None:
+        self.lake = lake
+        self.strategy = strategy
+        self.sha = strategy_sha256
+        self.research = strategy.research
+        self.bars = bars
+        self.context = FeatureContext(bars=bars, lake=lake)
+        self.eval = lake / "eval"
+
+    def _run(self, signal: Signal, window: Window) -> Series:
+        calendar = trading_days(self.bars, self.research.benchmark, window)
+        decide = signal_targets(self.bars, self.strategy.universe, signal, self.context)
+        decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
+        return simulate(
+            self.bars,
+            calendar,
+            decide,
+            decisions,
+            self.research.costs,
+            self.research.taxes,
+        )
+
+    def _benchmark(self, window: Window) -> Series:
+        calendar = trading_days(self.bars, self.research.benchmark, window)
+        first = calendar[0]
+
+        def hold(day: date) -> dict[str, float]:
+            return {self.research.benchmark: 1.0}
+
+        # Bought at the first close, as a strategy deciding the day before would.
+        series = simulate(
+            self.bars, calendar, hold, {first}, self.research.costs, self.research.taxes
+        )
+        return series
+
+    def _record_trials(self, signals: list[Signal]) -> int:
+        """Every distinct (strategy file, variant) ever run, kept append-only."""
+        runs = self.eval / "trials" / self.strategy.id
+        for signal in signals:
+            key = hashlib.sha256(
+                (self.sha + signal.model_dump_json()).encode()
+            ).hexdigest()
+            publish(runs / key, signal.model_dump_json().encode())
+        return len(list(runs.iterdir())) + self.research.trials_before
+
+    def _guard(self, window: Window) -> None:
+        if window.end >= self.research.split.sealed.start:
+            raise ValueError("This window reaches into the sealed period")
+
+    def train(self) -> BacktestReport:
+        window = self.research.split.train
+        self._guard(window)
+        signals = self.research.variants()
+        trials = self._record_trials(signals)
+        bench = self._benchmark(window)
+        results = []
+        notes: list[str] = []
+        for signal in signals:
+            series = self._run(signal, window)
+            notes += series.notes
+            results.append(
+                VariantResult(signal=signal, scores=score(series, bench, trials))
+            )
+        best = max(results, key=lambda r: r.scores.sharpe.estimate)
+        return self._report("train", window, best.scores, notes, variants=results)
+
+    def validation(self) -> BacktestReport:
+        """Walk-forward by year: each year runs the variant best before it."""
+        window = self.research.split.validation
+        self._guard(window)
+        signals = self.research.variants()
+        trials = self._record_trials(signals)
+        folds: list[Fold] = []
+        strategy = Series(days=[], returns=[])
+        bench = Series(days=[], returns=[])
+        for year in range(window.start.year, window.end.year + 1):
+            fold = Window(
+                start=max(window.start, date(year, 1, 1)),
+                end=min(window.end, date(year, 12, 31)),
+            )
+            history = Window(
+                start=self.research.split.train.start, end=date(year - 1, 12, 31)
+            )
+            chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
+            folds.append(Fold(year=year, signal=chosen))
+            for series, part in (
+                (strategy, self._run(chosen, fold)),
+                (bench, self._benchmark(fold)),
+            ):
+                series.days += part.days
+                series.returns += part.returns
+                series.costs += part.costs
+                series.taxes += part.taxes
+                series.turnover += part.turnover
+                series.notes += part.notes
+        scores = score(strategy, bench, trials)
+        return self._report("validation", window, scores, strategy.notes, folds=folds)
+
+    def sealed(self) -> BacktestReport:
+        """Score the sealed test once, with the variant best before it."""
+        sums = self.eval / "sealed" / "SHA256SUMS"
+        frozen = sums.exists() and any(
+            line.split()[:2] == [self.sha, f"{self.strategy.id}.yaml"]
+            for line in sums.read_text().splitlines()
+        )
+        if not frozen:
+            raise ValueError(
+                "The strategy is not frozen: run `quantflux-backtest freeze` first"
+            )
+        scored = self.eval / "sealed" / "scores" / f"{self.strategy.id}.json"
+        if scored.exists():
+            raise ValueError(
+                "The sealed test was already scored; a failed strategy is retired"
+            )
+        window = self.research.split.sealed
+        signals = self.research.variants()
+        trials = self._record_trials(signals)
+        history = Window(
+            start=self.research.split.train.start,
+            end=self.research.split.validation.end,
+        )
+        chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
+        series = self._run(chosen, window)
+        report = self._report(
+            "sealed",
+            window,
+            score(series, self._benchmark(window), trials),
+            series.notes,
+            folds=[Fold(year=window.start.year, signal=chosen)],
+        )
+        publish(scored, report.model_dump_json(indent=2).encode())
+        return report
+
+    def _report(
+        self,
+        name: Literal["train", "validation", "sealed"],
+        window: Window,
+        scores: Scores,
+        notes: list[str],
+        **extra: Any,
+    ) -> BacktestReport:
+        costs = self.research.costs
+        return BacktestReport(
+            strategy=self.strategy.id,
+            strategy_sha256=self.sha,
+            window=name,
+            start=window.start,
+            end=window.end,
+            benchmark=self.research.benchmark,
+            scores=scores,
+            notes=sorted(set(notes)),
+            method=(
+                f"Decide at each {self.research.rebalance} close from point-in-time "
+                f"features; fill at the next close paying the half-spread plus "
+                f"{costs.slippage_bps:g} bps per side; tax realized gains yearly by "
+                "holding period and liquidate at the end of each window (each "
+                "walk-forward year is its own window). Benchmark: buy and hold "
+                f"{self.research.benchmark} on the same terms. Intervals: paired "
+                f"circular block bootstrap, {BLOCK_DAYS}-day blocks, "
+                f"{RESAMPLES} draws. "
+                f"Sharpe deflated for {scores.trials} trials. Zero risk-free rate."
+            ),
+            **extra,
+        )
+
+
+def freeze(lake: Path, strategy_id: str, strategy_sha256: str) -> None:
+    """Append the strategy file's hash to eval/sealed/SHA256SUMS."""
+    sums = lake / "eval" / "sealed" / "SHA256SUMS"
+    sums.parent.mkdir(parents=True, exist_ok=True)
+    line = f"{strategy_sha256}  {strategy_id}.yaml"
+    if sums.exists() and line in sums.read_text().splitlines():
+        return
+    with sums.open("a") as handle:
+        handle.write(line + "\n")
+
+
+def load_bars(lake: Path, symbols: set[str]) -> Bars:
+    """Daily bars from marts.fct_daily_bars, once a bar source is built.
+
+    That mart's contract must give symbol, day, an adjusted close and the
+    day's half-spread in basis points.
+    """
+    from quantflux_research.build import latest_build
+
+    found = latest_build(lake)
+    if found is None:
+        raise ValueError("No warehouse has been built; run quantflux-build")
+    import duckdb
+
+    with duckdb.connect(str(found[1]), read_only=True) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'marts'"
+            ).fetchall()
+        }
+        if "fct_daily_bars" not in tables:
+            raise ValueError(
+                "No daily bar source is loaded yet. Backtests need a reviewed price "
+                "source (spec: vendor bars) built into marts.fct_daily_bars."
+            )
+        rows = connection.execute(
+            "SELECT symbol, day, close, half_spread_bps FROM marts.fct_daily_bars "
+            "WHERE list_contains(?, symbol) ORDER BY symbol, day",
+            [sorted(symbols)],
+        ).fetchall()
+    series: dict[str, list[Bar]] = {}
+    for symbol, day, close, spread in rows:
+        series.setdefault(symbol, []).append(
+            Bar(
+                day=day,
+                close=float(close),
+                half_spread_bps=None if spread is None else float(spread),
+            )
+        )
+    return Bars(series)
+
+
+def strategies_dir() -> Path:
+    return Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies")).resolve()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("action", choices=("train", "validation", "sealed", "freeze"))
+    parser.add_argument("strategy")
+    args = parser.parse_args()
+    lake = lake_root()
+    try:
+        strategy, sha = load_strategy(strategies_dir() / f"{args.strategy}.yaml")
+        if args.action == "freeze":
+            freeze(lake, strategy.id, sha)
+            print(f"Froze {strategy.id} at {sha}")
+            return
+        symbols = set(strategy.universe) | {strategy.research.benchmark}
+        tester = Backtester(lake, strategy, sha, load_bars(lake, symbols))
+        report = getattr(tester, args.action)()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Backtest refused: {exc}")
+    print(json.dumps(report.model_dump(mode="json"), indent=2))

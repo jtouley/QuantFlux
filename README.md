@@ -22,8 +22,8 @@ For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
-`get_fundamentals`, `get_regime`, `get_insider_activity`, `get_crowding`, and
-`get_provenance`.
+`get_fundamentals`, `get_regime`, `get_insider_activity`, `get_crowding`,
+`backtest`, and `get_provenance`.
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
@@ -137,6 +137,29 @@ the data sets carry no acceptance time. A 13F quarter keeps filling in after
 its 45-day deadline, so `get_crowding` counts only filings available by
 `as_of`. To change a table, edit its contract and run
 `uv run quantflux-contracts` from the checkout.
+
+## Backtest a strategy
+
+`quantflux-backtest train|validation|sealed|freeze <strategy>` reads the
+`research` section of `strategies/<id>.yaml` (see
+`examples/strategy.example.yaml`). Decisions use point-in-time features at a
+day's close and fill at the next close, paying the half-spread plus at least
+5 bps per side. Realized gains are taxed yearly by holding period, and both the
+strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
+
+- `train` runs every variant in the grid; `validation` walks forward a year at
+  a time with the variant that was best before each year.
+- Scores carry 95% paired block-bootstrap intervals, and the Sharpe ratio is
+  deflated for every variant ever run for the strategy (counted in
+  `lake/eval/trials/`).
+- `sealed` refuses until `freeze` has written the strategy file's hash to
+  `lake/eval/sealed/SHA256SUMS`, and it scores once: a failed strategy is
+  retired, not tuned.
+- Shorts, options, margin and crypto are refused until their costs are
+  modelled. No bar source is loaded yet, so backtests refuse until a reviewed
+  price source builds `marts.fct_daily_bars`.
+
+The research server's `backtest` tool runs `train` and `validation` only.
 
 ## Run the exec gateway (simulated broker)
 

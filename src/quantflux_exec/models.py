@@ -3,7 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -173,6 +173,9 @@ class Strategy(Frozen):
     allow_short_expiry: bool = False
     registered_for_stress: bool = False
     runner_orders_per_day: int = Field(default=0, ge=0)
+    # The research backtester's section (signal, costs, time splits). The gate
+    # never reads it; quantflux_research.backtest validates it.
+    research: dict[str, Any] | None = None
 
 
 class OptionLimits(Frozen):

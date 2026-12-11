@@ -1,0 +1,290 @@
+"""The backtester on synthetic bars: costs, taxes, timing, splits and trials."""
+
+import math
+import random
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from quantflux_exec.models import load_strategies
+from quantflux_research.backtest import (
+    Backtester,
+    Costs,
+    Taxes,
+    Window,
+    deflated_sharpe,
+    freeze,
+    load_strategy,
+    rebalance_days,
+    simulate,
+    trading_days,
+)
+from quantflux_research.features import Bar, Bars, FeatureContext, momentum
+
+COSTS = Costs(slippage_bps=5, default_half_spread_bps=5)
+TAXES = Taxes(short_term_rate=0.4, long_term_rate=0.2)
+
+
+def weekdays(start: date, end: date) -> list[date]:
+    days, day = [], start
+    while day <= end:
+        if day.weekday() < 5:
+            days.append(day)
+        day += timedelta(days=1)
+    return days
+
+
+def path(days: list[date], prices: list[float]) -> list[Bar]:
+    return [Bar(day=d, close=p) for d, p in zip(days, prices, strict=True)]
+
+
+def hold(symbol: str):
+    return lambda day: {symbol: 1.0}
+
+
+def test_round_trip_costs_on_a_flat_price() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 17))
+    bars = Bars({"AAA": path(days, [10.0] * len(days))})
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES)
+    rate = 10 / 10_000
+    equity = math.prod(1 + r for r in series.returns)
+    bought = 1 / (1 + rate)  # the buy and its cost together spend the cash
+    assert equity == pytest.approx(bought * (1 - rate))
+    assert series.costs == pytest.approx(2 * bought * rate)
+    assert series.taxes == 0
+
+
+def test_fill_is_at_the_next_close() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 10))
+    prices = [10.0, 20.0, 20.0, 20.0, 20.0]
+    bars = Bars({"AAA": path(days, prices)})
+    free = Costs(slippage_bps=5, default_half_spread_bps=0)
+    no_tax = Taxes(short_term_rate=0, long_term_rate=0)
+    series = simulate(bars, days, hold("AAA"), {days[0]}, free, no_tax)
+    # Decided at Monday's close, filled at Tuesday's: the jump is not captured.
+    equity = math.prod(1 + r for r in series.returns)
+    assert equity == pytest.approx(0.9995 / 1.0005)
+
+
+def test_short_and_long_term_gains_are_taxed_at_their_rates() -> None:
+    free = Costs(slippage_bps=5, default_half_spread_bps=0)
+    for years, rate in ((0, 0.4), (2, 0.2)):
+        days = weekdays(date(2020, 1, 6), date(2020 + years, 6, 30))
+        prices = [10.0] * (len(days) - 1) + [11.0]
+        bars = Bars({"AAA": path(days, prices)})
+        series = simulate(bars, days, hold("AAA"), {days[0]}, free, TAXES)
+        gain = 0.1 / 1.0005
+        assert series.taxes == pytest.approx(gain * rate)
+
+
+def test_losses_carry_forward() -> None:
+    free = Costs(slippage_bps=5, default_half_spread_bps=0)
+    days = weekdays(date(2020, 12, 1), date(2021, 3, 31))
+    switch = days.index(date(2020, 12, 15))
+    prices = [10.0] * len(days)
+    prices[switch:] = [8.0] * (len(days) - switch)
+    end_of_year = days.index(date(2020, 12, 31))
+    prices[end_of_year + 1 :] = [9.0] * (len(days) - end_of_year - 1)
+
+    def decide(day: date) -> dict[str, float]:
+        return {} if day == date(2020, 12, 29) else {"AAA": 1.0}
+
+    decisions = {days[0], date(2020, 12, 29), date(2021, 1, 4)}
+    bars = Bars({"AAA": path(days, prices)})
+    series = simulate(bars, days, decide, decisions, free, TAXES)
+    # The 2020 loss (sold at 8) offsets the 2021 gain (8 to 9), so no tax is due.
+    assert series.taxes == pytest.approx(0, abs=1e-6)
+
+
+def test_delisted_names_are_sold_at_their_last_close() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 31))
+    bars = Bars(
+        {"AAA": path(days[:5], [10.0] * 5), "SPY": path(days, [1.0] * len(days))}
+    )
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES)
+    assert any("AAA has no bars after" in note for note in series.notes)
+    assert math.prod(1 + r for r in series.returns) < 1
+
+
+def test_missing_spread_refuses() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 10))
+    bars = Bars({"AAA": path(days, [10.0] * 5)})
+    with pytest.raises(ValueError, match="costs unmodelled"):
+        simulate(bars, days, hold("AAA"), {days[0]}, Costs(slippage_bps=5), TAXES)
+
+
+def test_features_never_see_later_bars() -> None:
+    days = weekdays(date(2020, 1, 1), date(2020, 12, 31))
+    prices = [100 + i for i in range(len(days))]
+    context = FeatureContext(bars=Bars({"AAA": path(days, prices)}))
+    later = list(prices)
+    later[200:] = [1.0] * (len(days) - 200)
+    altered = FeatureContext(bars=Bars({"AAA": path(days, later)}))
+    feature = momentum(context, {"lookback_days": 20})
+    other = momentum(altered, {"lookback_days": 20})
+    assert feature("AAA", days[150]) == other("AAA", days[150])
+    assert feature("AAA", days[5]) is None
+    assert feature("AAA", date(2020, 1, 4)) is None  # a Saturday has no close
+
+
+def test_rebalance_days() -> None:
+    days = weekdays(date(2020, 1, 1), date(2020, 3, 31))
+    assert sorted(rebalance_days(days, "monthly")) == [
+        date(2020, 1, 31),
+        date(2020, 2, 28),
+        date(2020, 3, 31),
+    ]
+    assert len(rebalance_days(days, "weekly")) == 14
+    assert rebalance_days(days, "daily") == set(days)
+
+
+def test_deflated_sharpe_falls_with_trials() -> None:
+    rng = random.Random(1)
+    returns = [0.0008 + rng.gauss(0, 0.01) for _ in range(750)]
+    one, many = deflated_sharpe(returns, 1), deflated_sharpe(returns, 100)
+    assert 0 < many < one < 1
+    assert deflated_sharpe([0.0] * 10, 5) == 0
+
+
+def universe_bars() -> Bars:
+    """Five names with different drifts, plus the benchmark, 2012 to 2026."""
+    rng = random.Random(7)
+    days = weekdays(date(2012, 1, 2), date(2026, 6, 30))
+    series = {}
+    for symbol, drift in (
+        ("SPY", 0.0003),
+        ("AAA", 0.0009),
+        ("BBB", 0.0006),
+        ("CCC", 0.0),
+        ("DDD", -0.0004),
+        ("EEE", 0.0002),
+    ):
+        price, bars = 100.0, []
+        for day in days:
+            price *= 1 + drift + rng.gauss(0, 0.012)
+            bars.append(Bar(day=day, close=price, half_spread_bps=2.0))
+        series[symbol] = bars
+    return Bars(series)
+
+
+STRATEGY = {
+    "id": "synthetic-momentum",
+    "asset_classes": ["stock"],
+    "universe": ["AAA", "BBB", "CCC", "DDD", "EEE"],
+    "research": {
+        "hypothesis": "Past winners keep winning over the next month.",
+        "benchmark": "SPY",
+        "signal": {
+            "feature": "momentum",
+            "params": {"lookback_days": 126, "skip_days": 21},
+            "count": 2,
+        },
+        "grid": [{"count": 1}, {"params": {"lookback_days": 252}}],
+        "rebalance": "monthly",
+        "costs": {"slippage_bps": 5},
+        "taxes": {"short_term_rate": 0.37, "long_term_rate": 0.2},
+        "split": {
+            "train": {"start": "2013-01-01", "end": "2020-12-31"},
+            "validation": {"start": "2021-01-01", "end": "2023-12-31"},
+            "sealed": {"start": "2024-01-01", "end": "2026-06-30"},
+        },
+    },
+}
+
+
+def write_strategy(directory: Path, data: dict) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{data['id']}.yaml"
+    target.write_text(yaml.safe_dump(data))
+    return target
+
+
+def make_tester(tmp_path: Path, data: dict = STRATEGY) -> Backtester:
+    strategy, sha = load_strategy(write_strategy(tmp_path / "strategies", data))
+    return Backtester(tmp_path / "lake", strategy, sha, universe_bars())
+
+
+def test_exec_reads_the_same_strategy_file(tmp_path: Path) -> None:
+    write_strategy(tmp_path / "strategies", STRATEGY)
+    loaded = load_strategies(tmp_path / "strategies")["synthetic-momentum"]
+    assert loaded.research is not None
+
+
+def test_train_and_walk_forward(tmp_path: Path) -> None:
+    runner = make_tester(tmp_path)
+    train = runner.train()
+    assert len(train.variants) == 3 and train.scores.trials == 3
+    for variant in train.variants:
+        assert (
+            variant.scores.cagr.low
+            <= variant.scores.cagr.estimate
+            <= variant.scores.cagr.high
+        )
+        assert variant.scores.costs > 0 and variant.scores.taxes > 0
+    validation = runner.validation()
+    assert [fold.year for fold in validation.folds] == [2021, 2022, 2023]
+    assert validation.scores.trials == 3  # the same variants, counted once
+    assert validation.start == date(2021, 1, 1)
+    assert validation.scores.days == len(
+        trading_days(
+            universe_bars(),
+            "SPY",
+            Window(start=date(2021, 1, 1), end=date(2023, 12, 31)),
+        )
+    )
+    changed = dict(STRATEGY, research={**STRATEGY["research"], "grid": [{"count": 3}]})
+    assert make_tester(tmp_path, changed).train().scores.trials == 5
+
+
+def test_sealed_is_frozen_then_scored_once(tmp_path: Path) -> None:
+    runner = make_tester(tmp_path)
+    with pytest.raises(ValueError, match="not frozen"):
+        runner.sealed()
+    freeze(tmp_path / "lake", runner.strategy.id, runner.sha)
+    freeze(tmp_path / "lake", runner.strategy.id, runner.sha)
+    sums = (tmp_path / "lake" / "eval" / "sealed" / "SHA256SUMS").read_text()
+    assert sums.count(runner.sha) == 1
+    edited = dict(STRATEGY, research={**STRATEGY["research"], "trials_before": 4})
+    with pytest.raises(ValueError, match="not frozen"):
+        make_tester(tmp_path, edited).sealed()
+    report = make_tester(tmp_path).sealed()
+    assert report.window == "sealed" and report.start == date(2024, 1, 1)
+    assert (
+        tmp_path / "lake" / "eval" / "sealed" / "scores" / "synthetic-momentum.json"
+    ).exists()
+    with pytest.raises(ValueError, match="already scored"):
+        make_tester(tmp_path).sealed()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"asset_classes": ["stock", "short"]}, "refuse"),
+        ({"asset_classes": ["option"]}, "refuse"),
+    ],
+)
+def test_unmodelled_costs_refuse(tmp_path: Path, change: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        load_strategy(write_strategy(tmp_path, {**STRATEGY, **change}))
+
+
+@pytest.mark.parametrize(
+    "research",
+    [
+        {"costs": {"slippage_bps": 1}},
+        {"signal": {"feature": "astrology", "count": 1}},
+        {
+            "split": {
+                **STRATEGY["research"]["split"],
+                "sealed": {"start": "2023-06-01", "end": "2026-06-30"},
+            }
+        },
+        {"grid": [{"count": 0}]},
+    ],
+)
+def test_research_section_is_checked(tmp_path: Path, research: dict) -> None:
+    data = {**STRATEGY, "research": {**STRATEGY["research"], **research}}
+    with pytest.raises(ValueError):
+        load_strategy(write_strategy(tmp_path, data))

@@ -318,6 +318,10 @@ def test_tools_over_mcp(lake: Path) -> None:
                 },
             )
             assert provenance.structuredContent["raw_sha256"] == info["raw_sha256"]
+            refused = await session.call_tool(
+                "backtest", {"strategy_id": "nothing-here", "window": "train"}
+            )
+            assert refused.isError
 
     asyncio.run(exercise())
 
@@ -329,3 +333,12 @@ def test_fixture_archives_are_zips() -> None:
             "REPORTINGOWNER.tsv",
             "SUBMISSION.tsv",
         ]
+
+
+def test_backtests_wait_for_a_bar_source(lake: Path, tmp_path: Path) -> None:
+    from quantflux_research.backtest import load_bars
+
+    with pytest.raises(ValueError, match="No daily bar source"):
+        load_bars(lake, {"SPY"})
+    with pytest.raises(ValueError, match="No warehouse"):
+        load_bars(tmp_path, {"SPY"})

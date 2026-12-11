@@ -6,3 +6,22 @@ universe: [SPY, QQQ]
 allow_short_expiry: false        # options under the minimum days to expiry
 registered_for_stress: false     # may add long risk in a stressed regime
 runner_orders_per_day: 0         # budget when the runner places its orders
+# Read only by the research backtester (quantflux-backtest); the gate ignores it.
+research:
+  hypothesis: Past winners keep winning over the next month.
+  benchmark: SPY
+  signal:
+    feature: momentum                  # or insider_flow (params: days, measure)
+    params: {lookback_days: 252, skip_days: 21}
+    select: top
+    count: 10
+  grid:                                # other variants; every one run is counted
+    - {count: 5}
+  rebalance: monthly                   # daily, weekly or monthly
+  costs: {slippage_bps: 5}             # spreads come from the bars, or default_half_spread_bps
+  taxes: {short_term_rate: 0.0, long_term_rate: 0.0}   # set your own rates
+  split:
+    train: {start: 2010-01-01, end: 2020-12-31}
+    validation: {start: 2021-01-01, end: 2023-12-31}
+    sealed: {start: 2024-01-01, end: 2026-06-30}
+  trials_before: 0                     # variants tried outside this tool
