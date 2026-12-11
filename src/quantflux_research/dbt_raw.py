@@ -160,7 +160,9 @@ def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
     """Write one member of a stored file to `into`, from hash-checked bytes."""
     raw = _checked(lake, entry.raw_sha256, entry.period)
     target = into / f"{entry.raw_sha256}.{member}"
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(member) as src:
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        name = sec_datasets.member_name(archive.namelist(), member)
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(name) as src:
         with target.open("wb") as out:
             shutil.copyfileobj(src, out)
     return target

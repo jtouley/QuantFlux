@@ -198,6 +198,12 @@ def test_archives_must_hold_contracted_fields() -> None:
         check_archive(b"nope", required)
     with pytest.raises(ValueError, match="missing"):
         check_archive(zipped({"OTHER.tsv": "A\n"}), required)
+    with zipfile.ZipFile(io.BytesIO(form345())) as archive:
+        nested = {f"Q/{n}": archive.read(n).decode() for n in archive.namelist()}
+    assert check_archive(zipped(nested), required)["Q/SUBMISSION.tsv"] > 0
+    twice = nested | {"R/SUBMISSION.tsv": nested["Q/SUBMISSION.tsv"]}
+    with pytest.raises(ValueError, match="missing"):
+        check_archive(zipped(twice), required)
     with pytest.raises(ValueError, match="lacks"):
         check_archive(
             zipped({"SUBMISSION.tsv": tsv(["ACCESSION_NUMBER"], [])}), required

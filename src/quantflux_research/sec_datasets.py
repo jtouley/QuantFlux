@@ -79,6 +79,20 @@ def ingest(
     return save(root, source, period, links[period], retrieved_at, raw, members)
 
 
+def member_name(names: list[str], member: str) -> str:
+    """The archive entry for a contracted member.
+
+    Usually the member sits at the top. One 13F file (01jun2025-31aug2025) puts
+    every table in a folder, so a single entry with that file name also counts.
+    """
+    if member in names:
+        return member
+    found = [name for name in names if name.rsplit("/", 1)[-1] == member]
+    if len(found) != 1:
+        raise ValueError(f"SEC data set is missing {member}")
+    return found[0]
+
+
 def check_archive(raw: bytes, required: dict[str, list[str]]) -> dict[str, int]:
     """Member sizes, after checking each contracted member's header row."""
     try:
@@ -88,9 +102,8 @@ def check_archive(raw: bytes, required: dict[str, list[str]]) -> dict[str, int]:
     with archive:
         sizes = {info.filename: info.file_size for info in archive.infolist()}
         for member, fields in required.items():
-            if member not in sizes:
-                raise ValueError(f"SEC data set is missing {member}")
-            with archive.open(member) as handle:
+            name = member_name(list(sizes), member)
+            with archive.open(name) as handle:
                 header = handle.readline().decode("utf-8").rstrip("\r\n").split("\t")
             missing = [field for field in fields if field not in header]
             if missing:
