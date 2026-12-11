@@ -161,7 +161,9 @@ uv run --locked --no-editable quantflux-build
   the backtester's 5 bps minimum slippage still applies on top.
 - A bar is available from 4 pm New York time on its day.
 - The free Massive plan serves two years of history at 5 requests a minute, so
-  a year of daily files takes about 50 minutes. The key goes in
+  a year of daily files takes about 50 minutes. Dividends come one ex-date
+  month per file (about five pages each), saved as each month arrives, so an
+  interrupted run resumes; `--since` limits how far back they go. The key goes in
   `QUANTFLUX_MASSIVE_API_KEY`, sent as a header, never in a URL or manifest.
 - Licences: Massive allows personal storage and use but no sharing and no AI
   training, so its entries allow tools to return its prices to your own model

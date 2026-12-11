@@ -228,12 +228,53 @@ def ingest_massive_daily(
 
 
 def ingest_massive_reference(
-    root: Path, source: Source, client: httpx.Client
+    root: Path, source: Source, client: httpx.Client, month: date | None = None
 ) -> JsonFile:
-    """A reference list (splits, dividends), every page, as one snapshot."""
-    pages = fetch_all(root, source, source.endpoint_template, client, _massive_next)
+    """A reference list, every page: whole as "snapshot", or one month's dates.
+
+    A monthly endpoint has {start} and {end}; the file's period is YYYY-MM.
+    """
+    url = source.endpoint_template
+    period = "snapshot"
+    if month is not None:
+        first, last = month_bounds(month)
+        url = url.replace("{start}", first.isoformat()).replace(
+            "{end}", last.isoformat()
+        )
+        period = f"{first:%Y-%m}"
+    if "{" in url:
+        raise ValueError(f"{source.id} needs a month to fill its endpoint")
+    pages = fetch_all(root, source, url, client, _massive_next)
     count = sum(len(_results(json.loads(raw), "results")) for _, raw, _ in pages)
-    return save(root, source, "snapshot", pages, count)
+    return save(root, source, period, pages, count)
+
+
+def month_bounds(day: date) -> tuple[date, date]:
+    first = day.replace(day=1)
+    following = (first + timedelta(days=32)).replace(day=1)
+    return first, following - timedelta(days=1)
+
+
+def months_due(
+    root: Path, source_id: str, since: date, until: date, now: datetime
+) -> list[date]:
+    """Months from `since` to `until` with no file retrieved a week after they ended.
+
+    Current and future months are always due: dividends are declared ahead.
+    """
+    settled = {
+        e.period
+        for e in newest_per_period(root, source_id)
+        if e.retrieved_at.date()
+        > month_bounds(date.fromisoformat(e.period + "-01"))[1] + timedelta(days=7)
+    }
+    due = []
+    month = since.replace(day=1)
+    while month <= until:
+        if f"{month:%Y-%m}" not in settled:
+            due.append(month)
+        month = month_bounds(month)[1] + timedelta(days=1)
+    return due
 
 
 # Alpaca ------------------------------------------------------------------
@@ -288,7 +329,8 @@ def main() -> None:
     daily = sub.add_parser("massive-daily", help="Whole-market daily files")
     daily.add_argument("start", type=date.fromisoformat)
     daily.add_argument("end", type=date.fromisoformat)
-    sub.add_parser("massive-reference", help="Splits and dividends snapshots")
+    reference = sub.add_parser("massive-reference", help="Splits and dividends")
+    reference.add_argument("--since", type=date.fromisoformat, default=date(2024, 1, 1))
     bars = sub.add_parser("alpaca-bars", help="Per-symbol daily bars")
     bars.add_argument("symbols", nargs="+")
     bars.add_argument("--start", type=date.fromisoformat, default=date(2016, 1, 1))
@@ -311,11 +353,20 @@ def main() -> None:
                         print(f"{day} {entry.records} bars")
                     day += timedelta(days=1)
             elif args.command == "massive-reference":
-                for source_id in ("massive-splits", "massive-dividends"):
-                    entry = ingest_massive_reference(root, catalog[source_id], client)
-                    print(
-                        f"{source_id}: {entry.records} rows in {len(entry.pages)} pages"
-                    )
+                entry = ingest_massive_reference(
+                    root, catalog["massive-splits"], client
+                )
+                print(
+                    f"massive-splits: {entry.records} rows in {len(entry.pages)} pages"
+                )
+                # Dividends: one ex-date month per file, three months ahead for
+                # those already declared; each month is saved as it arrives.
+                now = datetime.now(UTC)
+                ahead = month_bounds(now.date())[1] + timedelta(days=62)
+                source = catalog["massive-dividends"]
+                for month in months_due(root, source.id, args.since, ahead, now):
+                    entry = ingest_massive_reference(root, source, client, month)
+                    print(f"massive-dividends {entry.period}: {entry.records} rows")
             else:
                 end = args.end or date.today() - timedelta(days=1)
                 for symbol in args.symbols:

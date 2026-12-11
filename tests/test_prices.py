@@ -156,8 +156,10 @@ def price_lake(root: Path) -> None:
             "/v3/reference/dividends": json.dumps(DIVIDENDS).encode(),
         }
     )
-    for source_id in ("massive-splits", "massive-dividends"):
-        vendor_json.ingest_massive_reference(root, catalog[source_id], client)
+    vendor_json.ingest_massive_reference(root, catalog["massive-splits"], client)
+    vendor_json.ingest_massive_reference(
+        root, catalog["massive-dividends"], client, date(2026, 3, 1)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -234,6 +236,28 @@ def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
     client = respond({"/v3/": json.dumps(first).encode()})
     with pytest.raises(ValueError, match="off the catalog host"):
         vendor_json.ingest_massive_reference(tmp_path, source, client)
+
+
+def test_dividends_come_by_month(tmp_path: Path) -> None:
+    source = load_catalog()["massive-dividends"]
+    seen: list[httpx.Request] = []
+    client = respond({"/v3/": json.dumps(DIVIDENDS).encode()}, seen)
+    with pytest.raises(ValueError, match="needs a month"):
+        vendor_json.ingest_massive_reference(tmp_path, source, client)
+    entry = vendor_json.ingest_massive_reference(
+        tmp_path, source, client, date(2024, 2, 14)
+    )
+    assert entry.period == "2024-02"
+    assert "gte=2024-02-01&ex_dividend_date.lte=2024-02-29" in str(seen[0].url)
+
+    def due(now: datetime) -> list[str]:
+        months = vendor_json.months_due(
+            tmp_path, source.id, date(2024, 1, 5), date(2024, 4, 1), now
+        )
+        return [f"{m:%Y-%m}" for m in months]
+
+    # February was fetched today, long after it ended: it is settled.
+    assert due(NOW) == ["2024-01", "2024-03", "2024-04"]
 
 
 def test_rate_limits_are_retried_then_given_up(tmp_path: Path) -> None:
