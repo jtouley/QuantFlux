@@ -234,6 +234,24 @@ def create_server(root: Path | None = None) -> FastMCP:
         return metric_tool("crowding", cusip.strip().upper(), as_of, periods, None)
 
     @server.tool(annotations=read_only)
+    def get_insider_event_returns(
+        direction: Literal["buy", "sell"],
+        as_of: AwareDatetime | None = None,
+        days: int | None = None,
+        group_by: list[str] | None = None,
+    ) -> MetricResult:
+        """Abnormal returns after insider open-market buys or sells, pooled.
+
+        Mean and standard error over 5, 21 and 63 trading days, entered at the
+        next close after the filing was public, against the median stock.
+        Pools cells of 30 or more events whose outcomes were known in the
+        `days` (default 7300) before as_of (default now). group_by takes
+        owner_role, size_bucket, plan and filing_year. Gross of costs; events
+        cluster, so the error is understated. Recorded under result_id.
+        """
+        return metric_tool("insider_event_returns", direction, as_of, days, group_by)
+
+    @server.tool(annotations=read_only)
     def backtest(
         strategy_id: str, window: Literal["train", "validation"]
     ) -> BacktestReport:

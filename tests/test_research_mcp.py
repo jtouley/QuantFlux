@@ -37,6 +37,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "get_regime",
                     "get_insider_activity",
                     "get_crowding",
+                    "get_insider_event_returns",
                     "backtest",
                 }
                 assert all(

@@ -1,0 +1,43 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_insider_event_outcomes
+name: 'Insider events with their abnormal returns'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each insider event the abnormal returns that followed it.
+  usage: Roll up into fct_insider_event_returns. Event-level rows hold per-symbol outcomes, so they stay
+    inside the warehouse.
+  limitations: The entry is the first trading day after the filing date (the filing is public from midnight
+    after it) and the return runs from the next close. An event whose symbol has no bar within 7 days is
+    left out downstream.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_insider_events}
+- property: asofJoin
+  value: {model: int_abnormal_returns, equal: [symbol], after: filing_date, key: day}
+schema:
+- name: int_insider_event_outcomes
+  physicalName: int_insider_event_outcomes
+  physicalType: table
+  description: One insider event with the first trading day after its filing and the returns from there.
+  dataGranularityDescription: One row per EDGAR accession number and direction.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - {name: direction, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 2, description: buy or sell.}
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, description: The issuer's self-reported symbol.}
+  - {name: owner_role, physicalType: VARCHAR, logicalType: string, required: true, description: 'officer, director, ten_percent_owner or other.'}
+  - {name: filing_date, physicalType: DATE, logicalType: date, required: true, description: The date the filing was made.}
+  - {name: plan, physicalType: VARCHAR, logicalType: string, required: true, description: 'yes, no or unknown (Rule 10b5-1 plan).'}
+  - {name: value_usd, physicalType: DOUBLE, logicalType: number, required: false, description: Dollar value at reported prices.}
+  - name: entry_day
+    physicalType: DATE
+    logicalType: date
+    required: false
+    description: The first trading day after the filing date with a bar for the symbol.
+    customProperties:
+    - {property: from, value: int_abnormal_returns.day}
+  - {name: abn_5, physicalType: DOUBLE, logicalType: number, required: false, description: 5-bar abnormal return., customProperties: [{property: from, value: int_abnormal_returns.abn_5}]}
+  - {name: abn_21, physicalType: DOUBLE, logicalType: number, required: false, description: 21-bar abnormal return., customProperties: [{property: from, value: int_abnormal_returns.abn_21}]}
+  - {name: abn_63, physicalType: DOUBLE, logicalType: number, required: false, description: 63-bar abnormal return., customProperties: [{property: from, value: int_abnormal_returns.abn_63}]}
+  - {name: outcome_available_at, physicalType: TIMESTAMP WITH TIME ZONE, logicalType: timestamp, required: false, description: When the 63-bar outcome is known., customProperties: [{property: from, value: int_abnormal_returns.outcome_available_at}]}

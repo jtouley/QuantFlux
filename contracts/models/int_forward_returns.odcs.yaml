@@ -1,0 +1,53 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_forward_returns
+name: 'Forward total returns after each trading day (outcomes, never features)'
+version: 1.0.0
+status: active
+description:
+  purpose: Measure what an investor deciding at a day's close earned over the following weeks, to score
+    events such as insider purchases.
+  usage: An event known by a day's close is entered at the next close, as the backtester fills, so each
+    return runs from the next day's close. Read a row's outcome only from outcome_available_at.
+  limitations: These columns look forward by design. Never use them as a feature or join them into anything
+    a strategy reads at the row's own day.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: fct_daily_bars}
+schema:
+- name: int_forward_returns
+  physicalName: int_forward_returns
+  physicalType: table
+  description: Total returns over 5, 21 and 63 trading days, entered at the next close.
+  dataGranularityDescription: One row per symbol and trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The decision day.}
+  - name: ret_5
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Total return from the next close over the following 5 bars; null near the end of the data.
+    customProperties:
+    - {property: expression, value: "lead(src.close, 6) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+  - name: ret_21
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Total return from the next close over the following 21 bars.
+    customProperties:
+    - {property: expression, value: "lead(src.close, 22) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+  - name: ret_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Total return from the next close over the following 63 bars.
+    customProperties:
+    - {property: expression, value: "lead(src.close, 64) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+  - name: outcome_available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: false
+    description: When the 63-bar outcome is known, the close of its last bar.
+    customProperties:
+    - {property: expression, value: "lead(src.available_at, 64) over (partition by symbol order by day)"}

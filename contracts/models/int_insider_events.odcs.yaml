@@ -1,0 +1,62 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_insider_events
+name: 'Insider open-market buys and sells, one per filing and direction'
+version: 1.0.0
+status: active
+description:
+  purpose: Turn Form 4 and 5 transaction lines into events, one per filing and direction, for event studies.
+  usage: Join to prices by symbol, at the first trading day after the filing date.
+  limitations: The symbol is self-reported. A filing by several joint owners is one event. Value uses
+    reported prices; lines without a price add nothing.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: fct_insider_transactions}
+- {property: grain, value: [accession_number, direction, symbol, owner_role, filing_date]}
+- {property: filter, value: is_open_market}
+schema:
+- name: int_insider_events
+  physicalName: int_insider_events
+  physicalType: table
+  description: Open-market purchases (buy) and sales (sell) rolled up per filing.
+  dataGranularityDescription: One row per EDGAR accession number and direction.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - name: direction
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: buy for open-market purchases (P), sell for sales (S).
+    customProperties:
+    - {property: expression, value: "CASE WHEN transaction_code = 'P' THEN 'buy' ELSE 'sell' END"}
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The issuer's self-reported trading symbol.
+    customProperties:
+    - {property: expression, value: issuer_symbol}
+  - name: owner_role
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: officer, director, ten_percent_owner or other.
+    customProperties:
+    - {property: expression, value: "coalesce(owner_role, 'other')"}
+  - {name: filing_date, physicalType: DATE, logicalType: date, required: true, description: The date the filing was made.}
+  - name: plan
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: yes if any line was under a Rule 10b5-1 plan, no if none, unknown before the flag existed (2023).
+    customProperties:
+    - {property: expression, value: "CASE WHEN bool_or(is_10b5_1) THEN 'yes' WHEN bool_and(NOT is_10b5_1) THEN 'no' ELSE 'unknown' END"}
+  - name: value_usd
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Dollar value of the filing's lines in this direction at reported prices.
+    customProperties:
+    - {property: expression, value: "sum(abs(signed_value))"}

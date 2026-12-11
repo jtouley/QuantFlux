@@ -1,0 +1,115 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: fct_insider_event_returns
+name: 'What followed insider buying and selling, pooled'
+version: 1.0.0
+status: active
+description:
+  purpose: Show whether insider purchases and sales were followed by abnormal returns, by role, size, plan
+    and year, as evidence for or against trading on them.
+  usage: Pool rows with sums and counts (get_insider_event_returns does) into a mean and its standard
+    error per horizon. Read a row only from available_at, when its last event's 63-bar outcome was known.
+  limitations: Gross of costs and taxes. Events cluster (several insiders, one issuer, one week), so the
+    standard error understates the true uncertainty. Rows pooling fewer than 30 events are left out. Only
+    as many years as the loaded prices cover.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_insider_event_outcomes}
+- {property: grain, value: [direction, owner_role, size_bucket, plan, filing_year]}
+- {property: filter, value: "entry_day <= filing_date + INTERVAL 7 DAY AND abn_63 IS NOT NULL"}
+- property: derivedOutput
+  value:
+    reason: >-
+      Each row averages at least 30 events across issuers and a year into sums of abnormal returns; no
+      price, bar or single return can be recovered from it, so it is Customer Output under the Alpaca
+      agreement and derived research under Massive's terms.
+    reviewed: '2026-12-11'
+    minimumRows: 30
+schema:
+- name: fct_insider_event_returns
+  physicalName: fct_insider_event_returns
+  physicalType: table
+  description: Sums of abnormal returns after insider events, per cell of at least 30 events.
+  dataGranularityDescription: One row per direction, owner role, size bucket, plan flag and filing year.
+  properties:
+  - {name: direction, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: buy or sell.}
+  - {name: owner_role, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 2, description: 'officer, director, ten_percent_owner or other.'}
+  - name: size_bucket
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: 'Filing value: under_100k, 100k_1m, over_1m, or unknown without a reported price.'
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN value_usd IS NULL OR value_usd = 0 THEN 'unknown' WHEN value_usd < 100000 THEN 'under_100k'
+        WHEN value_usd < 1000000 THEN '100k_1m' ELSE 'over_1m' END
+  - {name: plan, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 4, description: 'yes, no or unknown (Rule 10b5-1 plan).'}
+  - name: filing_year
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 5
+    description: Calendar year of the filing date.
+    customProperties:
+    - {property: expression, value: year(filing_date)}
+  - name: events
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: Events pooled in the row, at least 30.
+    logicalTypeOptions: {minimum: 30}
+    customProperties:
+    - {property: expression, value: count(*)}
+  - name: sum_abn_5
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of the events' 5-bar abnormal returns.
+    customProperties:
+    - {property: expression, value: sum(abn_5)}
+  - name: sumsq_abn_5
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of their squares, for the standard error.
+    customProperties:
+    - {property: expression, value: sum(abn_5 * abn_5)}
+  - name: sum_abn_21
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of the events' 21-bar abnormal returns.
+    customProperties:
+    - {property: expression, value: sum(abn_21)}
+  - name: sumsq_abn_21
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of their squares, for the standard error.
+    customProperties:
+    - {property: expression, value: sum(abn_21 * abn_21)}
+  - name: sum_abn_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of the events' 63-bar abnormal returns.
+    customProperties:
+    - {property: expression, value: sum(abn_63)}
+  - name: sumsq_abn_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Sum of their squares, for the standard error.
+    customProperties:
+    - {property: expression, value: sum(abn_63 * abn_63)}
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: When the row's last 63-bar outcome was known.
+    customProperties:
+    - {property: expression, value: max(outcome_available_at)}

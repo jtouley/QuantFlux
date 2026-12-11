@@ -177,6 +177,26 @@ uv run --locked --no-editable quantflux-build
   `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
   not yet built into a model.
 
+## Derived marts: what followed insider trades
+
+Vendor prices may not reach the model as rows (Alpaca's agreement; see Daily
+prices), but aggregates that hold no prices and cannot recreate them may. A
+mart contract can declare `derivedOutput` with the owner's reason, a review
+date and `minimumRows`. The contract check then requires a grain, makes every
+value column an aggregate (no pass-through or joined column, no grouping by a
+number), and the generated SQL drops any row pooling fewer rows than the
+minimum. `query.check_licence` does not look past such a mart.
+
+`fct_insider_event_returns` is the first. Each Form 4/5 open-market buy or
+sell is entered at the close after the first trading day after its filing
+(an ASOF join, the backtester's fill rule), scored over 5, 21 and 63 trading
+days against the median stock, and pooled by direction, role, size, 10b5-1
+plan and filing year in cells of at least 30 events, as sums and sums of
+squares. `get_insider_event_returns` pools those cells into means and
+standard errors, counting a cell only once its last outcome was known by
+`as_of`. Results are gross of costs, and clustered events make the errors too
+small.
+
 ## Backtest a strategy
 
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the

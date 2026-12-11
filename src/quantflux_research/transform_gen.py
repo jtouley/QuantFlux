@@ -134,8 +134,21 @@ class Resolver:
         )
 
 
+def _asof_pairs(
+    contract: Contract, source: Contract, target: Contract
+) -> list[tuple[str, str]]:
+    """Equal-column pairs, plus (after, key) last, for the declared ASOF join."""
+    asof = contract.custom("asofJoin")
+    for name in [*asof["equal"], asof["after"]]:
+        source.column(name)
+    for name in [*asof["equal"], asof["key"]]:
+        target.column(name)
+    return [*((c, c) for c in asof["equal"]), (asof["after"], asof["key"])]
+
+
 def model_sql(contract: Contract, resolver: Resolver) -> str:
     source = resolver.model(contract.custom("source"))
+    asof = contract.custom("asofJoin") or {}
     joins: dict[str, tuple[str, list[tuple[str, str]], list[tuple[str, str]]]] = {}
     selects = []
     for prop in contract.table.properties:
@@ -146,7 +159,10 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
             target = resolver.model(model)
             target.column(column)
             if model not in joins:
-                pairs = resolver.join_columns(source, target)
+                if model == asof.get("model"):
+                    pairs = _asof_pairs(contract, source, target)
+                else:
+                    pairs = resolver.join_columns(source, target)
                 joins[model] = (f"j{len(joins) + 1}", pairs, [])
             alias, _, columns = joins[model]
             hidden = f"__{alias}_{column}"
@@ -172,13 +188,18 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
             for i, (_, right) in enumerate(pairs, 1)
         )
         hidden = ", ".join(f"{quote(c)} AS {quote(h)}" for c, h in columns)
-        on = " and ".join(
+        conditions = [
             f"src.{quote(left)} = {alias}.{quote(f'__key{i}')}"
             for i, (left, _) in enumerate(pairs, 1)
-        )
+        ]
+        kind = "left join"
+        if model == asof.get("model"):
+            # The first row whose key is after the source date, per equal columns.
+            kind = "asof left join"
+            conditions[-1] = conditions[-1].replace(" = ", " < ")
         lines.append(
-            f"left join (select {keys}, {hidden} "
-            f"from {{{{ ref('{model}') }}}}) AS {alias} on {on}"
+            f"{kind} (select {keys}, {hidden} "
+            f"from {{{{ ref('{model}') }}}}) AS {alias} on {' and '.join(conditions)}"
         )
     if contract.custom("filter"):
         lines.append(f"where {contract.custom('filter')}")
@@ -190,6 +211,10 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
             if prop.name in grain
         ]
         lines.append("group by " + ", ".join(positions))
+    derived = contract.custom("derivedOutput")
+    if derived:
+        # Each row pools enough source rows that none can be recovered from it.
+        lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
     lines.append("")
     return "\n".join(lines)
 

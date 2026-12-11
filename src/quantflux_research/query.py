@@ -43,8 +43,16 @@ class Condition(Strict):
 
 
 class Measure(Strict):
-    agg: Literal["count", "count_distinct", "sum", "min", "max"]
+    """One aggregate. pooled_mean and pooled_stderr combine rows that each hold
+    a sum (`column`), a sum of squares (`squares`) and a count (`count`), as a
+    derived-output mart stores them, into the mean and its standard error."""
+
+    agg: Literal[
+        "count", "count_distinct", "sum", "min", "max", "pooled_mean", "pooled_stderr"
+    ]
     column: str | None = None
+    count: str | None = None
+    squares: str | None = None
     when: Condition | None = None
     description: str = Field(min_length=1)
 
@@ -52,7 +60,20 @@ class Measure(Strict):
     def consistent(self) -> "Measure":
         if (self.agg == "count") != (self.column is None):
             raise ValueError("count takes no column; every other aggregate takes one")
+        pooled = self.agg.startswith("pooled_")
+        if pooled != (self.count is not None) or (
+            (self.agg == "pooled_stderr") != (self.squares is not None)
+        ):
+            raise ValueError(
+                "pooled_mean takes column and count; pooled_stderr also squares; "
+                "no other aggregate takes either"
+            )
+        if pooled and self.when is not None:
+            raise ValueError("a pooled measure takes no when")
         return self
+
+    def columns(self) -> list[str]:
+        return [c for c in (self.column, self.count, self.squares) if c is not None]
 
 
 class Entity(Strict):
@@ -109,9 +130,13 @@ class Metric(Strict):
         for dimension in self.dimensions:
             column(dimension)
         for name, measure in self.measures.items():
-            if measure.column is not None:
-                kind = column(measure.column)
-                if measure.agg == "sum" and not NUMERIC.match(kind):
+            for used in measure.columns():
+                kind = column(used)
+                if measure.agg not in (
+                    "count_distinct",
+                    "min",
+                    "max",
+                ) and not NUMERIC.match(kind):
                     raise ValueError(f"{self.id}.{name}: only numbers are summed")
             if measure.when is not None:
                 column(measure.when.column)
@@ -149,6 +174,17 @@ def _condition(condition: Condition, args: list[Any]) -> str:
 
 
 def _measure(measure: Measure, args: list[Any]) -> str:
+    if measure.agg.startswith("pooled_"):
+        total = f"sum({_q(measure.column or '')})"
+        n = f"nullif(sum({_q(measure.count or '')}), 0)"
+        if measure.agg == "pooled_mean":
+            return f"{total} / {n}"
+        squares = f"sum({_q(measure.squares or '')})"
+        # Sample variance from the sums, over n, square-rooted.
+        return (
+            f"sqrt(greatest(({squares} - {total} * {total} / {n}) "
+            f"/ nullif(sum({_q(measure.count or '')}) - 1, 0), 0) / {n})"
+        )
     if measure.agg == "count":
         target = "*"
     else:
@@ -284,8 +320,12 @@ def _check_warehouse(manifest: BuildManifest, path: Path) -> None:
         raise ValueError("The warehouse differs from the one its build recorded")
 
 
-def upstream_sources(model: str) -> list[str]:
-    """The catalog sources a model is built from, following its contracts."""
+def upstream_sources(model: str, past_derived: bool = True) -> list[str]:
+    """The catalog sources a model is built from, following its contracts.
+
+    With past_derived False the walk stops at a derivedOutput mart, whose rows
+    hold no vendor data: the licence check reads it so.
+    """
     contracts = {c.model_name: c for c in load_contracts().values()}
     found: set[str] = set()
     pending = [model]
@@ -295,6 +335,8 @@ def upstream_sources(model: str) -> list[str]:
         if contract.model_name in seen:
             continue
         seen.add(contract.model_name)
+        if not past_derived and contract.custom("derivedOutput"):
+            continue
         if contract.kind_ == "raw":
             found.add(contract.custom("catalogSource"))
             continue
@@ -313,7 +355,11 @@ def check_licence(model: str) -> None:
     results derived from it, such as backtest scores, never as rows.
     """
     catalog = load_catalog()
-    barred = [s for s in upstream_sources(model) if not catalog[s].raw_to_model]
+    barred = [
+        s
+        for s in upstream_sources(model, past_derived=False)
+        if not catalog[s].raw_to_model
+    ]
     if barred:
         raise ValueError(
             f"{model} is built from {', '.join(barred)}, which may not be handed "

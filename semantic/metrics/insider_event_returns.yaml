@@ -1,0 +1,37 @@
+# get_insider_event_returns: what followed insider buying or selling, pooled.
+# Built on fct_insider_event_returns, a derivedOutput mart: every row pools at
+# least 30 events into sums, so no vendor price reaches the model.
+id: insider_event_returns
+tool: get_insider_event_returns
+description: Average abnormal return after insider open-market purchases or sales, with its standard error, by horizon.
+model: fct_insider_event_returns
+time_column: available_at
+entity:
+  column: direction
+  parameter: direction
+  pattern: "^(buy|sell)$"
+window:
+  kind: days
+  default: 7300
+  maximum: 7300
+dimensions: [owner_role, size_bucket, plan, filing_year]
+measures:
+  events: {agg: sum, column: events, description: Events pooled.}
+  mean_abn_5: {agg: pooled_mean, column: sum_abn_5, count: events, description: Mean 5-bar abnormal return.}
+  se_abn_5: {agg: pooled_stderr, column: sum_abn_5, squares: sumsq_abn_5, count: events, description: Its standard error.}
+  mean_abn_21: {agg: pooled_mean, column: sum_abn_21, count: events, description: Mean 21-bar abnormal return.}
+  se_abn_21: {agg: pooled_stderr, column: sum_abn_21, squares: sumsq_abn_21, count: events, description: Its standard error.}
+  mean_abn_63: {agg: pooled_mean, column: sum_abn_63, count: events, description: Mean 63-bar abnormal return.}
+  se_abn_63: {agg: pooled_stderr, column: sum_abn_63, squares: sumsq_abn_63, count: events, description: Its standard error.}
+method: >-
+  Each open-market purchase (buy) or sale (sell) on Forms 4 and 5 is entered at the close after the first
+  trading day after its filing date, as the backtester fills, and scored over 5, 21 and 63 trading days
+  as its total return minus the median stock's on the same day, clipped to plus or minus 100 percent.
+  Cells of at least 30 events whose last outcome was known by as_of are pooled; a 95% interval is the
+  mean plus or minus 1.96 standard errors.
+caveats:
+  - Gross of spreads, slippage and taxes; a 21-bar edge smaller than a round trip's cost is not tradeable.
+  - Events cluster by issuer and week, so the standard error is too small; treat a mean within three standard errors of zero as no evidence.
+  - Covers only the years the loaded prices cover, and only symbols with a bar within 7 days of the filing.
+  - The symbol is self-reported by the filer, so a renamed issuer can miss its prices.
+  - Not a backtest; a signal still needs held-out results and paper trading before it trades (hard rule 10).

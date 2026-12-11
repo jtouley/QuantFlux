@@ -10,7 +10,14 @@ Two kinds live in contracts/:
   or mart model built from one source model. Each column is passed through,
   taken from a model the source links to by a declared foreign key (`from`),
   or derived (`expression`). A declared `grain` rolls rows up; a `filter`
-  keeps some. The model's SQL is generated from it.
+  keeps some. An `asofJoin` takes `from` columns of the first row of another
+  model after a source date (the first trading day after a filing). The
+  model's SQL is generated from it.
+- A mart may declare `derivedOutput`: an aggregate that holds no vendor data
+  and cannot be used to recalculate it (Alpaca's "Customer Output"). Every row
+  pools at least `minimumRows` source rows, every value column is an
+  aggregate, and the owner's reason and review date are recorded. The licence
+  check (query.check_licence) does not look past such a model.
 
 Only this subset of ODCS v3.1.0 is accepted, and unknown keys are refused, so a
 typo cannot silently drop a rule.
@@ -189,7 +196,56 @@ class Contract(Strict):
             grain = self.custom("grain") or []
             if not set(grain) <= set(names):
                 raise ValueError(f"{self.id}: grain names unknown columns")
+            self._check_asof()
+            self._check_derived(grain)
         return self
+
+    def _check_asof(self) -> None:
+        asof = self.custom("asofJoin")
+        if asof is None:
+            return
+        if (
+            not isinstance(asof, dict)
+            or set(asof) != {"model", "equal", "after", "key"}
+            or not isinstance(asof["equal"], list)
+            or not asof["equal"]
+        ):
+            raise ValueError(
+                f"{self.id}: asofJoin names model, equal (columns), after and key"
+            )
+
+    def _check_derived(self, grain: list[str]) -> None:
+        derived = self.custom("derivedOutput")
+        if derived is None:
+            return
+        if (
+            not isinstance(derived, dict)
+            or set(derived) != {"reason", "reviewed", "minimumRows"}
+            or not str(derived["reason"]).strip()
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(derived["reviewed"]))
+            or not isinstance(derived["minimumRows"], int)
+            or derived["minimumRows"] < 10
+        ):
+            raise ValueError(
+                f"{self.id}: derivedOutput gives a reason, a reviewed date "
+                "(YYYY-MM-DD) and minimumRows of at least 10"
+            )
+        if self.custom("layer") != "marts" or not grain:
+            raise ValueError(f"{self.id}: derived output is a mart with a grain")
+        for prop in self.table.properties:
+            if prop.custom("from") is not None:
+                raise ValueError(f"{self.id}.{prop.name}: derived output takes nothing")
+            if prop.name in grain:
+                if prop.logicalType == "number":
+                    raise ValueError(
+                        f"{self.id}.{prop.name}: derived output is not grouped "
+                        "by a number"
+                    )
+            elif prop.custom("expression") is None:
+                raise ValueError(
+                    f"{self.id}.{prop.name}: every value of derived output is "
+                    "an aggregate"
+                )
 
     @property
     def table(self) -> SchemaObject:

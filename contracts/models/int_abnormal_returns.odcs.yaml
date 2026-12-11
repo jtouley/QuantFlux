@@ -1,0 +1,45 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_abnormal_returns
+name: 'Forward returns less the same day''s cross-sectional median'
+version: 1.0.0
+status: active
+description:
+  purpose: Remove the market's move from each forward return, so an event's outcome is what it added.
+  usage: Feed event studies such as int_insider_event_outcomes.
+  limitations: The benchmark is the median stock that day, not a cap-weighted index, and returns are clipped
+    to plus or minus 100 percent so a bad print or a reused ticker cannot dominate an average.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_forward_returns}
+schema:
+- name: int_abnormal_returns
+  physicalName: int_abnormal_returns
+  physicalType: table
+  description: Forward returns minus the median forward return of every symbol on the same decision day.
+  dataGranularityDescription: One row per symbol and trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The decision day.}
+  - name: abn_5
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: 5-bar return less the day's median, clipped to [-1, 1].
+    customProperties:
+    - {property: expression, value: "greatest(least(src.ret_5 - median(src.ret_5) over (partition by day), 1), -1)"}
+  - name: abn_21
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: 21-bar return less the day's median, clipped to [-1, 1].
+    customProperties:
+    - {property: expression, value: "greatest(least(src.ret_21 - median(src.ret_21) over (partition by day), 1), -1)"}
+  - name: abn_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: 63-bar return less the day's median, clipped to [-1, 1].
+    customProperties:
+    - {property: expression, value: "greatest(least(src.ret_63 - median(src.ret_63) over (partition by day), 1), -1)"}
+  - {name: outcome_available_at, physicalType: TIMESTAMP WITH TIME ZONE, logicalType: timestamp, required: false, description: When the 63-bar outcome is known.}
