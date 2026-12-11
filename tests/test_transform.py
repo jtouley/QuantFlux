@@ -97,6 +97,12 @@ def _raw() -> dict:
             lambda d: d["schema"][0]["properties"][0]["customProperties"].clear(),
             "no sourceField",
         ),
+        (
+            lambda d: d["schema"][0]["properties"][0]["customProperties"].append(
+                {"property": "mayBeAbsent", "value": True}
+            ),
+            "mayBeAbsent is true",
+        ),
         (lambda d: d.update(id="other"), "contract id"),
         (
             lambda d: d["schema"][0]["properties"].append(
@@ -263,6 +269,43 @@ def test_a_failed_build_leaves_latest_alone(lake: Path, tmp_path: Path) -> None:
         build(root)
     found = latest_build(root)
     assert found is not None and found[0].build_id == first.build_id
+
+
+def _older(archive: bytes) -> bytes:
+    """The same filings as a 2022 file: other accession numbers, no AFF10B5ONE."""
+    members = {}
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        for name in source.namelist():
+            text = source.read(name).decode().replace("-26-", "-22-")
+            if name == "SUBMISSION.tsv":
+                text = "\n".join(
+                    "\t".join(line.split("\t")[:-1]) for line in text.splitlines()
+                )
+            members[name] = text
+    return zipped(members)
+
+
+def test_fields_added_later_read_as_null(tmp_path: Path) -> None:
+    import duckdb
+
+    from quantflux_research.dbt_raw import PinnedLoadRefused, read_sql
+
+    root = tmp_path / "lake"
+    synthetic_lake(root)
+    store(root, "sec-insider-transactions", "2022q4_form345.zip", _older(form345()))
+    found = latest_build(root) if build(root) else None
+    assert found is not None
+    with duckdb.connect(str(found[1]), read_only=True) as connection:
+        rows = connection.execute(
+            "SELECT _period, count(*), count(aff10b5one) "
+            "FROM staging.stg_sec_form345_submission GROUP BY 1 ORDER BY 1"
+        ).fetchall()
+    assert rows == [("2022q4_form345.zip", 5, 0), ("2026q3_form345.zip", 5, 3)]
+    entry = found[0].inputs["sec-insider-transactions"][0]
+    member = tmp_path / "member.tsv"
+    member.write_text("A\tB\n1\t2\n")
+    with pytest.raises(PinnedLoadRefused, match="lacks field C"):
+        read_sql(member, entry, {"a": "A", "c": "C"}, ["b"])
 
 
 def test_changed_raw_bytes_fail_the_build(tmp_path: Path) -> None:

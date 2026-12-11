@@ -87,6 +87,7 @@ class Property(Strict):
             "sourceField",
             "dateFormat",
             "booleanValues",
+            "mayBeAbsent",
             "from",
             "expression",
         }
@@ -94,6 +95,11 @@ class Property(Strict):
             raise ValueError(f"{self.name}: unknown custom properties {unknown}")
         if "from" in names and "expression" in names:
             raise ValueError(f"{self.name}: a column is taken or derived, not both")
+        absent = self.custom("mayBeAbsent")
+        if absent is not None and (absent is not True or self.required):
+            raise ValueError(
+                f"{self.name}: mayBeAbsent is true, on a column that is not required"
+            )
         if "dateFormat" in names and self.physicalType != "DATE":
             raise ValueError(f"{self.name}: dateFormat applies to DATE columns")
         flags = self.custom("booleanValues")
@@ -170,6 +176,8 @@ class Contract(Strict):
                     raise ValueError(
                         f"{self.id}.{prop.name}: raw columns are not derived"
                     )
+        elif any(p.custom("mayBeAbsent") for p in table.properties):
+            raise ValueError(f"{self.id}: only raw columns may be absent from files")
         else:
             if self.custom("layer") not in ("intermediate", "marts"):
                 raise ValueError(f"{self.id}: layer must be intermediate or marts")
@@ -246,9 +254,16 @@ def load_contracts(directory: Path | None = None) -> dict[str, Contract]:
 
 
 def raw_fields_by_member(catalog_source: str) -> dict[str, list[str]]:
-    """Archive member to the publisher fields its contracts read."""
+    """Archive member to the publisher fields every file must carry.
+
+    A field marked mayBeAbsent (added by the publisher later) is left out.
+    """
     return {
-        c.custom("member"): [p.custom("sourceField") for p in c.table.properties]
+        c.custom("member"): [
+            p.custom("sourceField")
+            for p in c.table.properties
+            if not p.custom("mayBeAbsent")
+        ]
         for c in load_contracts().values()
         if c.kind_ == "raw" and c.custom("catalogSource") == catalog_source
     }

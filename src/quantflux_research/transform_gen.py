@@ -275,6 +275,11 @@ def raw_sources_yaml(contracts: dict[str, Contract]) -> str:
                         p.name: p.custom("sourceField")
                         for p in contract.table.properties
                     },
+                    "may_be_absent": [
+                        p.name
+                        for p in contract.table.properties
+                        if p.custom("mayBeAbsent")
+                    ],
                     "contract_version": contract.version,
                 },
             }

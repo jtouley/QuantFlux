@@ -21,6 +21,7 @@ sources:
         volume: v
         vwap: vw
         trades: n
+      may_be_absent: []
       contract_version: 1.0.0
   - name: massive_dividends
     description: results of massive-dividends, every field as text.
@@ -35,6 +36,7 @@ sources:
         cash_amount: cash_amount
         currency: currency
         dividend_type: dividend_type
+      may_be_absent: []
       contract_version: 1.0.0
   - name: massive_splits
     description: results of massive-splits, every field as text.
@@ -48,6 +50,7 @@ sources:
         execution_date: execution_date
         split_from: split_from
         split_to: split_to
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_13f_coverpage
     description: COVERPAGE.tsv of sec-form13f, every field as text.
@@ -62,6 +65,7 @@ sources:
         amendmenttype: AMENDMENTTYPE
         filingmanager_name: FILINGMANAGER_NAME
         reporttype: REPORTTYPE
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_13f_infotable
     description: INFOTABLE.tsv of sec-form13f, every field as text.
@@ -80,6 +84,7 @@ sources:
         sshprnamttype: SSHPRNAMTTYPE
         putcall: PUTCALL
         investmentdiscretion: INVESTMENTDISCRETION
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_13f_submission
     description: SUBMISSION.tsv of sec-form13f, every field as text.
@@ -93,6 +98,7 @@ sources:
         submissiontype: SUBMISSIONTYPE
         cik: CIK
         periodofreport: PERIODOFREPORT
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_form345_nonderiv_trans
     description: NONDERIV_TRANS.tsv of sec-insider-transactions, every field as text.
@@ -112,6 +118,7 @@ sources:
         trans_acquired_disp_cd: TRANS_ACQUIRED_DISP_CD
         shrs_ownd_folwng_trans: SHRS_OWND_FOLWNG_TRANS
         direct_indirect_ownership: DIRECT_INDIRECT_OWNERSHIP
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_form345_reporting_owner
     description: REPORTINGOWNER.tsv of sec-insider-transactions, every field as text.
@@ -125,6 +132,7 @@ sources:
         rptownername: RPTOWNERNAME
         rptowner_relationship: RPTOWNER_RELATIONSHIP
         rptowner_title: RPTOWNER_TITLE
+      may_be_absent: []
       contract_version: 1.0.0
   - name: sec_form345_submission
     description: SUBMISSION.tsv of sec-insider-transactions, every field as text.
@@ -141,4 +149,6 @@ sources:
         issuername: ISSUERNAME
         issuertradingsymbol: ISSUERTRADINGSYMBOL
         aff10b5one: AFF10B5ONE
-      contract_version: 1.0.0
+      may_be_absent:
+      - aff10b5one
+      contract_version: 1.1.0

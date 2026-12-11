@@ -166,11 +166,30 @@ def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
     return target
 
 
-def read_sql(path: Path, entry: DatasetFile, fields: dict[str, str]) -> str:
-    """Every contracted field of one member as text, with the file's provenance."""
+def read_sql(
+    path: Path,
+    entry: DatasetFile,
+    fields: dict[str, str],
+    may_be_absent: Sequence[str] = (),
+) -> str:
+    """Every contracted field of one member as text, with the file's provenance.
+
+    A field the file's header lacks reads as NULL if its column may be absent
+    (the publisher added it later); any other missing field fails the build.
+    """
+    with path.open("rb") as handle:
+        header = handle.readline().decode("utf-8").rstrip("\r\n").split("\t")
+    columns = []
+    for name, field in fields.items():
+        if field in header:
+            columns.append(f"{_q(field)} AS {_q(name)}")
+        elif name in may_be_absent:
+            columns.append(f"CAST(NULL AS VARCHAR) AS {_q(name)}")
+        else:
+            raise PinnedLoadRefused(f"{entry.period} lacks field {field}")
     select = ", ".join(
         [
-            *(f"{_q(field)} AS {_q(name)}" for name, field in fields.items()),
+            *columns,
             f"{_lit(entry.dataset_version)} AS {_q(PROVENANCE[0])}",
             f"{_lit(entry.raw_sha256)} AS {_q(PROVENANCE[1])}",
             f"{_lit(entry.period)} AS {_q(PROVENANCE[2])}",
@@ -214,6 +233,7 @@ class Plugin(BasePlugin):
         source = str(meta["catalog_source"])
         member = str(meta["member"])
         fields = {str(k): str(v) for k, v in (meta.get("columns") or {}).items()}
+        absent = [str(name) for name in meta.get("may_be_absent") or []]
         if self.inputs is None:
             entries = newest_per_period(self.lake, source)
         elif source in self.inputs:
@@ -230,7 +250,9 @@ class Plugin(BasePlugin):
         if _is_json(source):
             return self._json(entries, member, fields)
         parts = [
-            read_sql(extract(self.lake, entry, member, self.copies), entry, fields)
+            read_sql(
+                extract(self.lake, entry, member, self.copies), entry, fields, absent
+            )
             for entry in entries
         ]
         return self._read(" UNION ALL ".join(parts))

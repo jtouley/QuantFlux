@@ -3,7 +3,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: sec_form345_submission
 name: 'SEC insider filings (Forms 3, 4, 5): one row per filing'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: 'Identify each insider filing: who the issuer is, what form it is and when it was filed, so
@@ -92,8 +92,11 @@ schema:
     logicalType: boolean
     required: false
     description: Whether the filer checked the box saying a transaction was made under a Rule 10b5-1(c)
-      trading plan (1 or true yes, 0 or false no; empty on older forms).
+      trading plan (1 or true yes, 0 or false no; empty on older forms). Files before 2023q2 have no
+      such field and read as null.
     customProperties:
+    - property: mayBeAbsent
+      value: true
     - property: sourceField
       value: AFF10B5ONE
     - property: booleanValues

@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_form345_submission
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -37,7 +37,8 @@ models:
   - name: aff10b5one
     data_type: boolean
     description: Whether the filer checked the box saying a transaction was made under a Rule 10b5-1(c)
-      trading plan (1 or true yes, 0 or false no; empty on older forms).
+      trading plan (1 or true yes, 0 or false no; empty on older forms). Files before 2023q2 have no such
+      field and read as null.
   - name: _snapshot_id
     data_type: varchar
     description: The dataset version of the file this row was read from.
