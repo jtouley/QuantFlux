@@ -1,0 +1,22 @@
+id: sec-form13f
+title: SEC Form 13F Data Sets (institutional holdings)
+source_url: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
+endpoint_template: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
+host: www.sec.gov
+adapter: sec_dataset
+file_pattern: ^[0-9]{2}[a-z]{3}[0-9]{4}-[0-9]{2}[a-z]{3}[0-9]{4}_form13f\.zip$
+max_bytes: 268435456
+max_seconds: 900
+access: public
+license_url: https://www.sec.gov/privacy.htm
+requests_per_second: 10
+rate_limit_scope: shared across SEC requests from all machines
+user_agent_required: true
+refresh: quarterly
+row_grain: One file per three months of 13F filings, holding tab-separated tables keyed by accession number.
+caveats:
+  - Holdings are as of the quarter end the report covers, filed up to 45 days later. A row is available from midnight ET after its filing date, never earlier.
+  - Holdings are identified by CUSIP. The data sets carry no ticker.
+  - VALUE is in dollars for filings from January 2023 and in thousands of dollars before that.
+  - Amendments either restate a report or add new holdings. Only original reports and new-holdings amendments are counted.
+  - Managers below the $100 million threshold do not file, and short positions are not reported.

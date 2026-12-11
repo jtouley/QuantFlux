@@ -1,0 +1,62 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_form345_transactions
+name: 'Insider filings: transactions with their filing and owner role'
+version: 1.0.0
+status: active
+description:
+  purpose: Put each non-derivative insider transaction beside its issuer, filing date and owner role.
+  usage: Read through fct_insider_transactions, which adds availability and signed amounts.
+  limitations: Inherits the filing-date-only timing of the SEC data set.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_sec_form345_nonderiv_trans}
+schema:
+- name: int_form345_transactions
+  physicalName: int_form345_transactions
+  physicalType: table
+  description: Non-derivative transactions joined to their filing header and owner role.
+  dataGranularityDescription: One row per transaction line of a filing.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - {name: nonderiv_trans_sk, physicalType: BIGINT, logicalType: integer, required: true, primaryKey: true, primaryKeyPosition: 2, description: The SEC's key for the transaction line.}
+  - {name: trans_date, physicalType: DATE, logicalType: date, required: true, description: The date the transaction happened.}
+  - {name: trans_code, physicalType: VARCHAR, logicalType: string, description: The Form 4 transaction code.}
+  - {name: trans_acquired_disp_cd, physicalType: VARCHAR, logicalType: string, description: 'A if acquired, D if disposed of.'}
+  - {name: trans_shares, physicalType: 'DECIMAL(38, 6)', logicalType: number, description: Shares in the transaction.}
+  - {name: trans_pricepershare, physicalType: 'DECIMAL(38, 6)', logicalType: number, description: Price per share as reported.}
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    description: The date the filing was made.
+    customProperties: [{property: from, value: stg_sec_form345_submission.filing_date}]
+  - name: document_type
+    physicalType: VARCHAR
+    logicalType: string
+    description: The form, such as 4, 4/A or 5.
+    customProperties: [{property: from, value: stg_sec_form345_submission.document_type}]
+  - name: issuer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    description: The issuer's CIK.
+    customProperties: [{property: from, value: stg_sec_form345_submission.issuercik}]
+  - name: issuer_symbol
+    physicalType: VARCHAR
+    logicalType: string
+    description: The issuer's trading symbol as the filer wrote it.
+    customProperties: [{property: from, value: stg_sec_form345_submission.issuertradingsymbol}]
+  - name: is_10b5_1
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: Whether the filer marked a Rule 10b5-1 trading plan.
+    customProperties: [{property: from, value: stg_sec_form345_submission.aff10b5one}]
+  - name: owner_role
+    physicalType: VARCHAR
+    logicalType: string
+    description: The filing's most senior owner role.
+    customProperties: [{property: from, value: int_form345_owner_roles.owner_role}]
+  - name: owner_ciks
+    physicalType: VARCHAR
+    logicalType: string
+    description: The filing's owners' CIKs.
+    customProperties: [{property: from, value: int_form345_owner_roles.owner_ciks}]

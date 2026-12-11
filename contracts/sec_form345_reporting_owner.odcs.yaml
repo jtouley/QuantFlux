@@ -1,0 +1,73 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.1.0
+kind: DataContract
+id: sec_form345_reporting_owner
+name: 'SEC insider filings: reporting owners'
+version: 1.0.0
+status: active
+description:
+  purpose: Say who filed each insider filing and how they relate to the issuer, so trades can be grouped
+    by role.
+  usage: 'Roll up to one row per filing before joining to transactions: a filing can list several joint
+    owners.'
+  limitations: Street addresses are deliberately not read. Roles are as the filer checked them.
+customProperties:
+- property: catalogSource
+  value: sec-insider-transactions
+- property: member
+  value: REPORTINGOWNER.tsv
+schema:
+- name: sec_form345_reporting_owner
+  physicalName: sec_form345_reporting_owner
+  physicalType: table
+  description: Reporting owner table (REPORTINGOWNER.tsv).
+  dataGranularityDescription: One row per filing and reporting owner.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    relationships:
+    - type: foreignKey
+      to: sec_form345_submission.accession_number
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: rptownercik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Central Index Key of reporting owner
+    customProperties:
+    - property: sourceField
+      value: RPTOWNERCIK
+  - name: rptownername
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Reporting ownername
+    customProperties:
+    - property: sourceField
+      value: RPTOWNERNAME
+  - name: rptowner_relationship
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: 'The owner''s relationships to the issuer, comma-separated: Director, Officer, TenPercentOwner,
+      Other.'
+    customProperties:
+    - property: sourceField
+      value: RPTOWNER_RELATIONSHIP
+  - name: rptowner_title
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Reporting owner title if relationship is DIRECTOR
+    customProperties:
+    - property: sourceField
+      value: RPTOWNER_TITLE

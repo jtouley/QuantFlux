@@ -1,0 +1,36 @@
+# get_insider_activity: Form 4 net buying and selling in one issuer, by role.
+# query.py compiles this to SQL; the model never writes the aggregation. Every
+# column named here is checked against the model's contract when it loads.
+id: insider_activity
+tool: get_insider_activity
+description: Open-market insider buying and selling in one issuer over a trailing window, from Forms 4 and 5.
+model: fct_insider_transactions
+time_column: available_at
+entity:
+  column: issuer_symbol
+  parameter: symbol
+  pattern: "^[A-Z][A-Z0-9.\\-]{0,9}$"
+window:
+  kind: days
+  default: 90
+  maximum: 730
+filters:
+  - {column: is_open_market, op: "=", value: true}
+dimensions: [owner_role, transaction_code, is_10b5_1]
+measures:
+  transactions: {agg: count, description: Transaction lines.}
+  filings: {agg: count_distinct, column: accession_number, description: Filings.}
+  insiders: {agg: count_distinct, column: owner_ciks, description: "Distinct owner sets, one per filing."}
+  shares_bought: {agg: sum, column: signed_shares, when: {column: signed_shares, op: ">", value: 0}, description: Shares bought.}
+  shares_sold: {agg: sum, column: signed_shares, when: {column: signed_shares, op: "<", value: 0}, description: "Shares sold, negative."}
+  net_shares: {agg: sum, column: signed_shares, description: Shares bought minus shares sold.}
+  net_value: {agg: sum, column: signed_value, description: "Dollar value bought minus sold at reported prices; lines without a price add nothing."}
+method: >-
+  Open-market purchases (P) and sales (S) reported on Forms 4 and 5 for the issuer's self-reported
+  symbol, counted when the filing became available (midnight New York time after the filing date)
+  inside the window ending at as_of. Signed: acquisitions positive, disposals negative.
+caveats:
+  - The symbol is self-reported by the filer; an issuer whose symbol changed appears under each.
+  - Availability is the day after the filing date, so a filing seen intraday counts a day late, never early.
+  - Derivative transactions (options exercised, grants) are not included.
+  - 10b5-1 plan trades are pre-scheduled; group by is_10b5_1 to separate them.

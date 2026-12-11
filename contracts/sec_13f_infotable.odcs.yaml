@@ -1,0 +1,114 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.1.0
+kind: DataContract
+id: sec_13f_infotable
+name: 'SEC Form 13F: holdings'
+version: 1.0.0
+status: active
+description:
+  purpose: Each long position a manager reported at a quarter end, by CUSIP.
+  usage: Count holders and sum shares per CUSIP and quarter. Never add PRN amounts to share counts, or
+    option lines to the underlying shares.
+  limitations: Long positions only, by CUSIP with no ticker. Managers under the reporting threshold are
+    absent.
+customProperties:
+- property: catalogSource
+  value: sec-form13f
+- property: member
+  value: INFOTABLE.tsv
+schema:
+- name: sec_13f_infotable
+  physicalName: sec_13f_infotable
+  physicalType: table
+  description: Information table (INFOTABLE.tsv).
+  dataGranularityDescription: One row per holding line of a filing.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    relationships:
+    - type: foreignKey
+      to: sec_13f_submission.accession_number
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: infotable_sk
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Info table surrogate key
+    customProperties:
+    - property: sourceField
+      value: INFOTABLE_SK
+  - name: nameofissuer
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Name of issuer as the manager wrote it. The SEC's metadata marks it required, but
+      filed reports leave it empty (seen in the June-August 2026 file), so it is not.
+    customProperties:
+    - property: sourceField
+      value: NAMEOFISSUER
+  - name: titleofclass
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Title of class
+    customProperties:
+    - property: sourceField
+      value: TITLEOFCLASS
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: CUSIP number of security
+    customProperties:
+    - property: sourceField
+      value: CUSIP
+  - name: value
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: true
+    description: 'Market value of the holding: dollars for filings from January 2023, thousands of dollars
+      before.'
+    customProperties:
+    - property: sourceField
+      value: VALUE
+  - name: sshprnamt
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: true
+    description: Number of Shares or principal amount
+    customProperties:
+    - property: sourceField
+      value: SSHPRNAMT
+  - name: sshprnamttype
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: SH for shares, PRN for principal amount of debt.
+    customProperties:
+    - property: sourceField
+      value: SSHPRNAMTTYPE
+  - name: putcall
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Put or Call when the line is an option position; empty for the security itself.
+    customProperties:
+    - property: sourceField
+      value: PUTCALL
+  - name: investmentdiscretion
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Investment discretion
+    customProperties:
+    - property: sourceField
+      value: INVESTMENTDISCRETION

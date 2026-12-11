@@ -14,9 +14,15 @@ from quantflux_research.fundamentals import (
     Revision,
     query_fundamentals,
 )
+from quantflux_research.query import MetricResult, load_metrics, run_metric
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
 from quantflux_research.registry import Source, load_catalog
 from quantflux_research.results import record_result
+from quantflux_research.sec_datasets import (
+    DatasetFile,
+    file_by_version,
+    newest_per_period,
+)
 from quantflux_research.store import (
     Snapshot,
     lake_root,
@@ -33,6 +39,7 @@ class DatasetDescription(BaseModel):
     dataset_version: str | None = None
     snapshot_url: HttpUrl | None = None
     cik: str | None = None
+    periods: list[str] | None = None
 
 
 def create_server(root: Path | None = None) -> FastMCP:
@@ -52,6 +59,20 @@ def create_server(root: Path | None = None) -> FastMCP:
         source = sources.get(source_id)
         if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
+        if source.adapter == "sec_dataset":
+            files = newest_per_period(root, source_id)
+            if not files:
+                return DatasetDescription(source=source)
+            newest = max(files, key=lambda f: f.dataset_version)
+            return DatasetDescription(
+                source=source,
+                loaded=True,
+                retrieved_at=newest.retrieved_at,
+                raw_sha256=newest.raw_sha256,
+                dataset_version=newest.dataset_version,
+                snapshot_url=newest.source_url,
+                periods=[f.period for f in files],
+            )
         if source.adapter == "fred":
             snapshot = latest_series(root, source_id, datetime.now(UTC))
         else:
@@ -78,8 +99,10 @@ def create_server(root: Path | None = None) -> FastMCP:
         """Look up an immutable manifest by catalog source ID and dataset version."""
         if source_id not in sources:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        manifest: Snapshot | SeriesSnapshot
-        if sources[source_id].adapter == "fred":
+        manifest: Snapshot | SeriesSnapshot | DatasetFile
+        if sources[source_id].adapter == "sec_dataset":
+            manifest = file_by_version(root, source_id, dataset_version)
+        elif sources[source_id].adapter == "fred":
             manifest = series_by_version(root, source_id, dataset_version)
         else:
             manifest = snapshot_by_version(root, source_id, dataset_version)
@@ -137,6 +160,61 @@ def create_server(root: Path | None = None) -> FastMCP:
         result = query_regime(root, now if as_of is None else as_of, now, load_rule())
         result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
         return result.model_copy(update={"result_id": result_id})
+
+    def metric_tool(
+        metric_id: str,
+        entity: str,
+        as_of: datetime | None,
+        window: int | None,
+        group_by: list[str] | None,
+    ) -> MetricResult:
+        now = datetime.now(UTC)
+        if as_of is not None and as_of > now:
+            raise ValueError("as_of cannot be in the future")
+        result = run_metric(
+            root,
+            metric_id,
+            entity,
+            now if as_of is None else as_of,
+            window,
+            tuple(group_by or ()),
+        )
+        metric = load_metrics()[metric_id]
+        result_id = record_result(root, metric.tool, result.model_dump(mode="json"))
+        return result.model_copy(update={"result_id": result_id})
+
+    @server.tool(annotations=read_only)
+    def get_insider_activity(
+        symbol: str,
+        as_of: AwareDatetime | None = None,
+        days: int | None = None,
+        group_by: list[str] | None = None,
+    ) -> MetricResult:
+        """Form 4 open-market insider buying and selling in one issuer.
+
+        Counts filings available in the `days` (default 90) before as_of
+        (default now). group_by takes owner_role, transaction_code and
+        is_10b5_1. The answer is CSV with the SQL that ran, the method, caveats
+        and each raw file's hash; it is recorded under result_id.
+        """
+        return metric_tool(
+            "insider_activity", symbol.strip().upper(), as_of, days, group_by
+        )
+
+    @server.tool(annotations=read_only)
+    def get_crowding(
+        cusip: str,
+        as_of: AwareDatetime | None = None,
+        periods: int | None = None,
+    ) -> MetricResult:
+        """13F holder count, shares and value in one CUSIP, per report quarter.
+
+        Covers the latest `periods` (default 4) quarters with filings available
+        by as_of (default now), with the change from the quarter before. The
+        answer is CSV with the SQL that ran, the method, caveats and each raw
+        file's hash; it is recorded under result_id.
+        """
+        return metric_tool("crowding", cusip.strip().upper(), as_of, periods, None)
 
     return server
 

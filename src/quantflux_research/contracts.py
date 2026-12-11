@@ -1,0 +1,323 @@
+"""ODCS data contracts: the one place each table's shape and meaning is declared.
+
+Two kinds live in contracts/:
+
+- A raw contract (contracts/<id>.odcs.yaml) describes one table of a catalogued
+  source as the publisher sends it. Its customProperties name the catalog
+  source and the archive member; each column names its sourceField. The staging
+  model stg_<id> is generated from it.
+- A model contract (contracts/models/<id>.odcs.yaml) describes an intermediate
+  or mart model built from one source model. Each column is passed through,
+  taken from a model the source links to by a declared foreign key (`from`),
+  or derived (`expression`). A declared `grain` rolls rows up; a `filter`
+  keeps some. The model's SQL is generated from it.
+
+Only this subset of ODCS v3.1.0 is accepted, and unknown keys are refused, so a
+typo cannot silently drop a rule.
+"""
+
+import json
+import re
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+NAME = r"^[a-z][a-z0-9_]{0,62}$"
+LOGICAL = {
+    "VARCHAR": "string",
+    "BIGINT": "integer",
+    "DOUBLE": "number",
+    "DATE": "date",
+    "BOOLEAN": "boolean",
+    "TIMESTAMP WITH TIME ZONE": "timestamp",
+}
+_DECIMAL = re.compile(r"^DECIMAL\(([0-9]{1,2}), ?([0-9]{1,2})\)$")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CustomProperty(Strict):
+    property: str
+    value: Any
+    description: str | None = None
+
+
+class Relationship(Strict):
+    type: Literal["foreignKey"]
+    to: str = Field(pattern=r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
+
+
+class LogicalTypeOptions(Strict):
+    minimum: float | None = None
+    maximum: float | None = None
+
+
+class Property(Strict):
+    name: str = Field(pattern=NAME)
+    physicalType: str
+    logicalType: Literal["string", "integer", "number", "date", "boolean", "timestamp"]
+    required: bool = False
+    primaryKey: bool = False
+    primaryKeyPosition: int | None = None
+    description: str = Field(min_length=1)
+    examples: list[Any] | None = None
+    logicalTypeOptions: LogicalTypeOptions | None = None
+    relationships: tuple[Relationship, ...] = ()
+    customProperties: tuple[CustomProperty, ...] = ()
+
+    @model_validator(mode="after")
+    def consistent(self) -> "Property":
+        decimal = _DECIMAL.fullmatch(self.physicalType)
+        logical = "number" if decimal else LOGICAL.get(self.physicalType)
+        if logical is None:
+            raise ValueError(f"{self.name}: unsupported physicalType")
+        if logical != self.logicalType:
+            raise ValueError(f"{self.name}: logicalType does not match physicalType")
+        if self.primaryKey != (self.primaryKeyPosition is not None):
+            raise ValueError(f"{self.name}: a key column needs its key position")
+        names = [item.property for item in self.customProperties]
+        if len(set(names)) != len(names):
+            raise ValueError(f"{self.name}: repeated custom property")
+        unknown = set(names) - {
+            "sourceField",
+            "dateFormat",
+            "booleanValues",
+            "from",
+            "expression",
+        }
+        if unknown:
+            raise ValueError(f"{self.name}: unknown custom properties {unknown}")
+        if "from" in names and "expression" in names:
+            raise ValueError(f"{self.name}: a column is taken or derived, not both")
+        if "dateFormat" in names and self.physicalType != "DATE":
+            raise ValueError(f"{self.name}: dateFormat applies to DATE columns")
+        flags = self.custom("booleanValues")
+        if flags is not None:
+            if self.physicalType != "BOOLEAN":
+                raise ValueError(
+                    f"{self.name}: booleanValues applies to BOOLEAN columns"
+                )
+            if set(flags) != {"true", "false"} or set(flags["true"]) & set(
+                flags["false"]
+            ):
+                raise ValueError(
+                    f"{self.name}: booleanValues needs disjoint true and false lists"
+                )
+        return self
+
+    def custom(self, key: str) -> Any:
+        return next((c.value for c in self.customProperties if c.property == key), None)
+
+    @property
+    def dbt_type(self) -> str:
+        return self.physicalType.lower()
+
+
+class Description(Strict):
+    purpose: str = Field(min_length=1)
+    usage: str = Field(min_length=1)
+    limitations: str = Field(min_length=1)
+
+
+class SchemaObject(Strict):
+    name: str = Field(pattern=NAME)
+    physicalName: str = Field(pattern=NAME)
+    physicalType: Literal["table"]
+    description: str = Field(min_length=1)
+    dataGranularityDescription: str = Field(min_length=1)
+    properties: tuple[Property, ...] = Field(min_length=1)
+
+
+class Contract(Strict):
+    apiVersion: Literal["v3.1.0"]
+    kind: Literal["DataContract"]
+    id: str = Field(pattern=NAME)
+    name: str = Field(min_length=1)
+    version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
+    status: Literal["draft", "active"]
+    description: Description
+    schema_: tuple[SchemaObject, ...] = Field(
+        alias="schema", min_length=1, max_length=1
+    )
+    customProperties: tuple[CustomProperty, ...] = ()
+
+    @model_validator(mode="after")
+    def consistent(self) -> "Contract":
+        table = self.table
+        if table.name != self.id or table.physicalName != self.id:
+            raise ValueError(f"{self.id}: the schema object must carry the contract id")
+        names = [p.name for p in table.properties]
+        if len(set(names)) != len(names):
+            raise ValueError(f"{self.id}: repeated column")
+        positions = sorted(p.primaryKeyPosition for p in self.key)
+        if positions != list(range(1, len(positions) + 1)):
+            raise ValueError(f"{self.id}: key positions must run 1, 2, ...")
+        keys = {c.property for c in self.customProperties}
+        if self.kind_ == "raw":
+            if not {"catalogSource", "member"} <= keys:
+                raise ValueError(
+                    f"{self.id}: a raw contract names its source and member"
+                )
+            for prop in table.properties:
+                if prop.custom("sourceField") is None:
+                    raise ValueError(f"{self.id}.{prop.name}: no sourceField")
+                if prop.custom("from") or prop.custom("expression"):
+                    raise ValueError(
+                        f"{self.id}.{prop.name}: raw columns are not derived"
+                    )
+        else:
+            if self.custom("layer") not in ("intermediate", "marts"):
+                raise ValueError(f"{self.id}: layer must be intermediate or marts")
+            prefix = {"intermediate": "int_", "marts": "fct_"}[self.custom("layer")]
+            if not self.id.startswith(prefix):
+                raise ValueError(
+                    f"{self.id}: a {self.custom('layer')} id starts {prefix}"
+                )
+            grain = self.custom("grain") or []
+            if not set(grain) <= set(names):
+                raise ValueError(f"{self.id}: grain names unknown columns")
+        return self
+
+    @property
+    def table(self) -> SchemaObject:
+        return self.schema_[0]
+
+    @property
+    def kind_(self) -> Literal["raw", "model"]:
+        keys = {c.property for c in self.customProperties}
+        return "model" if "source" in keys else "raw"
+
+    @property
+    def key(self) -> list[Property]:
+        return sorted(
+            (p for p in self.table.properties if p.primaryKey),
+            key=lambda p: p.primaryKeyPosition,
+        )
+
+    @property
+    def model_name(self) -> str:
+        return f"stg_{self.id}" if self.kind_ == "raw" else self.id
+
+    def custom(self, key: str) -> Any:
+        return next((c.value for c in self.customProperties if c.property == key), None)
+
+    def column(self, name: str) -> Property:
+        for prop in self.table.properties:
+            if prop.name == name:
+                return prop
+        raise ValueError(f"{self.id} has no column {name}")
+
+
+def contracts_dir() -> Path:
+    """contracts/ in a checkout, else the copy packaged with the wheel."""
+    from importlib.resources import files
+
+    checkout = Path(__file__).resolve().parents[2] / "contracts"
+    if checkout.is_dir():
+        return checkout
+    return Path(str(files("quantflux_research").joinpath("contracts")))
+
+
+@cache
+def load_contracts(directory: Path | None = None) -> dict[str, Contract]:
+    """Every contract by id, raw ones first. File names must match ids."""
+    root = directory or contracts_dir()
+    found: dict[str, Contract] = {}
+    for path in [
+        *sorted(root.glob("*.odcs.yaml")),
+        *sorted(root.glob("models/*.odcs.yaml")),
+    ]:
+        contract = Contract.model_validate(yaml.safe_load(path.read_text()))
+        if path.name != f"{contract.id}.odcs.yaml":
+            raise ValueError(f"Contract file name does not match its id: {path}")
+        if (path.parent.name == "models") != (contract.kind_ == "model"):
+            raise ValueError(
+                f"{contract.id}: model contracts live in contracts/models/"
+            )
+        if contract.id in found:
+            raise ValueError(f"Duplicate contract id {contract.id}")
+        found[contract.id] = contract
+    return found
+
+
+def raw_fields_by_member(catalog_source: str) -> dict[str, list[str]]:
+    """Archive member to the publisher fields its contracts read."""
+    return {
+        c.custom("member"): [p.custom("sourceField") for p in c.table.properties]
+        for c in load_contracts().values()
+        if c.kind_ == "raw" and c.custom("catalogSource") == catalog_source
+    }
+
+
+_CSVW_TYPES = {"string": "VARCHAR", "NUMBER": "DECIMAL(38, 6)"}
+
+
+def scaffold_from_csvw(
+    metadata: dict[str, Any], member: str, contract_id: str, catalog_source: str
+) -> dict[str, Any]:
+    """A draft raw contract from a publisher's CSVW table metadata.
+
+    The draft is a starting point: review every type, description and key, and
+    write the purpose, usage and limitations, before marking it active.
+    """
+    table = next(t for t in metadata["tables"] if t["url"] == member)
+    schema = table["tableSchema"]
+    key = schema.get("primaryKey") or []
+    key = [key] if isinstance(key, str) else key
+    properties = []
+    for column in schema["columns"]:
+        base = column["datatype"]["base"]
+        custom: list[dict[str, Any]] = [
+            {"property": "sourceField", "value": column["name"]}
+        ]
+        if base.startswith("date"):
+            physical = "DATE"
+            custom.append({"property": "dateFormat", "value": "%d-%b-%Y"})
+        else:
+            physical = _CSVW_TYPES[base]
+        prop: dict[str, Any] = {
+            "name": column["name"].lower(),
+            "physicalType": physical,
+            "logicalType": "number"
+            if physical.startswith("DECIMAL")
+            else LOGICAL[physical],
+            "required": bool(column.get("required")),
+            "description": column.get("dc:description") or column["titles"],
+        }
+        if column["name"] in key:
+            prop["primaryKey"] = True
+            prop["primaryKeyPosition"] = key.index(column["name"]) + 1
+        prop["customProperties"] = custom
+        properties.append(prop)
+    return {
+        "apiVersion": "v3.1.0",
+        "kind": "DataContract",
+        "id": contract_id,
+        "name": f"{catalog_source} {member}",
+        "version": "0.1.0",
+        "status": "draft",
+        "description": {"purpose": "TODO", "usage": "TODO", "limitations": "TODO"},
+        "customProperties": [
+            {"property": "catalogSource", "value": catalog_source},
+            {"property": "member", "value": member},
+        ],
+        "schema": [
+            {
+                "name": contract_id,
+                "physicalName": contract_id,
+                "physicalType": "table",
+                "description": "TODO",
+                "dataGranularityDescription": "TODO",
+                "properties": properties,
+            }
+        ],
+    }
+
+
+def dump_json(value: Any) -> str:
+    return json.dumps(value, indent=2, sort_keys=True)

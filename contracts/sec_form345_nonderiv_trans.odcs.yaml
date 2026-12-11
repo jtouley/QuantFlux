@@ -1,0 +1,124 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.1.0
+kind: DataContract
+id: sec_form345_nonderiv_trans
+name: 'SEC insider filings: non-derivative transactions'
+version: 1.0.0
+status: active
+description:
+  purpose: 'The insider transactions in shares (Table I of Forms 4 and 5): what was bought or sold, when,
+    how many and at what price.'
+  usage: Read open-market purchases (P) and sales (S) for insider sentiment. Sign shares by the acquired/disposed
+    code, never by the transaction code alone.
+  limitations: Transaction dates precede filing dates, sometimes by weeks for late filings. Derivative
+    transactions (Table II) are not read here.
+customProperties:
+- property: catalogSource
+  value: sec-insider-transactions
+- property: member
+  value: NONDERIV_TRANS.tsv
+schema:
+- name: sec_form345_nonderiv_trans
+  physicalName: sec_form345_nonderiv_trans
+  physicalType: table
+  description: Non-derivative transaction table (NONDERIV_TRANS.tsv).
+  dataGranularityDescription: One row per transaction line of a filing.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    relationships:
+    - type: foreignKey
+      to: sec_form345_submission.accession_number
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: nonderiv_trans_sk
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Nonderiv transaction surrogate key
+    customProperties:
+    - property: sourceField
+      value: NONDERIV_TRANS_SK
+  - name: security_title
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Title of Security
+    customProperties:
+    - property: sourceField
+      value: SECURITY_TITLE
+  - name: trans_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Transaction date
+    customProperties:
+    - property: sourceField
+      value: TRANS_DATE
+    - property: dateFormat
+      value: '%d-%b-%Y'
+  - name: trans_form_type
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Transaction form type
+    customProperties:
+    - property: sourceField
+      value: TRANS_FORM_TYPE
+  - name: trans_code
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: 'Transaction code: P open-market purchase, S open-market sale, A grant, M option exercise,
+      F tax withholding, G gift, and others in the Form 4 instructions.'
+    customProperties:
+    - property: sourceField
+      value: TRANS_CODE
+  - name: trans_shares
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Transaction shares reported when Securities Acquired (A) or Disposed of (D)
+    customProperties:
+    - property: sourceField
+      value: TRANS_SHARES
+  - name: trans_pricepershare
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Price per share as reported. Empty or zero for grants and gifts.
+    customProperties:
+    - property: sourceField
+      value: TRANS_PRICEPERSHARE
+  - name: trans_acquired_disp_cd
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: A if the shares were acquired, D if disposed of.
+    customProperties:
+    - property: sourceField
+      value: TRANS_ACQUIRED_DISP_CD
+  - name: shrs_ownd_folwng_trans
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Securities owned at end of Fiscal Year
+    customProperties:
+    - property: sourceField
+      value: SHRS_OWND_FOLWNG_TRANS
+  - name: direct_indirect_ownership
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Direct or Indirect ownership
+    customProperties:
+    - property: sourceField
+      value: DIRECT_INDIRECT_OWNERSHIP

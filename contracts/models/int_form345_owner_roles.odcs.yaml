@@ -1,0 +1,56 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_form345_owner_roles
+name: 'Insider filings: owner roles per filing'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each insider filing one role, so transactions can be grouped by who traded.
+  usage: Join to transactions by accession number. The role is the most senior one any joint owner holds.
+  limitations: A filing by a director who is also an officer counts once, as an officer.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_sec_form345_reporting_owner}
+- {property: grain, value: [accession_number]}
+schema:
+- name: int_form345_owner_roles
+  physicalName: int_form345_owner_roles
+  physicalType: table
+  description: Reporting owners rolled up to one row per filing.
+  dataGranularityDescription: One row per EDGAR accession number.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The filing's EDGAR accession number.
+    relationships:
+    - {type: foreignKey, to: sec_form345_submission.accession_number}
+  - name: owners
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: How many reporting owners the filing lists.
+    customProperties:
+    - {property: expression, value: count(*)}
+  - name: owner_ciks
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The owners' CIKs, sorted and comma-separated.
+    customProperties:
+    - {property: expression, value: "string_agg(rptownercik, ',' ORDER BY rptownercik)"}
+  - name: owner_role
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: officer, director, ten_percent_owner or other, the most senior role any owner holds.
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN bool_or(contains(rptowner_relationship, 'Officer')) THEN 'officer'
+        WHEN bool_or(contains(rptowner_relationship, 'Director')) THEN 'director'
+        WHEN bool_or(contains(rptowner_relationship, 'TenPercentOwner')) THEN 'ten_percent_owner'
+        ELSE 'other' END

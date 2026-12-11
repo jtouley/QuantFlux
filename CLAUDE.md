@@ -31,6 +31,15 @@ A change that breaks one of these is wrong, whatever its evidence.
 11. **No secrets, market data, strategies or owner limits in Git.** Tests use
     synthetic fixtures only.
 
+## Data rules
+
+- Every table's shape lives in its ODCS contract under `contracts/`. Never edit
+  `transform/models/`: change the contract and run `quantflux-contracts`.
+- Metrics live in `semantic/metrics/`; tools compile them in `query.py`. Callers
+  pass values only, bound as parameters, never SQL.
+- Every row carries `available_at`; a query reads only rows available by its
+  `as_of`. A build that fails a test never becomes LATEST.
+
 ## Gate rules
 
 - `gate.py` holds pure functions, one per check. They read no clock, file or

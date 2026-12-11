@@ -35,6 +35,8 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "get_fundamentals",
                     "get_provenance",
                     "get_regime",
+                    "get_insider_activity",
+                    "get_crowding",
                 }
                 assert all(
                     tool.annotations and tool.annotations.readOnlyHint for tool in tools
@@ -49,6 +51,8 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "fred-nfci",
                     "fred-vixcls",
                     SOURCE_ID,
+                    "sec-form13f",
+                    "sec-insider-transactions",
                     SUBMISSIONS_ID,
                 ]
                 dataset = datasets[3]

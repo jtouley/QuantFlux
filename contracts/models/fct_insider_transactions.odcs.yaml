@@ -1,0 +1,63 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: fct_insider_transactions
+name: Insider transactions, point in time
+version: 1.0.0
+status: active
+description:
+  purpose: Every non-derivative insider transaction with the moment it became public and its signed size.
+  usage: Filter on available_at at or before the as-of time. Sum signed_shares or signed_value over open-market trades for insider buying or selling.
+  limitations: available_at is midnight ET after the filing date, which can be up to a day after the market saw the filing. Never add signed amounts across issuers as one number.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_form345_transactions}
+- {property: filter, value: "filing_date IS NOT NULL AND trans_code IS NOT NULL"}
+schema:
+- name: fct_insider_transactions
+  physicalName: fct_insider_transactions
+  physicalType: table
+  description: Insider transactions from Forms 4 and 5, with availability and signs.
+  dataGranularityDescription: One row per transaction line of a filing.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - {name: nonderiv_trans_sk, physicalType: BIGINT, logicalType: integer, required: true, primaryKey: true, primaryKeyPosition: 2, description: The SEC's key for the transaction line.}
+  - {name: issuer_cik, physicalType: VARCHAR, logicalType: string, required: true, description: The issuer's CIK.}
+  - name: issuer_symbol
+    physicalType: VARCHAR
+    logicalType: string
+    description: The trading symbol, upper case and trimmed. Self-reported, so it can be missing or stale.
+    customProperties: [{property: expression, value: upper(trim(issuer_symbol))}]
+  - {name: owner_role, physicalType: VARCHAR, logicalType: string, description: 'officer, director, ten_percent_owner or other.'}
+  - {name: owner_ciks, physicalType: VARCHAR, logicalType: string, description: The filing's owners' CIKs.}
+  - {name: document_type, physicalType: VARCHAR, logicalType: string, description: 'The form, such as 4, 4/A or 5.'}
+  - {name: trans_date, physicalType: DATE, logicalType: date, required: true, description: The date the transaction happened.}
+  - {name: filing_date, physicalType: DATE, logicalType: date, required: true, description: The date the filing was made.}
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: When the row may be used, midnight New York time after the filing date. Never earlier than the market could have known.
+    customProperties: [{property: expression, value: "timezone('America/New_York', CAST(filing_date + INTERVAL 1 DAY AS TIMESTAMP))"}]
+  - name: transaction_code
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The Form 4 transaction code (P purchase, S sale, ...).
+    customProperties: [{property: expression, value: trans_code}]
+  - name: is_open_market
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: True for open-market purchases (P) and sales (S), the trades insiders choose to make.
+    customProperties: [{property: expression, value: "trans_code IN ('P', 'S')"}]
+  - {name: is_10b5_1, physicalType: BOOLEAN, logicalType: boolean, description: Whether the filer marked a Rule 10b5-1 trading plan.}
+  - name: signed_shares
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    description: Shares, positive when acquired and negative when disposed of.
+    customProperties: [{property: expression, value: "CASE trans_acquired_disp_cd WHEN 'A' THEN trans_shares WHEN 'D' THEN -trans_shares END"}]
+  - name: signed_value
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    description: Signed shares times the reported price per share. Empty when no price was reported.
+    customProperties: [{property: expression, value: "CASE trans_acquired_disp_cd WHEN 'A' THEN trans_shares WHEN 'D' THEN -trans_shares END * trans_pricepershare"}]

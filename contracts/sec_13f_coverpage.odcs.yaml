@@ -1,0 +1,85 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.1.0
+kind: DataContract
+id: sec_13f_coverpage
+name: 'SEC Form 13F: cover pages'
+version: 1.0.0
+status: active
+description:
+  purpose: Say whether a 13F filing is an original report or an amendment, and of which kind.
+  usage: Count original holdings reports and new-holdings amendments; leave restatements out so a position
+    is not counted twice.
+  limitations: isamendment is empty on some original reports.
+customProperties:
+- property: catalogSource
+  value: sec-form13f
+- property: member
+  value: COVERPAGE.tsv
+schema:
+- name: sec_13f_coverpage
+  physicalName: sec_13f_coverpage
+  physicalType: table
+  description: Cover page table (COVERPAGE.tsv).
+  dataGranularityDescription: One row per filing.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    relationships:
+    - type: foreignKey
+      to: sec_13f_submission.accession_number
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: reportcalendarorquarter
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Report for the calendar year of quater ended in (DD-MON-YYYY) format
+    customProperties:
+    - property: sourceField
+      value: REPORTCALENDARORQUARTER
+    - property: dateFormat
+      value: '%d-%b-%Y'
+  - name: isamendment
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: false
+    description: Whether the report is an amendment (Y or N; empty on some original reports).
+    customProperties:
+    - property: sourceField
+      value: ISAMENDMENT
+    - property: booleanValues
+      value:
+        'true':
+        - Y
+        'false':
+        - N
+  - name: amendmenttype
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Amendment type is a restatement or adds new holdings entries
+    customProperties:
+    - property: sourceField
+      value: AMENDMENTTYPE
+  - name: filingmanager_name
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Filing manager name
+    customProperties:
+    - property: sourceField
+      value: FILINGMANAGER_NAME
+  - name: reporttype
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Report Type:13F holdings report; 13F notice; 13F combination report
+    customProperties:
+    - property: sourceField
+      value: REPORTTYPE

@@ -22,7 +22,8 @@ For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
-`get_fundamentals`, `get_regime`, and `get_provenance`.
+`get_fundamentals`, `get_regime`, `get_insider_activity`, `get_crowding`, and
+`get_provenance`.
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
@@ -97,6 +98,45 @@ A regime read fails, rather than guessing, when a snapshot is more than 48 hours
 old, a series' latest observation is stale, or a series has under 250
 observations. Each result is recorded under `result_id` for an order proposal
 to cite.
+
+## Insider activity and 13F crowding: contracts, dbt and metrics
+
+Form 3/4/5 and Form 13F come from the SEC's quarterly bulk data sets. Nothing
+between the raw zip and an answer is hand-written SQL:
+
+- `contracts/*.odcs.yaml` (ODCS v3.1.0) describe each publisher table: every
+  column's type, the publisher field it reads, date formats, flag values, keys
+  and foreign keys. `contracts/models/*.odcs.yaml` describe the intermediate
+  models and marts: each column is passed through, taken from a linked model
+  (`from`, joined over a declared foreign key) or derived (`expression`), with
+  an optional `grain` and `filter`.
+- `quantflux-contracts` generates `transform/models/` from them: staging SQL,
+  model SQL, and dbt schemas with enforced contracts, not-null, unique-key and
+  relationship tests. `quantflux-contracts --check` (and the test suite) fails
+  when the committed files drift from the contracts.
+- `quantflux-build` pins the newest file of each period, runs `dbt build`
+  against those files only (the dbt-duckdb plugin checks each zip's SHA-256
+  before reading it), and moves `lake/builds/LATEST` only when every model and
+  test passes.
+- `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
+  them to parameterized SQL, checking every column against the mart's
+  contract. Answers come back as CSV with the SQL that ran, a method line,
+  caveats, and the build's provenance down to each raw file's hash.
+
+```sh
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_SEC_USER_AGENT="Your Name you@example.com"
+uv run --locked --no-editable quantflux-refresh-sec-dataset sec-insider-transactions   # lists files
+uv run --locked --no-editable quantflux-refresh-sec-dataset sec-insider-transactions 2026q3_form345.zip
+uv run --locked --no-editable quantflux-refresh-sec-dataset sec-form13f 01jun2026-31aug2026_form13f.zip
+uv run --locked --no-editable quantflux-build
+```
+
+Rows become usable at midnight New York time after their filing date, since
+the data sets carry no acceptance time. A 13F quarter keeps filling in after
+its 45-day deadline, so `get_crowding` counts only filings available by
+`as_of`. To change a table, edit its contract and run
+`uv run quantflux-contracts` from the checkout.
 
 ## Run the exec gateway (simulated broker)
 

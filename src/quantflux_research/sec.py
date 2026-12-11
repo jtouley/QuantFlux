@@ -23,7 +23,6 @@ from quantflux_research.store import (
     save_snapshot,
 )
 
-MAX_BODY_BYTES = 32 * 1024 * 1024
 _CONTACT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 
 
@@ -33,18 +32,22 @@ def normalize_cik(cik: str) -> str:
     return cik.zfill(10)
 
 
-def ingest(
-    root: Path, source: Source, cik: str, user_agent: str, client: httpx.Client
-) -> Snapshot:
-    cik = normalize_cik(cik)
-    if source.id not in (SOURCE_ID, SUBMISSIONS_ID):
-        raise ValueError("Unsupported SEC dataset")
+def check_user_agent(user_agent: str) -> None:
     if (
         not user_agent.isascii()
         or not user_agent.isprintable()
         or _CONTACT.search(user_agent) is None
     ):
         raise ValueError("Set QUANTFLUX_SEC_USER_AGENT with a name and contact email")
+
+
+def ingest(
+    root: Path, source: Source, cik: str, user_agent: str, client: httpx.Client
+) -> Snapshot:
+    cik = normalize_cik(cik)
+    if source.id not in (SOURCE_ID, SUBMISSIONS_ID):
+        raise ValueError("Unsupported SEC dataset")
+    check_user_agent(user_agent)
 
     url = HttpUrl(source.endpoint_template.format(cik=cik))
     if url.scheme != "https" or url.host != source.host:
@@ -112,9 +115,9 @@ def _fetch(
                 raw = bytearray()
                 for chunk in res.iter_raw():
                     raw.extend(chunk)
-                    if len(raw) > MAX_BODY_BYTES:
+                    if len(raw) > source.max_bytes:
                         raise ValueError("SEC response exceeded the size limit")
-                    if time.monotonic() - started > 60:
+                    if time.monotonic() - started > source.max_seconds:
                         raise ValueError("SEC response exceeded the download deadline")
                 retrieved_at = datetime.now(UTC)
         finally:

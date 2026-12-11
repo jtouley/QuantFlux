@@ -1,0 +1,71 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.1.0
+kind: DataContract
+id: sec_13f_submission
+name: 'SEC Form 13F: one row per filing'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Identify each 13F filing: the manager, the quarter it reports and when it was filed.'
+  usage: Join holdings and cover pages to it by accession number. Treat a row as known from midnight ET
+    after its filing date.
+  limitations: Carries the filing date, not the acceptance time.
+customProperties:
+- property: catalogSource
+  value: sec-form13f
+- property: member
+  value: SUBMISSION.tsv
+schema:
+- name: sec_13f_submission
+  physicalName: sec_13f_submission
+  physicalType: table
+  description: Submission table (SUBMISSION.tsv) of the 13F data set.
+  dataGranularityDescription: One row per EDGAR accession number.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Filing date with the Commission; sourced from EDGAR in (DD-MON-YYYY) format
+    customProperties:
+    - property: sourceField
+      value: FILING_DATE
+    - property: dateFormat
+      value: '%d-%b-%Y'
+  - name: submissiontype
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Submission type is either an initial quarterly form 13F holdings Report, notice Report
+      or the amendment
+    customProperties:
+    - property: sourceField
+      value: SUBMISSIONTYPE
+  - name: cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The filing manager's CIK, with leading zeros.
+    customProperties:
+    - property: sourceField
+      value: CIK
+  - name: periodofreport
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Period Of Report in (DD-MON-YYYY) format
+    customProperties:
+    - property: sourceField
+      value: PERIODOFREPORT
+    - property: dateFormat
+      value: '%d-%b-%Y'

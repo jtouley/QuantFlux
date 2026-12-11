@@ -1,0 +1,17 @@
+# One local DuckDB file; nothing here is a secret. quantflux-build sets every
+# variable. QUANTFLUX_WAREHOUSE is the file dbt writes; QUANTFLUX_LAKE the lake
+# the raw sources are read from; QUANTFLUX_BUILD_PIN the build's pin, without
+# which the plugin reads the newest file of each period and warns.
+quantflux:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('QUANTFLUX_WAREHOUSE', 'target/warehouse.duckdb') }}"
+      threads: 4
+      plugins:
+        - module: quantflux_research.dbt_raw
+          alias: qf_raw
+          config:
+            lake: "{{ env_var('QUANTFLUX_LAKE', '../lake') }}"
+            pin: "{{ env_var('QUANTFLUX_BUILD_PIN', '') }}"

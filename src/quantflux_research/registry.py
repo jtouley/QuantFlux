@@ -15,9 +15,13 @@ class Source(BaseModel):
     source_url: HttpUrl
     endpoint_template: str
     host: str
-    adapter: Literal["https_json", "fred"]
+    adapter: Literal["https_json", "fred", "sec_dataset"]
     access: Literal["public", "private"]
     series_id: str | None = Field(default=None, pattern=r"^[A-Z0-9]{1,32}$")
+    # sec_dataset: the index page lists the files; file_pattern picks them out.
+    file_pattern: str | None = None
+    max_bytes: int = Field(default=32 * 1024 * 1024, gt=0, le=512 * 1024 * 1024)
+    max_seconds: int = Field(default=60, gt=0, le=1800)
     license_url: HttpUrl
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)
@@ -35,6 +39,8 @@ class Source(BaseModel):
             raise ValueError("Endpoint must use standard HTTPS without credentials")
         if (self.adapter == "fred") != (self.series_id is not None):
             raise ValueError("FRED sources, and only FRED sources, name a series")
+        if (self.adapter == "sec_dataset") != (self.file_pattern is not None):
+            raise ValueError("SEC data sets, and only they, declare a file pattern")
         return self
 
 

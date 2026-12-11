@@ -1,0 +1,59 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_13f_holdings
+name: '13F holdings with their filing and cover page'
+version: 1.0.0
+status: active
+description:
+  purpose: Put each 13F holding line beside its manager, quarter, filing date and amendment status.
+  usage: Read through fct_13f_holdings, which drops restatements and adds availability.
+  limitations: Inherits the filing-date-only timing of the SEC data set.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_sec_13f_infotable}
+schema:
+- name: int_13f_holdings
+  physicalName: int_13f_holdings
+  physicalType: table
+  description: Holding lines joined to their submission and cover page.
+  dataGranularityDescription: One row per holding line of a filing.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - {name: infotable_sk, physicalType: BIGINT, logicalType: integer, required: true, primaryKey: true, primaryKeyPosition: 2, description: The SEC's key for the holding line.}
+  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, description: The security's CUSIP.}
+  - {name: nameofissuer, physicalType: VARCHAR, logicalType: string, description: The issuer's name as the manager wrote it; empty on a few filed rows.}
+  - {name: titleofclass, physicalType: VARCHAR, logicalType: string, required: true, description: The class of the security.}
+  - {name: value, physicalType: 'DECIMAL(38, 6)', logicalType: number, required: true, description: Market value as filed.}
+  - {name: sshprnamt, physicalType: 'DECIMAL(38, 6)', logicalType: number, required: true, description: Shares or principal amount.}
+  - {name: sshprnamttype, physicalType: VARCHAR, logicalType: string, required: true, description: SH or PRN.}
+  - {name: putcall, physicalType: VARCHAR, logicalType: string, description: Put or Call for an option line.}
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    description: The filing manager's CIK.
+    customProperties: [{property: from, value: stg_sec_13f_submission.cik}]
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    description: The date the filing was made.
+    customProperties: [{property: from, value: stg_sec_13f_submission.filing_date}]
+  - name: submission_type
+    physicalType: VARCHAR
+    logicalType: string
+    description: 13F-HR, 13F-HR/A, 13F-NT or 13F-NT/A.
+    customProperties: [{property: from, value: stg_sec_13f_submission.submissiontype}]
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    description: The quarter end the holdings are as of.
+    customProperties: [{property: from, value: stg_sec_13f_submission.periodofreport}]
+  - name: is_amendment
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: Whether the filing amends an earlier one. Empty on some originals.
+    customProperties: [{property: from, value: stg_sec_13f_coverpage.isamendment}]
+  - name: amendment_type
+    physicalType: VARCHAR
+    logicalType: string
+    description: RESTATEMENT or NEW HOLDINGS for an amendment.
+    customProperties: [{property: from, value: stg_sec_13f_coverpage.amendmenttype}]

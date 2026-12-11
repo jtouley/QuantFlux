@@ -1,0 +1,32 @@
+# get_crowding: how many 13F managers hold a name, by report quarter, as known at as_of.
+id: crowding
+tool: get_crowding
+description: 13F holder count, shares and value in one CUSIP for the latest report quarters known at as_of.
+model: fct_13f_holdings
+time_column: available_at
+entity:
+  column: cusip
+  parameter: cusip
+  pattern: "^[0-9A-Z]{9}$"
+window:
+  kind: periods
+  column: period_of_report
+  default: 4
+  maximum: 12
+filters:
+  - {column: is_common_long, op: "=", value: true}
+dimensions: []
+measures:
+  holders: {agg: count_distinct, column: filer_cik, description: Managers reporting a long common position.}
+  shares: {agg: sum, column: shares, description: Shares held across those managers.}
+  value_usd: {agg: sum, column: value_usd, description: Reported market value in dollars at quarter end.}
+compare_previous: [holders, shares]
+method: >-
+  Long common-share lines (no puts or calls, SH not PRN) from 13F holdings reports and new-holdings
+  amendments available by as_of, summed per report quarter for the CUSIP; restatements are left out.
+  The change columns compare each quarter with the one before it in this result.
+caveats:
+  - Managers have 45 days after quarter end to file, so the newest quarter is incomplete until mid-quarter.
+  - Late filings for old quarters arrive in later files; a quarter's count can rise long after its deadline.
+  - 13F covers managers with over $100 million in listed securities only, and long positions only.
+  - Holder horizon (short- vs long-horizon managers) and short interest are not included yet.

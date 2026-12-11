@@ -1,0 +1,67 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: fct_13f_holdings
+name: 13F holdings, point in time
+version: 1.0.0
+status: active
+description:
+  purpose: Each long position managers reported, once, with the moment it became public and its dollar value.
+  usage: Filter on available_at at or before the as-of time. Count distinct filer_cik and sum shares per CUSIP and period, over is_common_long rows.
+  limitations: Restatement amendments are left out, so a restated position keeps its original figures. available_at is midnight ET after the filing date.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_13f_holdings}
+- property: filter
+  value: "submission_type IN ('13F-HR', '13F-HR/A') AND (NOT coalesce(is_amendment, false) OR amendment_type = 'NEW HOLDINGS')"
+schema:
+- name: fct_13f_holdings
+  physicalName: fct_13f_holdings
+  physicalType: table
+  description: 13F holding lines from original reports and new-holdings amendments.
+  dataGranularityDescription: One row per holding line of a counted filing.
+  properties:
+  - {name: accession_number, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The filing's EDGAR accession number.}
+  - {name: infotable_sk, physicalType: BIGINT, logicalType: integer, required: true, primaryKey: true, primaryKeyPosition: 2, description: The SEC's key for the holding line.}
+  - {name: filer_cik, physicalType: VARCHAR, logicalType: string, required: true, description: The filing manager's CIK.}
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The security's CUSIP, upper case.
+    customProperties: [{property: expression, value: upper(trim(cusip))}]
+  - name: issuer_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: The issuer's name as the manager wrote it; empty on a few filed rows.
+    customProperties: [{property: expression, value: nameofissuer}]
+  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, description: The quarter end the holdings are as of.}
+  - {name: filing_date, physicalType: DATE, logicalType: date, required: true, description: The date the filing was made.}
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: When the row may be used, midnight New York time after the filing date.
+    customProperties: [{property: expression, value: "timezone('America/New_York', CAST(filing_date + INTERVAL 1 DAY AS TIMESTAMP))"}]
+  - name: is_common_long
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: True for a share position that is not an option line.
+    customProperties: [{property: expression, value: "sshprnamttype = 'SH' AND putcall IS NULL"}]
+  - name: put_call
+    physicalType: VARCHAR
+    logicalType: string
+    description: Put or Call for an option line.
+    customProperties: [{property: expression, value: putcall}]
+  - name: shares
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: true
+    description: Shares, or principal amount for PRN lines.
+    customProperties: [{property: expression, value: sshprnamt}]
+  - name: value_usd
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: true
+    description: Market value in dollars. Filings before 3 January 2023 reported thousands, so those are multiplied by 1,000.
+    customProperties: [{property: expression, value: "CASE WHEN filing_date < DATE '2023-01-03' THEN value * 1000 ELSE value END"}]

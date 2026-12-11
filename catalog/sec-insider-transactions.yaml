@@ -1,0 +1,21 @@
+id: sec-insider-transactions
+title: SEC Insider Transactions Data Sets (Forms 3, 4 and 5)
+source_url: https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets
+endpoint_template: https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets
+host: www.sec.gov
+adapter: sec_dataset
+file_pattern: ^[0-9]{4}q[1-4]_form345\.zip$
+max_bytes: 104857600
+max_seconds: 300
+access: public
+license_url: https://www.sec.gov/privacy.htm
+requests_per_second: 10
+rate_limit_scope: shared across SEC requests from all machines
+user_agent_required: true
+refresh: quarterly
+row_grain: One file per calendar quarter of filings, holding tab-separated tables keyed by accession number.
+caveats:
+  - The data sets carry each filing's date, not its acceptance time. Filings accepted after 5:30 pm ET are dated the next business day, so a row is treated as available from midnight ET after its filing date, never earlier.
+  - Each quarter's file holds the filings made in that quarter. A transaction can be reported up to two business days after it happens, or later when the filing is late.
+  - Amendments (4/A) are separate filings. They do not replace the original rows.
+  - Issuer trading symbols are as the filer wrote them and can be missing or stale.
