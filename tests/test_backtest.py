@@ -238,6 +238,18 @@ def test_train_and_walk_forward(tmp_path: Path) -> None:
     assert make_tester(tmp_path, changed).train().scores.trials == 5
 
 
+def test_walk_forward_within_one_year(tmp_path: Path) -> None:
+    split = {
+        "train": {"start": "2021-01-04", "end": "2021-06-30"},
+        "validation": {"start": "2021-07-01", "end": "2021-12-31"},
+        "sealed": {"start": "2022-01-03", "end": "2022-06-30"},
+    }
+    data = dict(STRATEGY, research={**STRATEGY["research"], "split": split})
+    validation = make_tester(tmp_path, data).validation()
+    assert [fold.year for fold in validation.folds] == [2021]
+    assert validation.start == date(2021, 7, 1)
+
+
 def test_sealed_is_frozen_then_scored_once(tmp_path: Path) -> None:
     runner = make_tester(tmp_path)
     with pytest.raises(ValueError, match="not frozen"):

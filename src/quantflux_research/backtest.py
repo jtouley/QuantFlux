@@ -30,7 +30,7 @@ import statistics
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -654,8 +654,11 @@ class Backtester:
                 start=max(window.start, date(year, 1, 1)),
                 end=min(window.end, date(year, 12, 31)),
             )
+            # Everything from the train start up to the day before the fold,
+            # which may lie in the fold's own year.
             history = Window(
-                start=self.research.split.train.start, end=date(year - 1, 12, 31)
+                start=self.research.split.train.start,
+                end=fold.start - timedelta(days=1),
             )
             chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
             folds.append(Fold(year=year, signal=chosen))
