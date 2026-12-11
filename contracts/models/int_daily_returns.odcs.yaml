@@ -1,0 +1,49 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_daily_returns
+name: 'Daily total returns and spread terms'
+version: 1.0.0
+status: active
+description:
+  purpose: Turn unadjusted bars and corporate actions into each day's total return, and the day's term
+    of the Abdi-Ranaldo (2017) close-high-low spread estimator.
+  usage: Feed fct_daily_bars, which compounds returns and averages spread terms.
+  limitations: Uses only the day and the bar before it. A gap of missing days is one return. A reused
+    ticker or a bad print gives a false return.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_daily_bar_events}
+schema:
+- name: int_daily_returns
+  physicalName: int_daily_returns
+  physicalType: table
+  description: One total return and spread term per symbol per trading day.
+  dataGranularityDescription: One row per symbol and trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - name: total_return
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: (close x split ratio + dividend) / previous close - 1; null on a symbol's first bar.
+    customProperties:
+    - property: expression
+      value: >-
+        (src.close * coalesce(src.split_ratio, 1) + coalesce(src.dividend, 0))
+        / lag(src.close) over (partition by symbol order by day) - 1
+  - name: chl_term
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      4 (c[t-1] - eta[t-1]) (c[t-1] - eta[t]), with c the log close and eta the mean of log high
+      and log low, the previous day restated in today's shares. Its mean is the squared spread.
+    customProperties:
+    - property: expression
+      value: >-
+        4 * (ln(lag(src.close) over (partition by symbol order by day)) - (ln(lag(src.high) over (partition by symbol order by day)) + ln(lag(src.low) over (partition by symbol order by day))) / 2)
+        * (ln(lag(src.close) over (partition by symbol order by day)) - ln(coalesce(src.split_ratio, 1))
+        - (ln(src.high) + ln(src.low)) / 2)

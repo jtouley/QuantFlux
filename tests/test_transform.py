@@ -144,7 +144,8 @@ def test_contracts_name_their_sources() -> None:
     catalog = load_catalog()
     for contract in load_contracts().values():
         if contract.kind_ == "raw":
-            assert catalog[contract.custom("catalogSource")].adapter == "sec_dataset"
+            adapter = catalog[contract.custom("catalogSource")].adapter
+            assert adapter in ("sec_dataset", "massive")
 
 
 def test_index_links_are_checked(tmp_path: Path) -> None:
@@ -335,10 +336,10 @@ def test_fixture_archives_are_zips() -> None:
         ]
 
 
-def test_backtests_wait_for_a_bar_source(lake: Path, tmp_path: Path) -> None:
+def test_backtests_wait_for_bars(lake: Path, tmp_path: Path) -> None:
     from quantflux_research.backtest import load_bars
 
-    with pytest.raises(ValueError, match="No daily bar source"):
-        load_bars(lake, {"SPY"})
+    # This lake holds no price files: the bar mart builds, empty.
+    assert load_bars(lake, {"SPY"}).symbols() == set()
     with pytest.raises(ValueError, match="No warehouse"):
         load_bars(tmp_path, {"SPY"})

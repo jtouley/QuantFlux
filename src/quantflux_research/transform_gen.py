@@ -55,7 +55,7 @@ def _contract_path(contract: Contract) -> str:
 
 def staging_expression(prop: Property) -> str:
     """The typed read of one publisher field. A failed cast fails the build."""
-    raw = f"NULLIF(trim({quote(prop.custom('sourceField'))}), '')"
+    raw = f"NULLIF(trim({quote(prop.name)}), '')"
     if prop.physicalType == "VARCHAR":
         return raw
     if prop.physicalType == "DATE":
@@ -103,21 +103,32 @@ class Resolver:
             raise ValueError(f"No contract defines model {name}")
         return self.by_model[name]
 
-    def join_column(self, source: Contract, target: Contract) -> tuple[str, str]:
-        """(source column, target key) for a many-to-one join, or an error.
+    def join_columns(self, source: Contract, target: Contract) -> list[tuple[str, str]]:
+        """(source column, target key column) pairs for a many-to-one join.
 
-        The target's key must be one column. The source column must either name
-        that key as its foreign key, or name the same parent key the target's
-        key names (two children of one parent, joined one to one).
+        A one-column target key is reached by a source column that names it as
+        its foreign key, or names the same parent key the target's key names
+        (two children of one parent, joined one to one). A key of several
+        columns is reached when the source has every key column by name with
+        the same type, as daily events join daily bars on (symbol, day).
         """
-        if len(target.key) != 1:
-            raise ValueError(f"{target.id} needs a one-column key to be joined to")
+        if not target.key:
+            raise ValueError(f"{target.id} has no key to be joined to")
+        if len(target.key) > 1:
+            columns = {p.name: p for p in source.table.properties}
+            for key in target.key:
+                own = columns.get(key.name)
+                if own is None or own.physicalType != key.physicalType:
+                    raise ValueError(
+                        f"{source.id} lacks key column {key.name} of {target.id}"
+                    )
+            return [(key.name, key.name) for key in target.key]
         key = target.key[0]
         target_parents = {r.to for r in key.relationships}
         for prop in source.table.properties:
             parents = {r.to for r in prop.relationships}
             if f"{target.id}.{key.name}" in parents or parents & target_parents:
-                return prop.name, key.name
+                return [(prop.name, key.name)]
         raise ValueError(
             f"{source.id} declares no foreign key that reaches {target.id}"
         )
@@ -125,7 +136,7 @@ class Resolver:
 
 def model_sql(contract: Contract, resolver: Resolver) -> str:
     source = resolver.model(contract.custom("source"))
-    joins: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {}
+    joins: dict[str, tuple[str, list[tuple[str, str]], list[tuple[str, str]]]] = {}
     selects = []
     for prop in contract.table.properties:
         taken = prop.custom("from")
@@ -135,9 +146,9 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
             target = resolver.model(model)
             target.column(column)
             if model not in joins:
-                left, right = resolver.join_column(source, target)
-                joins[model] = (f"j{len(joins) + 1}", left, right, [])
-            alias, _, _, columns = joins[model]
+                pairs = resolver.join_columns(source, target)
+                joins[model] = (f"j{len(joins) + 1}", pairs, [])
+            alias, _, columns = joins[model]
             hidden = f"__{alias}_{column}"
             if (column, hidden) not in columns:
                 columns.append((column, hidden))
@@ -155,12 +166,19 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
         ",\n".join(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
     ]
-    for model, (alias, left, right, columns) in joins.items():
+    for model, (alias, pairs, columns) in joins.items():
+        keys = ", ".join(
+            f"{quote(right)} AS {quote(f'__key{i}')}"
+            for i, (_, right) in enumerate(pairs, 1)
+        )
         hidden = ", ".join(f"{quote(c)} AS {quote(h)}" for c, h in columns)
+        on = " and ".join(
+            f"src.{quote(left)} = {alias}.{quote(f'__key{i}')}"
+            for i, (left, _) in enumerate(pairs, 1)
+        )
         lines.append(
-            f"left join (select {quote(right)} AS __key, {hidden} "
-            f"from {{{{ ref('{model}') }}}}) AS {alias} "
-            f"on src.{quote(left)} = {alias}.__key"
+            f"left join (select {keys}, {hidden} "
+            f"from {{{{ ref('{model}') }}}}) AS {alias} on {on}"
         )
     if contract.custom("filter"):
         lines.append(f"where {contract.custom('filter')}")
@@ -253,9 +271,10 @@ def raw_sources_yaml(contracts: dict[str, Contract]) -> str:
                     "plugin": "qf_raw",
                     "catalog_source": contract.custom("catalogSource"),
                     "member": contract.custom("member"),
-                    "source_fields": [
-                        p.custom("sourceField") for p in contract.table.properties
-                    ],
+                    "columns": {
+                        p.name: p.custom("sourceField")
+                        for p in contract.table.properties
+                    },
                     "contract_version": contract.version,
                 },
             }

@@ -1,0 +1,99 @@
+# Reviewed from Massive's grouped daily docs and real responses (2026-12-09).
+apiVersion: v3.1.0
+kind: DataContract
+id: massive_daily_bars
+name: 'Massive grouped daily: one unadjusted bar per US stock per trading day'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each US exchange-listed stock's traded open, high, low, close and volume for each
+    trading day, as the basis of returns and spread estimates.
+  usage: Key a bar by symbol and its New York trading day (bar_start_ms is midnight New York time).
+    Treat it as known from 4 pm New York time on that day.
+  limitations: Prices are as traded, not adjusted for splits or dividends. A renamed ticker appears as
+    a new symbol. Licensed for personal use only and never handed to a model as is (raw_to_model is
+    false).
+customProperties:
+- property: catalogSource
+  value: massive-stocks-daily
+- property: member
+  value: results
+schema:
+- name: massive_daily_bars
+  physicalName: massive_daily_bars
+  physicalType: table
+  description: The results list of each day's grouped daily response.
+  dataGranularityDescription: One row per ticker per daily file.
+  properties:
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The exchange ticker as Massive sends it (class shares use a dot, as BRK.B).
+    customProperties:
+    - {property: sourceField, value: T}
+  - name: bar_start_ms
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Start of the bar's day in Unix milliseconds (midnight New York time).
+    customProperties:
+    - {property: sourceField, value: t}
+  - name: open
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: First trade price of the regular day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: o}
+  - name: high
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Highest trade price.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: h}
+  - name: low
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Lowest trade price.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: l}
+  - name: close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Last trade price of the day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: c}
+  - name: volume
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Shares traded; fractional because odd lots and fractional trades are counted.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: v}
+  - name: vwap
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Volume-weighted average price.
+    customProperties:
+    - {property: sourceField, value: vw}
+  - name: trades
+    physicalType: BIGINT
+    logicalType: integer
+    required: false
+    description: Number of trades in the bar.
+    customProperties:
+    - {property: sourceField, value: n}

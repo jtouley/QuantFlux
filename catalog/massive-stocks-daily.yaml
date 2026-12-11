@@ -1,0 +1,25 @@
+id: massive-stocks-daily
+title: Massive (formerly Polygon.io) US stocks grouped daily bars, unadjusted
+source_url: https://massive.com/docs/rest/stocks/aggregates/daily-market-summary
+endpoint_template: https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}?adjusted=false
+host: api.massive.com
+adapter: massive
+access: private
+raw_to_model: false
+license_url: https://massive.com/legal/market-data-terms-of-service
+requests_per_second: 1
+min_interval_seconds: 12
+max_bytes: 16777216
+max_seconds: 120
+rate_limit_scope: "Free plan: 5 requests a minute per key (measured: the sixth call in a minute got 429). Raise min_interval_seconds' replacement only on a paid plan."
+user_agent_required: false
+refresh: weekdays after 8 pm New York time
+row_grain: One file per trading day holding every US exchange-listed stock's unadjusted open, high, low, close, volume, VWAP and trade count.
+caveats:
+  - "Licence (Market Data Terms, updated 2026-11-03): personal, non-business, non-commercial use only (s.1, s.3); downloading and storing is allowed; no sharing, redistribution or publication (s.5(c)); no AI or ML training (s.5(g)); delete every copy within 30 days of the licence ending (s.8). Keep private."
+  - "raw_to_model is false: tools return results derived from these prices, never the prices themselves, until the owner decides the terms allow more."
+  - The free plan serves two years of history; older days are refused with NOT_AUTHORIZED.
+  - "Unadjusted, as traded. Returns come from splits and dividends in the build, using only events on or before each day, so no future corporate action leaks into a past price."
+  - Each file holds the tickers that traded that day, including names later delisted, so a universe built from the files is free of survivorship bias over the period loaded.
+  - "A ticker change (FB to META) appears as two symbols. Bars are final after the close; the build treats a bar as known at 4 pm New York time on its day."
+  - OTC securities are excluded (include_otc defaults to false).

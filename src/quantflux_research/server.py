@@ -9,6 +9,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, HttpUrl
 
+from quantflux_research import vendor_json
 from quantflux_research.backtest import (
     Backtester,
     BacktestReport,
@@ -67,8 +68,12 @@ def create_server(root: Path | None = None) -> FastMCP:
         source = sources.get(source_id)
         if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        if source.adapter == "sec_dataset":
-            files = newest_per_period(root, source_id)
+        if source.adapter in ("sec_dataset", "massive", "alpaca"):
+            files: list[DatasetFile] | list[vendor_json.JsonFile]
+            if source.adapter == "sec_dataset":
+                files = newest_per_period(root, source_id)
+            else:
+                files = vendor_json.newest_per_period(root, source_id)
             if not files:
                 return DatasetDescription(source=source)
             newest = max(files, key=lambda f: f.dataset_version)
@@ -107,10 +112,14 @@ def create_server(root: Path | None = None) -> FastMCP:
         """Look up an immutable manifest by catalog source ID and dataset version."""
         if source_id not in sources:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        manifest: Snapshot | SeriesSnapshot | DatasetFile
-        if sources[source_id].adapter == "sec_dataset":
+        manifest: Snapshot | SeriesSnapshot | DatasetFile | vendor_json.JsonFile
+        adapter = sources[source_id].adapter
+        if adapter == "sec_dataset":
             manifest = file_by_version(root, source_id, dataset_version)
-        elif sources[source_id].adapter == "fred":
+        elif adapter in ("massive", "alpaca"):
+            # A manifest names URLs, times and hashes only, never the prices.
+            manifest = vendor_json.file_by_version(root, source_id, dataset_version)
+        elif adapter == "fred":
             manifest = series_by_version(root, source_id, dataset_version)
         else:
             manifest = snapshot_by_version(root, source_id, dataset_version)

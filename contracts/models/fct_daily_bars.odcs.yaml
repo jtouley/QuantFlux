@@ -1,0 +1,66 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: fct_daily_bars
+name: 'Daily bars for backtests: total-return index and estimated half-spread'
+version: 1.0.0
+status: active
+description:
+  purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
+    return, and an estimate of what crossing the spread costs that day.
+  usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Read a
+    row only from available_at. Built from licensed vendor data that is never handed to a model as
+    is; tools may return only results derived from it.
+  limitations: The index starts at 1 on a symbol's first bar in the lake. The spread is the Abdi-Ranaldo
+    estimate over the last 21 bars, floored at zero, and is noisy for thin names; a backtest adds its
+    own slippage on top. Splits and dividends are applied only on or after their own dates.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_daily_returns}
+schema:
+- name: fct_daily_bars
+  physicalName: fct_daily_bars
+  physicalType: table
+  description: One row per symbol and trading day.
+  dataGranularityDescription: One row per symbol and New York trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - name: close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Total-return index, compounding every daily total return up to and including this day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
+        over (partition by symbol order by day rows between unbounded preceding and current row))
+  - name: raw_close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The last trade price as traded.
+    customProperties:
+    - {property: expression, value: src.close}
+  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar.'}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - name: half_spread_bps
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: "Half the estimated bid-ask spread in basis points, from the last 21 bars' spread terms, floored at zero; null before a symbol's second bar."
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        5000 * sqrt((avg(src.chl_term) over (partition by symbol order by day rows between 20 preceding
+        and current row) + abs(avg(src.chl_term) over (partition by symbol order by day rows between
+        20 preceding and current row))) / 2)
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: When the bar is final, 4 pm New York time on its day.
+    customProperties:
+    - {property: expression, value: "timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)"}

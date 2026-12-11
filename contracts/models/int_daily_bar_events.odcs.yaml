@@ -1,0 +1,40 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_daily_bar_events
+name: 'Daily bars with that day''s splits and dividends'
+version: 1.0.0
+status: active
+description:
+  purpose: Put each day's corporate actions beside its bar, so returns can account for them.
+  usage: Feed int_daily_returns.
+  limitations: An event on a day with no bar is not carried to the next bar.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_daily_bars}
+schema:
+- name: int_daily_bar_events
+  physicalName: int_daily_bar_events
+  physicalType: table
+  description: Daily bars with split ratio and dividend, null when none.
+  dataGranularityDescription: One row per symbol and trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: Highest trade price.}
+  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: Lowest trade price.}
+  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: Last trade price.}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - name: split_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: New shares per old share if the stock split that day.
+    customProperties:
+    - {property: from, value: int_split_events.split_ratio}
+  - name: dividend
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: USD per share going ex that day.
+    customProperties:
+    - {property: from, value: int_dividend_events.dividend}

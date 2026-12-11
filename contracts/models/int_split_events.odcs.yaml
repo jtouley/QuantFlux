@@ -1,0 +1,40 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_split_events
+name: 'Splits by symbol and execution day'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each symbol and day the number of new shares per old share.
+  usage: Join to daily bars on (symbol, day); a missing row means no split.
+  limitations: Two splits on one day multiply. Splits with a zero side are dropped.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_massive_splits}
+- {property: grain, value: [symbol, day]}
+- {property: filter, value: split_from > 0 and split_to > 0}
+schema:
+- name: int_split_events
+  physicalName: int_split_events
+  physicalType: table
+  description: Splits rolled up to one row per symbol and execution day.
+  dataGranularityDescription: One row per symbol and execution date.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The ticker that split.}
+  - name: day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: The first day the stock trades at the new share count.
+    customProperties:
+    - {property: expression, value: execution_date}
+  - name: split_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: New shares per old share (4 for a 4-for-1 split, 0.1 for a 1-for-10 reverse split).
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: expression, value: exp(sum(ln(split_to / split_from)))}

@@ -26,6 +26,7 @@ from quantflux_research.dbt_raw import pin_inputs
 from quantflux_research.sec_datasets import DatasetFile
 from quantflux_research.store import lake_root
 from quantflux_research.transform_gen import generate, sync, transform_dir
+from quantflux_research.vendor_json import JsonFile
 
 BUILD_ID = r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$"
 
@@ -40,7 +41,7 @@ class BuildManifest(BaseModel):
     build_id: str = Field(pattern=BUILD_ID)
     built_at: AwareDatetime
     contracts: dict[str, str]
-    inputs: dict[str, list[DatasetFile]]
+    inputs: dict[str, list[DatasetFile | JsonFile]]
     warehouse_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 

@@ -15,5 +15,5 @@ select
   CAST(j2."__j2_owner_role" AS VARCHAR) AS "owner_role",
   CAST(j2."__j2_owner_ciks" AS VARCHAR) AS "owner_ciks"
 from {{ ref('stg_sec_form345_nonderiv_trans') }} AS src
-left join (select "accession_number" AS __key, "filing_date" AS "__j1_filing_date", "document_type" AS "__j1_document_type", "issuercik" AS "__j1_issuercik", "issuertradingsymbol" AS "__j1_issuertradingsymbol", "aff10b5one" AS "__j1_aff10b5one" from {{ ref('stg_sec_form345_submission') }}) AS j1 on src."accession_number" = j1.__key
-left join (select "accession_number" AS __key, "owner_role" AS "__j2_owner_role", "owner_ciks" AS "__j2_owner_ciks" from {{ ref('int_form345_owner_roles') }}) AS j2 on src."accession_number" = j2.__key
+left join (select "accession_number" AS "__key1", "filing_date" AS "__j1_filing_date", "document_type" AS "__j1_document_type", "issuercik" AS "__j1_issuercik", "issuertradingsymbol" AS "__j1_issuertradingsymbol", "aff10b5one" AS "__j1_aff10b5one" from {{ ref('stg_sec_form345_submission') }}) AS j1 on src."accession_number" = j1."__key1"
+left join (select "accession_number" AS "__key1", "owner_role" AS "__j2_owner_role", "owner_ciks" AS "__j2_owner_ciks" from {{ ref('int_form345_owner_roles') }}) AS j2 on src."accession_number" = j2."__key1"

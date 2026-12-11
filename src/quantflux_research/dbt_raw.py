@@ -3,11 +3,13 @@
 It is configured in transform/profiles.yml.
 
 Each generated staging model reads `source('raw', <contract id>)`. The source's
-meta names the catalog source, the archive member and the publisher fields its
-contract reads. This plugin resolves it to the data set files the build pin
-names (QUANTFLUX_BUILD_PIN, written by `quantflux-build` before dbt runs), or,
-without a pin, the newest file of each period with a warning that such a run is
-never published as a build.
+meta names the catalog source, the archive member and, for each contract column,
+the publisher field it reads. This plugin resolves it to the data set files the
+build pin names (QUANTFLUX_BUILD_PIN, written by `quantflux-build` before dbt
+runs), or, without a pin, the newest file of each period with a warning that
+such a run is never published as a build. raw.<id> carries the contract's
+column names, since two publisher fields may differ only in case (Massive's T
+and t) and DuckDB names do not; the values stay exactly as sent.
 
 Each file is read from the lake's content-addressed raw store into memory, its
 SHA-256 checked against the pin, and the member extracted from those same bytes
@@ -15,6 +17,12 @@ into a private folder: the bytes dbt reads are the bytes that were hashed. Every
 field arrives as published text; typing happens in staging (hard rule 5). Every
 row carries its file's dataset version, raw SHA-256 and period, so every model
 built on it can name its source (hard rule 3).
+
+A vendor JSON source (adapters massive and alpaca, see vendor_json) is read the
+same way, page by page: each page's bytes are hash-checked, the contract's
+`member` names the page's list of records, and each sourceField is a record key,
+or `page:<key>` for a field of the page itself (Alpaca's symbol). Numbers keep
+the exact text the vendor sent; the row's _raw_sha256 is its own page's.
 """
 
 from __future__ import annotations
@@ -36,7 +44,13 @@ import pyarrow
 from dbt.adapters.duckdb.plugins import BasePlugin
 from dbt.adapters.duckdb.utils import SourceConfig
 
-from quantflux_research.sec_datasets import DatasetFile, newest_per_period
+from quantflux_research import sec_datasets, vendor_json
+from quantflux_research.registry import load_catalog
+from quantflux_research.sec_datasets import DatasetFile
+from quantflux_research.vendor_json import JsonFile
+
+JSON_ADAPTERS = ("massive", "alpaca")
+PinnedFile = DatasetFile | JsonFile
 
 PROVENANCE = ("_snapshot_id", "_raw_sha256", "_period")
 
@@ -53,37 +67,98 @@ def _lit(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def empty_sql(fields: Sequence[str]) -> str:
+def empty_sql(names: Sequence[str]) -> str:
     columns = ", ".join(
-        f"CAST(NULL AS VARCHAR) AS {_q(f)}" for f in [*fields, *PROVENANCE]
+        f"CAST(NULL AS VARCHAR) AS {_q(f)}" for f in [*names, *PROVENANCE]
     )
     return f"SELECT {columns} WHERE false"
 
 
-def read_pin(path: Path) -> dict[str, list[DatasetFile]]:
+def _is_json(source: str) -> bool:
+    return load_catalog()[source].adapter in JSON_ADAPTERS
+
+
+def newest_per_period(lake: Path, source: str) -> list[PinnedFile]:
+    if _is_json(source):
+        return list(vendor_json.newest_per_period(lake, source))
+    return list(sec_datasets.newest_per_period(lake, source))
+
+
+def read_pin(path: Path) -> dict[str, list[PinnedFile]]:
     data = json.loads(path.read_text())
     return {
-        source: [DatasetFile.model_validate(entry) for entry in entries]
+        source: [
+            (JsonFile if _is_json(source) else DatasetFile).model_validate(entry)
+            for entry in entries
+        ]
         for source, entries in data["inputs"].items()
     }
 
 
-def pin_inputs(lake: Path, sources: Sequence[str]) -> dict[str, list[DatasetFile]]:
+def pin_inputs(lake: Path, sources: Sequence[str]) -> dict[str, list[PinnedFile]]:
     """The newest file of each period of each source, as a build pins them."""
     return {source: newest_per_period(lake, source) for source in sorted(set(sources))}
 
 
-def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
-    """Write one member of a stored file to `into`, from hash-checked bytes."""
+def _checked(lake: Path, sha256: str, period: str) -> bytes:
     try:
-        raw = (lake / "raw" / entry.raw_sha256).read_bytes()
+        raw = (lake / "raw" / sha256).read_bytes()
     except OSError:
         raw = b""
-    if hashlib.sha256(raw).hexdigest() != entry.raw_sha256:
+    if hashlib.sha256(raw).hexdigest() != sha256:
         raise PinnedLoadRefused(
-            f"raw/{entry.raw_sha256} ({entry.period}) is missing or changed; "
+            f"raw/{sha256} ({period}) is missing or changed; "
             "nothing was read and the build fails"
         )
+    return raw
+
+
+def _text(value: Any) -> str | None:
+    """A JSON value as the vendor wrote it (numbers were parsed as their text)."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True)
+
+
+def json_rows(
+    lake: Path, entry: JsonFile, member: str, fields: dict[str, str]
+) -> dict[str, list[str | None]]:
+    """Every contracted field of every record of every page, as text.
+
+    `fields` maps each contract column to the vendor field it reads.
+    """
+    columns: dict[str, list[str | None]] = {f: [] for f in [*fields, *PROVENANCE]}
+    for page in entry.pages:
+        raw = _checked(lake, page.raw_sha256, entry.period)
+        body = json.loads(raw, parse_float=str, parse_int=str)
+        if not isinstance(body, dict):
+            raise PinnedLoadRefused(f"raw/{page.raw_sha256} is not a JSON object")
+        records = body.get(member) or []
+        if not isinstance(records, list):
+            raise PinnedLoadRefused(f"raw/{page.raw_sha256}: {member} is not a list")
+        for record in records:
+            if not isinstance(record, dict):
+                raise PinnedLoadRefused(
+                    f"raw/{page.raw_sha256}: a {member} record is not an object"
+                )
+            for name, field in fields.items():
+                if field.startswith("page:"):
+                    columns[name].append(_text(body.get(field[5:])))
+                else:
+                    columns[name].append(_text(record.get(field)))
+            columns[PROVENANCE[0]].append(entry.dataset_version)
+            columns[PROVENANCE[1]].append(page.raw_sha256)
+            columns[PROVENANCE[2]].append(entry.period)
+    return columns
+
+
+def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
+    """Write one member of a stored file to `into`, from hash-checked bytes."""
+    raw = _checked(lake, entry.raw_sha256, entry.period)
     target = into / f"{entry.raw_sha256}.{member}"
     with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(member) as src:
         with target.open("wb") as out:
@@ -91,11 +166,11 @@ def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
     return target
 
 
-def read_sql(path: Path, entry: DatasetFile, fields: Sequence[str]) -> str:
+def read_sql(path: Path, entry: DatasetFile, fields: dict[str, str]) -> str:
     """Every contracted field of one member as text, with the file's provenance."""
     select = ", ".join(
         [
-            *(_q(f) for f in fields),
+            *(f"{_q(field)} AS {_q(name)}" for name, field in fields.items()),
             f"{_lit(entry.dataset_version)} AS {_q(PROVENANCE[0])}",
             f"{_lit(entry.raw_sha256)} AS {_q(PROVENANCE[1])}",
             f"{_lit(entry.period)} AS {_q(PROVENANCE[2])}",
@@ -115,7 +190,7 @@ class Plugin(BasePlugin):
         if not str(self.lake):
             raise PinnedLoadRefused("No lake configured (QUANTFLUX_LAKE)")
         pin = str(plugin_config.get("pin") or "")
-        self.inputs: dict[str, list[DatasetFile]] | None = None
+        self.inputs: dict[str, list[PinnedFile]] | None = None
         if pin:
             self.inputs = read_pin(Path(pin))
         else:
@@ -138,7 +213,7 @@ class Plugin(BasePlugin):
         meta = source_config.meta
         source = str(meta["catalog_source"])
         member = str(meta["member"])
-        fields = [str(f) for f in meta.get("source_fields") or []]
+        fields = {str(k): str(v) for k, v in (meta.get("columns") or {}).items()}
         if self.inputs is None:
             entries = newest_per_period(self.lake, source)
         elif source in self.inputs:
@@ -152,11 +227,32 @@ class Plugin(BasePlugin):
                 file=sys.stderr,
             )
             return self._read(empty_sql(fields))
+        if _is_json(source):
+            return self._json(entries, member, fields)
         parts = [
             read_sql(extract(self.lake, entry, member, self.copies), entry, fields)
             for entry in entries
         ]
         return self._read(" UNION ALL ".join(parts))
+
+    def _json(
+        self, entries: Sequence[PinnedFile], member: str, fields: dict[str, str]
+    ) -> pyarrow.RecordBatchReader:
+        batches = []
+        for entry in entries:
+            if not isinstance(entry, JsonFile):
+                raise PinnedLoadRefused(f"{entry.period} is not a vendor JSON file")
+            columns = json_rows(self.lake, entry, member, fields)
+            batches.append(
+                pyarrow.RecordBatch.from_pydict(
+                    columns,
+                    schema=pyarrow.schema(
+                        [(name, pyarrow.string()) for name in columns]
+                    ),
+                )
+            )
+        schema = batches[0].schema
+        return pyarrow.RecordBatchReader.from_batches(schema, batches)
 
     def _read(self, sql: str) -> pyarrow.RecordBatchReader:
         return self._con.cursor().sql(sql).fetch_arrow_reader()

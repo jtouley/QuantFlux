@@ -15,13 +15,19 @@ class Source(BaseModel):
     source_url: HttpUrl
     endpoint_template: str
     host: str
-    adapter: Literal["https_json", "fred", "sec_dataset"]
+    adapter: Literal["https_json", "fred", "sec_dataset", "massive", "alpaca"]
     access: Literal["public", "private"]
     series_id: str | None = Field(default=None, pattern=r"^[A-Z0-9]{1,32}$")
     # sec_dataset: the index page lists the files; file_pattern picks them out.
     file_pattern: str | None = None
     max_bytes: int = Field(default=32 * 1024 * 1024, gt=0, le=512 * 1024 * 1024)
     max_seconds: int = Field(default=60, gt=0, le=1800)
+    # Seconds between requests to this host from this lake, on top of
+    # requests_per_second, for plans that count requests per minute.
+    min_interval_seconds: float = Field(default=0, ge=0, le=120)
+    # False when the licence bars handing the data itself to an AI model or
+    # through an MCP server: tools may then return only derived results.
+    raw_to_model: bool = True
     license_url: HttpUrl
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)

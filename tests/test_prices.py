@@ -1,0 +1,417 @@
+"""Vendor price connectors (Massive, Alpaca) and the daily bar mart.
+
+Every response here is synthetic: no vendor data is in Git (hard rule 11).
+"""
+
+import asyncio
+import json
+import math
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from quantflux_research import vendor_json
+from quantflux_research.backtest import load_bars
+from quantflux_research.build import build
+from quantflux_research.dbt_raw import PinnedLoadRefused, json_rows
+from quantflux_research.query import check_licence, upstream_sources
+from quantflux_research.registry import load_catalog
+from quantflux_research.server import create_server
+
+NEW_YORK = ZoneInfo("America/New_York")
+DAYS = [date(2026, 3, 2) + timedelta(days=n) for n in range(5)]
+NOW = datetime(2026, 3, 9, tzinfo=UTC)
+
+# symbol -> day index -> (high, low, close)
+BARS = {
+    "SYNA": {
+        0: (101.0, 99.0, 100.0),
+        1: (103.0, 100.0, 102.0),
+        2: (52.0, 51.0, 51.5),  # 2-for-1 split executes
+        3: (52.5, 51.5, 52.0),  # 0.50 dividend goes ex
+        4: (53.5, 52.5, 53.0),
+    },
+    "SYNB": {0: (10.2, 9.8, 10.0), 1: (11.1, 10.9, 11.0), 3: (12.0, 11.8, 12.0)},
+}
+
+
+@pytest.fixture(autouse=True)
+def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vendor_json, "_wait", lambda source, started: None)
+    monkeypatch.setattr(vendor_json, "RATE_LIMIT_PAUSE", 0.0)
+
+
+def bar_start_ms(day: date) -> int:
+    return int(datetime.combine(day, time(0), NEW_YORK).timestamp() * 1000)
+
+
+def grouped(index: int) -> bytes:
+    day = DAYS[index]
+    results = [
+        {
+            "T": symbol,
+            "v": 1000.5,
+            "vw": close,
+            "o": close,
+            "c": close,
+            "h": high,
+            "l": low,
+            "t": bar_start_ms(day),
+            "n": 10,
+        }
+        for symbol, bars in BARS.items()
+        if index in bars
+        for high, low, close in [bars[index]]
+    ]
+    body = {
+        "queryCount": len(results),
+        "resultsCount": len(results),
+        "adjusted": False,
+        "results": results,
+        "status": "OK",
+    }
+    return json.dumps(body).encode()
+
+
+SPLITS = [
+    {
+        "results": [
+            {
+                "id": "S1",
+                "ticker": "SYNA",
+                "execution_date": "2026-03-04",
+                "split_from": 1,
+                "split_to": 2,
+            },
+            {
+                "id": "S2",
+                "ticker": "OTHER",
+                "execution_date": "2026-03-03",
+                "split_from": 0,
+                "split_to": 3,
+            },
+        ],
+        "next_url": "https://api.massive.com/v3/reference/splits?cursor=b",
+    },
+    {"results": [], "status": "OK"},
+]
+DIVIDENDS = {
+    "results": [
+        {
+            "id": "D1",
+            "ticker": "SYNA",
+            "ex_dividend_date": "2026-03-05",
+            "cash_amount": 0.5,
+            "currency": "USD",
+            "dividend_type": "CD",
+        },
+        {
+            "id": "D2",
+            "ticker": "SYNB",
+            "ex_dividend_date": "2026-03-05",
+            "cash_amount": 9.0,
+            "currency": "CAD",
+            "dividend_type": "CD",
+        },
+        {
+            "id": "D3",
+            "ticker": "SYNA",
+            "ex_dividend_date": "2026-06-05",
+            "cash_amount": 0.5,
+            "currency": "USD",
+            "dividend_type": "CD",
+        },
+    ]
+}
+
+
+def respond(pages: dict[str, bytes], seen: list[httpx.Request] | None = None):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        key = request.url.path + ("?" + request.url.query.decode())
+        for prefix, body in pages.items():
+            if key.startswith(prefix):
+                return httpx.Response(200, stream=httpx.ByteStream(body))
+        return httpx.Response(404, stream=httpx.ByteStream(b"{}"))
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def price_lake(root: Path) -> None:
+    catalog = load_catalog()
+    for index in range(len(DAYS)):
+        client = respond({"/v2/aggs/grouped/": grouped(index)})
+        vendor_json.ingest_massive_daily(
+            root, catalog["massive-stocks-daily"], DAYS[index], client
+        )
+    client = respond(
+        {
+            "/v3/reference/splits?cursor=b": json.dumps(SPLITS[1]).encode(),
+            "/v3/reference/splits": json.dumps(SPLITS[0]).encode(),
+            "/v3/reference/dividends": json.dumps(DIVIDENDS).encode(),
+        }
+    )
+    for source_id in ("massive-splits", "massive-dividends"):
+        vendor_json.ingest_massive_reference(root, catalog[source_id], client)
+
+
+@pytest.fixture(scope="module")
+def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("prices")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(vendor_json, "_wait", lambda source, started: None)
+        price_lake(root)
+    build(root, NOW)
+    return root
+
+
+def warehouse_rows(root: Path, sql: str) -> list[tuple]:
+    import duckdb
+
+    from quantflux_research.build import latest_build
+
+    found = latest_build(root)
+    assert found is not None
+    with duckdb.connect(str(found[1]), read_only=True) as connection:
+        return connection.execute(sql).fetchall()
+
+
+# Fetching -------------------------------------------------------------------
+
+
+def test_daily_file_is_stored_as_sent(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QUANTFLUX_MASSIVE_API_KEY", "test-key")
+    seen: list[httpx.Request] = []
+    source = load_catalog()["massive-stocks-daily"]
+    entry = vendor_json.ingest_massive_daily(
+        tmp_path, source, DAYS[0], respond({"/v2/": grouped(0)}, seen)
+    )
+    assert entry.records == 2
+    assert entry.period == "2026-03-02"
+    assert (tmp_path / "raw" / entry.raw_sha256).read_bytes() == grouped(0)
+    assert seen[0].headers["Authorization"] == "Bearer test-key"
+    assert "test-key" not in str(seen[0].url)
+    manifest = (tmp_path / "manifests" / source.id).glob("*.json")
+    assert "test-key" not in next(manifest).read_text()
+    assert vendor_json.newest_per_period(tmp_path, source.id) == [entry]
+    assert vendor_json.file_by_version(tmp_path, source.id, entry.dataset_version)
+
+
+def test_adjusted_bars_are_refused(tmp_path: Path) -> None:
+    body = json.loads(grouped(0)) | {"adjusted": True}
+    source = load_catalog()["massive-stocks-daily"]
+    with pytest.raises(ValueError, match="adjusted"):
+        vendor_json.ingest_massive_daily(
+            tmp_path, source, DAYS[0], respond({"/v2/": json.dumps(body).encode()})
+        )
+
+
+def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
+    source = load_catalog()["massive-splits"]
+    first = {
+        "results": [],
+        "next_url": "https://api.massive.com/v3/reference/splits?cursor=c&apiKey=K",
+    }
+    seen: list[httpx.Request] = []
+    client = respond(
+        {
+            "/v3/reference/splits?cursor=c": b'{"results": []}',
+            "/v3/reference/splits": json.dumps(first).encode(),
+        },
+        seen,
+    )
+    entry = vendor_json.ingest_massive_reference(tmp_path, source, client)
+    assert len(entry.pages) == 2
+    assert "apiKey" not in str(seen[1].url)
+    assert "apiKey" not in str(entry.pages[1].source_url)
+
+    first["next_url"] = "https://elsewhere.example/v3/reference/splits?cursor=c"
+    client = respond({"/v3/": json.dumps(first).encode()})
+    with pytest.raises(ValueError, match="off the catalog host"):
+        vendor_json.ingest_massive_reference(tmp_path, source, client)
+
+
+def test_rate_limits_are_retried_then_given_up(tmp_path: Path) -> None:
+    source = load_catalog()["massive-stocks-daily"]
+    answers = [429, 200]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = answers.pop(0) if answers else 429
+        return httpx.Response(status, stream=httpx.ByteStream(grouped(0)))
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert vendor_json.ingest_massive_daily(tmp_path, source, DAYS[0], client)
+    with pytest.raises(ValueError, match="kept refusing"):
+        vendor_json.ingest_massive_daily(tmp_path, source, DAYS[1], client)
+
+
+def test_errors_and_limits(tmp_path: Path) -> None:
+    source = load_catalog()["massive-stocks-daily"]
+    with pytest.raises(ValueError, match="answered 404 for /v2/aggs/grouped"):
+        vendor_json.ingest_massive_daily(tmp_path, source, DAYS[0], respond({}))
+    with pytest.raises(ValueError, match="not JSON"):
+        vendor_json.ingest_massive_daily(
+            tmp_path, source, DAYS[0], respond({"/v2/": b"<html>"})
+        )
+    small = source.model_copy(update={"max_bytes": 10})
+    with pytest.raises(ValueError, match="size limit"):
+        vendor_json.ingest_massive_daily(
+            tmp_path, small, DAYS[0], respond({"/v2/": grouped(0)})
+        )
+
+
+def test_alpaca_pages_and_checks(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QUANTFLUX_ALPACA_KEY_ID", "id")
+    monkeypatch.setenv("QUANTFLUX_ALPACA_SECRET_KEY", "secret")
+    source = load_catalog()["alpaca-stocks-daily"]
+    bar = {"t": "2026-03-02T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 5}
+    first = {"bars": [bar], "symbol": "SYNA", "next_page_token": "tok"}
+    second = {"bars": [bar | {"t": "2026-03-03T05:00:00Z"}], "symbol": "SYNA"}
+    seen: list[httpx.Request] = []
+    client = respond(
+        {
+            "/v2/stocks/SYNA/bars?timeframe=1Day&start=2026-03-02&end=2026-03-06"
+            "&adjustment=raw&feed=sip&limit=10000&page_token=tok": json.dumps(
+                second
+            ).encode(),
+            "/v2/stocks/SYNA/bars": json.dumps(first).encode(),
+        },
+        seen,
+    )
+    entry = vendor_json.ingest_alpaca_bars(
+        tmp_path, source, "SYNA", DAYS[0], DAYS[-1], "raw", client
+    )
+    assert (entry.period, entry.records, len(entry.pages)) == ("SYNA-raw", 2, 2)
+    assert seen[0].headers["APCA-API-KEY-ID"] == "id"
+    assert seen[0].headers["APCA-API-SECRET-KEY"] == "secret"
+    assert "Authorization" not in seen[0].headers
+
+    other = respond({"/v2/": json.dumps(second | {"symbol": "X"}).encode()})
+    with pytest.raises(ValueError, match="another symbol"):
+        vendor_json.ingest_alpaca_bars(
+            tmp_path, source, "SYNA", DAYS[0], DAYS[-1], "raw", other
+        )
+    for symbol, adjustment in (("syna;", "raw"), ("SYNA", "split")):
+        with pytest.raises(ValueError):
+            vendor_json.ingest_alpaca_bars(
+                tmp_path, source, symbol, DAYS[0], DAYS[-1], adjustment, client
+            )
+
+
+# Loading --------------------------------------------------------------------
+
+
+def test_json_rows_keep_published_text(tmp_path: Path) -> None:
+    source = load_catalog()["alpaca-stocks-daily"]
+    page = b'{"symbol": "SYNA", "bars": [{"c": 1.10, "v": 12345678901234567890}]}'
+    entry = vendor_json.save(
+        tmp_path, source, "SYNA-raw", [("https://data.alpaca.markets/x", page, NOW)], 1
+    )
+    rows = json_rows(
+        tmp_path, entry, "bars", {"close": "c", "v": "v", "s": "page:symbol"}
+    )
+    assert rows["close"] == ["1.10"]
+    assert rows["v"] == ["12345678901234567890"]
+    assert rows["s"] == ["SYNA"]
+    assert rows["_raw_sha256"] == [entry.raw_sha256]
+    (tmp_path / "raw" / entry.raw_sha256).chmod(0o644)
+    (tmp_path / "raw" / entry.raw_sha256).write_bytes(page + b" ")
+    with pytest.raises(PinnedLoadRefused, match="missing or changed"):
+        json_rows(tmp_path, entry, "bars", {"close": "c"})
+
+
+def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:
+    rows = warehouse_rows(
+        lake,
+        "SELECT symbol, day, close, raw_close, total_return, half_spread_bps, "
+        "available_at FROM marts.fct_daily_bars ORDER BY symbol, day",
+    )
+    syna = [r for r in rows if r[0] == "SYNA"]
+    expected = [None, 102 / 100 - 1, 51.5 * 2 / 102 - 1, 52.5 / 51.5 - 1, 53 / 52 - 1]
+    for row, want in zip(syna, expected, strict=True):
+        assert row[4] == pytest.approx(want) if want is not None else row[4] is None
+    # The index compounds total returns: its ratio over the period is the
+    # holder's return, not the 47% the raw prices suggest.
+    assert syna[-1][2] / syna[0][2] == pytest.approx(
+        math.prod(1 + r for r in expected[1:])
+    )
+    assert [r[3] for r in syna] == [100.0, 102.0, 51.5, 52.0, 53.0]
+    # A CAD dividend is left out; a gap day makes one return across it.
+    syna_b = [r for r in rows if r[0] == "SYNB"]
+    assert [r[1] for r in syna_b] == [DAYS[0], DAYS[1], DAYS[3]]
+    assert syna_b[2][4] == pytest.approx(12 / 11 - 1)
+    # Bars are known from 4 pm New York time on their day.
+    assert syna[0][6] == datetime.combine(DAYS[0], time(16), NEW_YORK)
+
+
+def test_spread_uses_only_past_bars(lake: Path) -> None:
+    rows = warehouse_rows(
+        lake,
+        "SELECT half_spread_bps FROM marts.fct_daily_bars "
+        "WHERE symbol = 'SYNA' ORDER BY day",
+    )
+    bars = BARS["SYNA"]
+    ratio = {2: 2.0}
+    terms = []
+    for t in range(1, 5):
+        high0, low0, close0 = bars[t - 1]
+        high1, low1, _ = bars[t]
+        c = math.log(close0)
+        eta0 = (math.log(high0) + math.log(low0)) / 2
+        eta1 = (math.log(high1) + math.log(low1)) / 2
+        terms.append(4 * (c - eta0) * (c - math.log(ratio.get(t, 1)) - eta1))
+    assert rows[0][0] is None
+    for t in range(1, 5):
+        mean = sum(terms[:t]) / t
+        assert rows[t][0] == pytest.approx(5000 * math.sqrt(max(mean, 0)))
+
+
+def test_bars_reach_the_backtester(lake: Path) -> None:
+    bars = load_bars(lake, {"SYNA", "SYNB", "NONE"})
+    assert bars.symbols() == {"SYNA", "SYNB"}
+    assert bars.days("SYNA") == DAYS
+
+
+def test_vendor_prices_reach_models_only_as_derived_results() -> None:
+    assert upstream_sources("fct_daily_bars") == [
+        "massive-dividends",
+        "massive-splits",
+        "massive-stocks-daily",
+    ]
+    for source_id in ("massive-stocks-daily", "alpaca-stocks-daily"):
+        assert load_catalog()[source_id].raw_to_model is False
+    with pytest.raises(ValueError, match="may not be handed to a model"):
+        check_licence("fct_daily_bars")
+    check_licence("fct_13f_holdings")
+
+
+def test_price_sources_over_mcp(lake: Path) -> None:
+    async def exercise() -> None:
+        server = create_server(lake)
+        async with create_connected_server_and_client_session(
+            server._mcp_server
+        ) as session:
+            result = await session.call_tool(
+                "describe_dataset", {"source_id": "massive-stocks-daily"}
+            )
+            assert not result.isError
+            described = result.structuredContent
+            assert described is not None and described["loaded"] is True
+            assert described["periods"] == [d.isoformat() for d in DAYS]
+            assert described["source"]["raw_to_model"] is False
+            version = described["dataset_version"]
+            result = await session.call_tool(
+                "get_provenance",
+                {"source_id": "massive-stocks-daily", "dataset_version": version},
+            )
+            assert not result.isError
+            manifest = result.structuredContent
+            assert manifest is not None and manifest["records"] == 1  # SYNA only
+            assert "results" not in json.dumps(manifest)
+
+    asyncio.run(exercise())

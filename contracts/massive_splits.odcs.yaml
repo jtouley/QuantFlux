@@ -1,0 +1,64 @@
+# Reviewed from Massive's splits docs and real responses (2026-12).
+apiVersion: v3.1.0
+kind: DataContract
+id: massive_splits
+name: 'Massive stock splits: one row per split'
+version: 1.0.0
+status: active
+description:
+  purpose: Tell returns how many new shares each old share became, so a split is not read as a price
+    move.
+  usage: Apply split_to / split_from on the execution date, to the previous close.
+  limitations: Lists what Massive has recorded as of the snapshot. A split announced but not yet effective
+    may appear before its date, so models use it only on or after its execution date.
+customProperties:
+- property: catalogSource
+  value: massive-splits
+- property: member
+  value: results
+schema:
+- name: massive_splits
+  physicalName: massive_splits
+  physicalType: table
+  description: The results list of every page of the splits snapshot.
+  dataGranularityDescription: One row per Massive split id.
+  properties:
+  - name: split_id
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Massive's identifier for the split.
+    customProperties:
+    - {property: sourceField, value: id}
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The ticker that split.
+    customProperties:
+    - {property: sourceField, value: ticker}
+  - name: execution_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: The first day the stock trades at the new share count.
+    customProperties:
+    - {property: sourceField, value: execution_date}
+  - name: split_from
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Old shares in the ratio.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: split_from}
+  - name: split_to
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: New shares in the ratio.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: split_to}

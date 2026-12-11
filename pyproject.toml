@@ -27,6 +27,7 @@ quantflux-refresh-sec-dataset = "quantflux_research.sec_datasets:main"
 quantflux-contracts = "quantflux_research.transform_gen:main"
 quantflux-build = "quantflux_research.build:main"
 quantflux-backtest = "quantflux_research.backtest:main"
+quantflux-refresh-prices = "quantflux_research.vendor_json:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 

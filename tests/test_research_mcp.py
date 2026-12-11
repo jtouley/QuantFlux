@@ -48,15 +48,19 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 assert listing.structuredContent is not None
                 datasets = listing.structuredContent["result"]
                 assert [item["source"]["id"] for item in datasets] == [
+                    "alpaca-stocks-daily",
                     "fred-baa10y",
                     "fred-nfci",
                     "fred-vixcls",
+                    "massive-dividends",
+                    "massive-splits",
+                    "massive-stocks-daily",
                     SOURCE_ID,
                     "sec-form13f",
                     "sec-insider-transactions",
                     SUBMISSIONS_ID,
                 ]
-                dataset = datasets[3]
+                dataset = datasets[7]
                 assert dataset["source"]["id"] == "sec-companyfacts"
                 assert dataset["loaded"] is False
                 assert dataset["retrieved_at"] is None

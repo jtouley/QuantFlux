@@ -1,0 +1,41 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_daily_bars
+name: 'Daily bars by symbol and New York trading day'
+version: 1.0.0
+status: active
+description:
+  purpose: Key each unadjusted daily bar by symbol and trading day.
+  usage: Join corporate actions on (symbol, day).
+  limitations: Bars with a zero or missing price are dropped; prices are as traded.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_massive_daily_bars}
+- {property: filter, value: low > 0 and high > 0 and close > 0}
+schema:
+- name: int_daily_bars
+  physicalName: int_daily_bars
+  physicalType: table
+  description: One unadjusted bar per symbol per trading day.
+  dataGranularityDescription: One row per symbol and New York trading day.
+  properties:
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The exchange ticker.
+  - name: day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: The New York trading day of the bar.
+    customProperties:
+    - {property: expression, value: "CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE)"}
+  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: Highest trade price.}
+  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: Lowest trade price.}
+  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: Last trade price.}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}

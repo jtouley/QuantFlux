@@ -16,5 +16,5 @@ select
   CAST(j2."__j2_isamendment" AS BOOLEAN) AS "is_amendment",
   CAST(j2."__j2_amendmenttype" AS VARCHAR) AS "amendment_type"
 from {{ ref('stg_sec_13f_infotable') }} AS src
-left join (select "accession_number" AS __key, "cik" AS "__j1_cik", "filing_date" AS "__j1_filing_date", "submissiontype" AS "__j1_submissiontype", "periodofreport" AS "__j1_periodofreport" from {{ ref('stg_sec_13f_submission') }}) AS j1 on src."accession_number" = j1.__key
-left join (select "accession_number" AS __key, "isamendment" AS "__j2_isamendment", "amendmenttype" AS "__j2_amendmenttype" from {{ ref('stg_sec_13f_coverpage') }}) AS j2 on src."accession_number" = j2.__key
+left join (select "accession_number" AS "__key1", "cik" AS "__j1_cik", "filing_date" AS "__j1_filing_date", "submissiontype" AS "__j1_submissiontype", "periodofreport" AS "__j1_periodofreport" from {{ ref('stg_sec_13f_submission') }}) AS j1 on src."accession_number" = j1."__key1"
+left join (select "accession_number" AS "__key1", "isamendment" AS "__j2_isamendment", "amendmenttype" AS "__j2_amendmenttype" from {{ ref('stg_sec_13f_coverpage') }}) AS j2 on src."accession_number" = j2."__key1"

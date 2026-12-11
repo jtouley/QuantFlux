@@ -1,0 +1,23 @@
+id: alpaca-stocks-daily
+title: Alpaca historical daily stock bars (SIP), per symbol
+source_url: https://docs.alpaca.markets/reference/stockbars
+endpoint_template: https://data.alpaca.markets/v2/stocks/{symbol}/bars
+host: data.alpaca.markets
+adapter: alpaca
+access: private
+raw_to_model: false
+license_url: https://alpaca.markets/disclosures/market-data
+requests_per_second: 3
+max_bytes: 33554432
+max_seconds: 120
+rate_limit_scope: "Basic (free) plan: 200 historical requests a minute; SIP history must end at least 15 minutes ago."
+user_agent_required: false
+refresh: weekdays after the close
+row_grain: One daily bar per symbol and New York trading day, fetched twice, unadjusted (raw) and adjusted for splits, dividends and spin-offs (all).
+caveats:
+  - "Licence (Master Market Data Services User Agreement, updated 2026-10-19): an individual may use Market Data only for personal, non-commercial purposes and may not redistribute it (s.7(b), s.9(a))."
+  - "s.9(i) forbids making Market Data available through any Machine Context Interface, which it defines to include MCP servers, or to an AI tool, unless Alpaca's product terms permit it. raw_to_model is false: MCP tools may return only Customer Output (analyses that contain no Market Data and cannot recreate it), such as backtest scores."
+  - "On termination, delete all Market Data within 5 business days (s.13(d)); Customer Output may be kept."
+  - "History starts in 2016. Whether delisted symbols' history is served is not stated in Alpaca's docs; the per-symbol endpoint cannot list them, so a universe from it has survivorship bias."
+  - "The adjusted series (all) applies corporate actions known today to every past bar, so its levels look ahead; use it for returns only."
+  - "Auth needs two headers (APCA-API-KEY-ID, APCA-API-SECRET-KEY) from QUANTFLUX_ALPACA_KEY_ID and QUANTFLUX_ALPACA_SECRET_KEY; HTTP Basic is refused for individual keys."

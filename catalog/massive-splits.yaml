@@ -1,0 +1,21 @@
+id: massive-splits
+title: Massive (formerly Polygon.io) stock splits since 2024
+source_url: https://massive.com/docs/rest/stocks/corporate-actions/splits
+endpoint_template: https://api.massive.com/v3/reference/splits?execution_date.gte=2024-01-01&limit=1000&order=asc&sort=execution_date
+host: api.massive.com
+adapter: massive
+access: private
+raw_to_model: false
+license_url: https://massive.com/legal/market-data-terms-of-service
+requests_per_second: 1
+min_interval_seconds: 12
+max_bytes: 16777216
+max_seconds: 120
+rate_limit_scope: "Free plan: 5 requests a minute per key."
+user_agent_required: false
+refresh: weekdays
+row_grain: One split or reverse split per ticker and execution date, as split_from old shares to split_to new shares.
+caveats:
+  - "Same licence as massive-stocks-daily: personal use, store privately, never share; delete within 30 days of the licence ending."
+  - The list starts in 2024 to match the free plan's two years of bars. Widen the endpoint's date when the bars go further back.
+  - A split is applied on its execution date, the first day the stock trades at the new share count.

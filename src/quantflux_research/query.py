@@ -25,7 +25,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from quantflux_research.build import BuildManifest, file_sha256, latest_build
 from quantflux_research.contracts import Contract, load_contracts
+from quantflux_research.registry import load_catalog
 from quantflux_research.sec_datasets import DatasetFile
+from quantflux_research.vendor_json import JsonFile
 
 NUMERIC = re.compile(r"^(BIGINT|DOUBLE|DECIMAL\([0-9, ]+\))$")
 
@@ -132,6 +134,7 @@ def load_metrics() -> dict[str, Metric]:
         if metric.model not in contracts:
             raise ValueError(f"{metric.id}: no contract for {metric.model}")
         metric.check(contracts[metric.model])
+        check_licence(contracts[metric.model].model_name)
         metrics[metric.id] = metric
     return metrics
 
@@ -218,7 +221,7 @@ class BuildProvenance(Strict):
     warehouse_sha256: str
     model: str
     model_contract_version: str
-    sources: dict[str, list[DatasetFile]]
+    sources: dict[str, list[DatasetFile | JsonFile]]
 
 
 class MetricResult(Strict):
@@ -301,6 +304,21 @@ def upstream_sources(model: str) -> list[str]:
             if taken:
                 pending.append(taken.split(".", 1)[0])
     return sorted(found)
+
+
+def check_licence(model: str) -> None:
+    """Refuse a model whose rows a metric would hand to the model as is.
+
+    A source with raw_to_model false (vendor prices) may reach the model only as
+    results derived from it, such as backtest scores, never as rows.
+    """
+    catalog = load_catalog()
+    barred = [s for s in upstream_sources(model) if not catalog[s].raw_to_model]
+    if barred:
+        raise ValueError(
+            f"{model} is built from {', '.join(barred)}, which may not be handed "
+            "to a model; serve a derived result instead"
+        )
 
 
 def run_metric(

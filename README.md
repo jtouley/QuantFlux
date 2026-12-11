@@ -138,6 +138,42 @@ its 45-day deadline, so `get_crowding` counts only filings available by
 `as_of`. To change a table, edit its contract and run
 `uv run quantflux-contracts` from the checkout.
 
+## Daily prices: Massive, and Alpaca once keyed
+
+Backtests read `marts.fct_daily_bars`, built from Massive's (formerly
+Polygon.io) whole-market daily files plus its split and dividend lists. Each
+day's file holds every US stock that traded, delisted names included, so a
+universe built from the files has no survivorship bias over the period loaded.
+
+```sh
+export QUANTFLUX_LAKE="$PWD/lake"
+uv run --locked --no-editable quantflux-refresh-prices massive-daily 2026-01-02 2026-12-10
+uv run --locked --no-editable quantflux-refresh-prices massive-reference
+uv run --locked --no-editable quantflux-build
+```
+
+- Raw pages are stored unadjusted, as sent. The build computes each day's total
+  return as (close x split ratio + dividend) / previous close - 1, using only
+  corporate actions on or before that day, and compounds them into an index:
+  `close` in the mart is that index, `raw_close` the traded price.
+- `half_spread_bps` is the Abdi-Ranaldo close-high-low estimate over the last
+  21 bars, floored at zero. It is noisy and often zero for liquid names, so
+  the backtester's 5 bps minimum slippage still applies on top.
+- A bar is available from 4 pm New York time on its day.
+- The free Massive plan serves two years of history at 5 requests a minute, so
+  a year of daily files takes about 50 minutes. The key goes in
+  `QUANTFLUX_MASSIVE_API_KEY`, sent as a header, never in a URL or manifest.
+- Licences: Massive allows personal storage and use but no sharing and no AI
+  training; Alpaca's market data agreement forbids serving its data through an
+  MCP server or to an AI tool. Both price sources are marked
+  `raw_to_model: false` in the catalog: no metric may read a model built on
+  them (`query.check_licence`), and the research server returns only results
+  derived from them, such as backtest scores and their provenance manifests.
+- Alpaca (`quantflux-refresh-prices alpaca-bars SPY AAPL --start 2016-01-01`)
+  fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
+  `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
+  not yet built into a model.
+
 ## Backtest a strategy
 
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the
@@ -156,8 +192,7 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   `lake/eval/sealed/SHA256SUMS`, and it scores once: a failed strategy is
   retired, not tuned.
 - Shorts, options, margin and crypto are refused until their costs are
-  modelled. No bar source is loaded yet, so backtests refuse until a reviewed
-  price source builds `marts.fct_daily_bars`.
+  modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
 
 The research server's `backtest` tool runs `train` and `validation` only.
 

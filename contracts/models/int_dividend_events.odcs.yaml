@@ -1,0 +1,40 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: int_dividend_events
+name: 'USD cash distributions by symbol and ex-date'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each symbol and day the cash per share that holders stop being entitled to that day.
+  usage: Join to daily bars on (symbol, day); a missing row means no distribution.
+  limitations: USD only. Regular, special and fund capital-gain distributions all count, before tax.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_massive_dividends}
+- {property: grain, value: [symbol, day]}
+- {property: filter, value: currency = 'USD'}
+schema:
+- name: int_dividend_events
+  physicalName: int_dividend_events
+  physicalType: table
+  description: Cash distributions rolled up to one row per symbol and ex-dividend date.
+  dataGranularityDescription: One row per symbol and ex-dividend date.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The paying ticker.}
+  - name: day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: The ex-dividend date.
+    customProperties:
+    - {property: expression, value: ex_dividend_date}
+  - name: dividend
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: USD paid per share, summed over the day's distributions.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: expression, value: sum(cash_amount)}

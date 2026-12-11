@@ -1,0 +1,22 @@
+id: massive-dividends
+title: Massive (formerly Polygon.io) cash dividends since 2024
+source_url: https://massive.com/docs/rest/stocks/corporate-actions/dividends
+endpoint_template: https://api.massive.com/v3/reference/dividends?ex_dividend_date.gte=2024-01-01&limit=1000&order=asc&sort=ex_dividend_date
+host: api.massive.com
+adapter: massive
+access: private
+raw_to_model: false
+license_url: https://massive.com/legal/market-data-terms-of-service
+requests_per_second: 1
+min_interval_seconds: 12
+max_bytes: 16777216
+max_seconds: 120
+rate_limit_scope: "Free plan: 5 requests a minute per key."
+user_agent_required: false
+refresh: weekdays
+row_grain: One declared cash dividend per ticker and ex-dividend date, with its amount and currency.
+caveats:
+  - "Same licence as massive-stocks-daily: personal use, store privately, never share; delete within 30 days of the licence ending."
+  - The list starts in 2024 to match the free plan's two years of bars.
+  - "Returns add the dividend on its ex-dividend date, before tax. Only USD cash dividends are used; others are listed but left out."
+  - A dividend is listed once declared, before its ex-date; the build uses it only on the ex-date itself.
