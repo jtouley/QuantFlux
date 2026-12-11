@@ -175,6 +175,16 @@ def test_index_links_are_checked(tmp_path: Path) -> None:
                 listed_files(tmp_path, source, AGENT, client)
 
 
+def test_13f_files_have_two_names() -> None:
+    import re
+
+    pattern = load_catalog()["sec-form13f"].file_pattern
+    assert pattern is not None
+    for name in ("2013q2_form13f.zip", "01jun2026-31aug2026_form13f.zip"):
+        assert re.fullmatch(pattern, name)
+    assert not re.fullmatch(pattern, "2013q5_form13f.zip")
+
+
 def test_archives_must_hold_contracted_fields() -> None:
     required = {"SUBMISSION.tsv": ["ACCESSION_NUMBER", "FILING_DATE"]}
     assert check_archive(form345(), required)["SUBMISSION.tsv"] > 0

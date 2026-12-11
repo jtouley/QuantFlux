@@ -4,7 +4,7 @@ source_url: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-set
 endpoint_template: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
 host: www.sec.gov
 adapter: sec_dataset
-file_pattern: ^[0-9]{2}[a-z]{3}[0-9]{4}-[0-9]{2}[a-z]{3}[0-9]{4}_form13f\.zip$
+file_pattern: ^([0-9]{2}[a-z]{3}[0-9]{4}-[0-9]{2}[a-z]{3}[0-9]{4}|[0-9]{4}q[1-4])_form13f\.zip$
 max_bytes: 268435456
 max_seconds: 900
 access: public
@@ -13,7 +13,7 @@ requests_per_second: 10
 rate_limit_scope: shared across SEC requests from all machines
 user_agent_required: true
 refresh: quarterly
-row_grain: One file per three months of 13F filings, holding tab-separated tables keyed by accession number.
+row_grain: One file per three months of 13F filings (calendar quarters 2013q2 to 2023q4, then rolling three-month windows from January 2024), holding tab-separated tables keyed by accession number.
 caveats:
   - Holdings are as of the quarter end the report covers, filed up to 45 days later. A row is available from midnight ET after its filing date, never earlier.
   - Holdings are identified by CUSIP. The data sets carry no ticker.
