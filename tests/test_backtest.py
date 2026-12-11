@@ -288,3 +288,27 @@ def test_research_section_is_checked(tmp_path: Path, research: dict) -> None:
     data = {**STRATEGY, "research": {**STRATEGY["research"], **research}}
     with pytest.raises(ValueError):
         load_strategy(write_strategy(tmp_path, data))
+
+
+def test_a_feature_that_reads_the_future_is_refused(monkeypatch) -> None:
+    from quantflux_research import features
+    from quantflux_research.backtest import Signal, check_lookahead
+
+    def peeking(context, params):
+        def value(symbol, day):
+            bars = context.bars.upto(symbol, date(2100, 1, 1))
+            return bars[-1].close if bars else None
+
+        return value
+
+    monkeypatch.setitem(features.FEATURES, "peeking", peeking)
+    days = weekdays(date(2020, 1, 1), date(2020, 6, 30))
+    bars = Bars({"AAA": path(days, [100 + i for i in range(len(days))])})
+    context = FeatureContext(bars=bars)
+    universe = frozenset({"AAA"})
+    with pytest.raises(ValueError, match="look-ahead"):
+        check_lookahead(
+            bars, universe, Signal(feature="peeking", count=1), context, days
+        )
+    honest = Signal(feature="momentum", params={"lookback_days": 20}, count=1)
+    check_lookahead(bars, universe, honest, context, days)

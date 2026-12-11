@@ -1,0 +1,119 @@
+# Prior art: what established open-source projects already do well
+
+Reviewed 2026-12-11 from each project's GitHub page and its own docs. Star
+counts are as shown that day. Each finding says what we take, what we already
+do, and what we leave. "Adopted" means it is in the code now; "Planned" items
+are ordered by value to us.
+
+| Project | Stars | Overlap with QuantFlux |
+| --- | --- | --- |
+| freqtrade/freqtrade | 57.8k | Look-ahead and recursive analysis, protections, dry run |
+| microsoft/qlib | 51.0k | Point-in-time storage of revised data |
+| nautechsystems/nautilus_trader | 32.2k | Risk engine on the order path, trading states |
+| polakowo/vectorbt | 10.1k | Vectorized parameter grids (fair-code licence) |
+| ranaroussi/quantstats | 8.0k | Return-series metrics and tear sheets |
+| SQLMesh/sqlmesh | 3.4k | Plans, change categories, virtual environments |
+| dgunning/edgartools | 2.9k | SEC Forms 4 and 13F, identity, rate limits, MCP |
+| skfolio/skfolio | 2.7k | Walk-forward with purging and embargo |
+| sodadata/soda-core | 2.5k | YAML data-quality contracts |
+| dbt-labs/metricflow | 1.9k | Semantic layer, semi-additive measures |
+| duckdb/dbt-duckdb | 1.4k | The plugin our raw loader uses |
+| alpacahq/alpaca-mcp-server | 1.2k | MCP over a broker |
+| datacontract/datacontract-cli | 1.1k | ODCS lint, test, breaking-change check |
+| stefan-jansen/alphalens-reloaded | 710 | Factor evaluation before strategy backtests |
+
+OpenBB (76.3k) was looked at for its provider "fetcher" pattern, but its
+architecture page returned 404, so nothing is taken from it here.
+
+## Adopted
+
+**Look-ahead check on every backtest (freqtrade `lookahead-analysis`).**
+Freqtrade reruns each signal with less data and flags any column whose values
+differ from the full run. `backtest.check_lookahead` does the same for our
+features: before a run, it recomputes the feature on up to 20 decision days
+with every later bar cut off (`Bars.until`) and refuses the run if any value
+changes. Warehouse features are already point-in-time by `available_at` in
+SQL; this guards the bar-based ones and any feature written later.
+
+**Kill switch as a reducing state (NautilusTrader `TradingState`).** Nautilus
+has `ACTIVE`, `REDUCING` (only orders that shrink a position) and `HALTED`
+(cancels only). Our kill switch already behaves like `REDUCING`:
+`check_kill_switch` refuses entries, and `check_closes_position` proves an exit
+only shrinks a held position. Nothing to change; the comparison confirms the
+design.
+
+**Paper by default, toolsets narrow (alpaca-mcp-server).** Alpaca's server is
+paper unless `ALPACA_PAPER_TRADE=false` and limits tools with
+`ALPACA_TOOLSETS`, but has no per-order confirmation: its README asks people to
+review what the model proposes. We go further on both counts (live refused
+until a reviewed adapter; elicitation on every order), which is hard rule 2.
+
+## Planned, in order
+
+1. **Factor evaluation before strategy backtests (alphalens).** Alphalens
+   judges a factor by forward returns per quantile, information coefficient
+   and turnover before any portfolio is built. Add `evaluate_feature`: per
+   rebalance day, rank IC against next-period returns and the top-minus-bottom
+   quantile spread, with the same block-bootstrap intervals. Cheap, and it
+   kills weak signals before they consume trials.
+2. **Purge and embargo in walk-forward (skfolio, after López de Prado).**
+   skfolio's `WalkForward` drops `purged_size` observations at the end of each
+   training window, and `CombinatorialPurgedCV` adds an `embargo_size` after
+   each test window, because features and labels are serially correlated. Add
+   `embargo_days` to the strategy's split and leave that gap between the
+   selection history and each validation year.
+3. **Breaking-change check for contracts (datacontract-cli `breaking`).**
+   `datacontract breaking v1 v2` fails when a change breaks a guarantee
+   consumers rely on. Add `quantflux-contracts --breaking <git ref>`: a removed
+   column, a narrowed type, a dropped key or a newly required column without a
+   major version bump fails CI.
+4. **Show the plan before LATEST moves (SQLMesh `plan`).** SQLMesh lists
+   added, removed and directly or indirectly modified models, with a diff,
+   before applying. Have `quantflux-build` write a plan beside the manifest:
+   contracts and inputs that changed since the current LATEST, and row counts
+   per mart before and after.
+5. **Semi-additive measures (MetricFlow `non_additive_dimension`).** A balance
+   such as shares held is summed across managers within one quarter, never
+   across quarters. MetricFlow declares this with `non_additive_dimension`
+   (`name`, `window_agg`, `group_by`). Our crowding metric is safe only because
+   its period column is a forced grouping key. Make that a rule: a measure may
+   declare `non_additive: period_of_report`, and `Metric.check` refuses a
+   metric that could sum it across periods.
+6. **Protections the gate does not have yet (freqtrade).** `CooldownPeriod`
+   (no re-entry in a symbol for a while after an exit) and `StoplossGuard`
+   (stop entries after N stop-outs in a lookback) are simple, pure checks.
+   Add them to `gate.py` with owner limits in `config/risk.yaml`, keeping 100%
+   branch coverage. Our drawdown and daily-loss checks already cover
+   `MaxDrawdown`; freqtrade recommends peak-to-trough equity, which is what we
+   use.
+7. **Point-in-time fundamentals by revision (qlib PIT).** Qlib stores each
+   revision as its own row keyed by publication date and period, so an as-of
+   read takes the latest row published by then. `get_fundamentals` already
+   reads by acceptance time from snapshots; moving companyfacts into a
+   contract and a mart keyed by (concept, period, accession, accepted_at)
+   would put it on the same contract-driven path as Forms 4 and 13F.
+8. **Recursive analysis for long lookbacks (freqtrade `recursive-analysis`).**
+   Freqtrade recomputes indicators with different warm-up lengths and reports
+   variance on the last row. Our momentum feature returns None until it has
+   its full lookback, so it cannot drift; add the check when a feature with an
+   exponential or recursive warm-up arrives.
+
+## Considered and left
+
+- **edgartools for Forms 4 and 13F.** It parses individual filings into
+  objects and enforces SEC's 10 requests a second, with caching. We read the
+  SEC's own bulk data sets instead: tab-separated tables with published keys
+  need no parsing of filing XML, which keeps hard rule 4 (no extraction into
+  stored data) simple to prove. Its `set_identity` mirrors our required
+  `QUANTFLUX_SEC_USER_AGENT`.
+- **vectorbt's broadcast grids.** Fast, but its licence is Apache 2.0 with the
+  Commons Clause, and our backtests are small enough that clarity of the cost
+  and tax ledger matters more than speed.
+- **quantstats tear sheets.** Useful presentation, but its metrics are point
+  estimates. Our reports lead with intervals and a deflated Sharpe; a tear
+  sheet could be added later as a view of the same series.
+- **Soda checks.** Overlaps with the dbt tests our contracts already generate.
+  Its freshness check syntax was not in the README, so nothing is taken yet.
+- **dbt-duckdb `external_location`.** Our plugin must check each zip's hash
+  before reading it, which a plain external location cannot do, so the custom
+  plugin stays.

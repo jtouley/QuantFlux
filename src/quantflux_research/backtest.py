@@ -14,6 +14,8 @@
   strategy is counted, and the Sharpe ratio is deflated for that many trials.
 - Intervals are 95% circular block-bootstrap intervals, paired with the
   benchmark for the excess return.
+- Every run first recomputes its feature on sampled decision days with later
+  bars cut off, and refuses if any value changes (look-ahead bias).
 - Costs this engine does not model (shorts, options, margin, crypto) make it
   refuse to run, never run without them.
 """
@@ -360,6 +362,37 @@ def signal_targets(
     return decide
 
 
+LOOKAHEAD_SAMPLES = 20
+
+
+def check_lookahead(
+    bars: Bars,
+    universe: frozenset[str],
+    signal: Signal,
+    context: FeatureContext,
+    days: list[date],
+) -> None:
+    """Refuse a feature whose value on a day changes when later bars are removed.
+
+    After freqtrade's lookahead analysis: recompute the feature on evenly
+    spaced decision days with every later bar cut off, and compare with the
+    full-history value. Any difference means the feature read the future.
+    """
+    if not days:
+        return
+    step = max(1, len(days) // LOOKAHEAD_SAMPLES)
+    full = FEATURES[signal.feature](context, signal.params)
+    for day in days[::step][:LOOKAHEAD_SAMPLES]:
+        cut = context.model_copy(update={"bars": bars.until(day)})
+        truncated = FEATURES[signal.feature](cut, signal.params)
+        for symbol in sorted(universe):
+            if full(symbol, day) != truncated(symbol, day):
+                raise ValueError(
+                    f"Feature {signal.feature} reads data after {day} for {symbol}: "
+                    "look-ahead bias, so the backtest refuses"
+                )
+
+
 def trading_days(bars: Bars, benchmark: str, window: Window) -> list[date]:
     days = [d for d in bars.days(benchmark) if window.start <= d <= window.end]
     if len(days) < 2:
@@ -551,6 +584,9 @@ class Backtester:
         calendar = trading_days(self.bars, self.research.benchmark, window)
         decide = signal_targets(self.bars, self.strategy.universe, signal, self.context)
         decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
+        check_lookahead(
+            self.bars, self.strategy.universe, signal, self.context, sorted(decisions)
+        )
         return simulate(
             self.bars,
             calendar,

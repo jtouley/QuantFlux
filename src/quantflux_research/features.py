@@ -64,6 +64,10 @@ class Bars:
         known = self.upto(symbol, day)
         return known[-1] if known and known[-1].day == day else None
 
+    def until(self, day: date) -> "Bars":
+        """Only the bars known at the close of `day`, as if later ones never came."""
+        return Bars({s: self.upto(s, day) for s in self._bars})
+
     def last_day(self, symbol: str) -> date | None:
         days = self._days.get(symbol)
         return days[-1] if days else None
