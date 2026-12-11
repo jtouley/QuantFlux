@@ -1,0 +1,16 @@
+# How get_regime turns FRED series into "calm" or "stressed".
+# These thresholds are a starting hypothesis, not a validated signal: test them
+# before trusting them (hard rule 10). Changing this file changes the regime the
+# risk gate sees, so review it like a risk limit.
+lookback_days: 3650          # history each percentile is ranked against
+min_history: 250             # fewer observations than this is an error
+max_snapshot_age_hours: 48   # a snapshot retrieved longer ago is too old
+stress_percentile: 80        # a component at or above this percentile is stressed
+stressed_when_at_least: 2    # this many stressed components make the regime stressed
+components:
+  - source_id: fred-vixcls
+    max_staleness_days: 5    # observation date to as-of date, weekends included
+  - source_id: fred-baa10y
+    max_staleness_days: 5
+  - source_id: fred-nfci
+    max_staleness_days: 13   # weekly, published the following week

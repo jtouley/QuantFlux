@@ -22,7 +22,7 @@ For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
-`get_fundamentals`, and `get_provenance`.
+`get_fundamentals`, `get_regime`, and `get_provenance`.
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
@@ -75,6 +75,29 @@ include archives. The result counts facts excluded for missing acceptance timest
 Each `get_fundamentals` result is recorded in the lake under `results/` and
 returns a `result_id`. Order proposals cite these IDs as evidence.
 
+## Refresh FRED and read the regime
+
+`get_regime` says whether the market is calm or stressed. It ranks the latest
+VIX close, the Baa corporate spread over 10-year Treasuries, and the Chicago
+Fed's NFCI against their own past 10 years. The regime is stressed when at least
+two of the three reach the 80th percentile. Those thresholds live in
+`semantic/regime.yaml` and are an untested starting point, so validate them
+before relying on them. Realized volatility from price bars is not included yet.
+
+All three series are copyrighted and need citation, so they are catalogued as
+private. Get a free key from FRED, then:
+
+```sh
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
+uv run --locked --no-editable quantflux-refresh-fred
+```
+
+A regime read fails, rather than guessing, when a snapshot is more than 48 hours
+old, a series' latest observation is stale, or a series has under 250
+observations. Each result is recorded under `result_id` for an order proposal
+to cite.
+
 ## Run the exec gateway (simulated broker)
 
 Copy the templates, then set your own limits. Both paths are gitignored.
@@ -104,8 +127,7 @@ The gate runs 18 checks: kill switch, account, closing orders, instrument,
 option cover, option premium, shorts, margin, crypto, order type, position size,
 daily loss, drawdown, order budget, day trades, data freshness, wash sales and
 regime. A missing quote, delta, strategy or regime reading fails the check. An
-entry needs a cited `get_regime` result; that research tool does not exist yet,
-so entries are refused outside tests.
+entry needs a cited `get_regime` result no older than the regime freshness limit.
 
 The option check runs on the book as it would be after the fill, for exits as
 well as entries, so closing the long leg of a spread or the shares under a

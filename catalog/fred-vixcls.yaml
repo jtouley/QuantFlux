@@ -1,0 +1,19 @@
+id: fred-vixcls
+title: "FRED VIXCLS: CBOE Volatility Index: VIX"
+source_url: https://fred.stlouisfed.org/series/VIXCLS
+endpoint_template: https://api.stlouisfed.org/fred/series/observations?series_id=VIXCLS&file_type=json
+host: api.stlouisfed.org
+adapter: fred
+series_id: VIXCLS
+access: private
+license_url: https://fred.stlouisfed.org/legal/
+requests_per_second: 2
+rate_limit_scope: FRED allows 120 requests per minute per API key
+user_agent_required: false
+refresh: weekdays
+row_grain: One observation date and its value as FRED published it on the retrieval date.
+caveats:
+  - "Daily close. Chicago Board Options Exchange. Copyright CBOE; FRED requires citation. Keep private."
+  - "Daily closes. FRED can lag the close by a business day, so read the latest observation date, not the retrieval time."
+  - A snapshot is what FRED showed when it was retrieved. Values are available from the snapshot's retrieval time, never earlier.
+  - Missing observations appear as "." and are skipped.

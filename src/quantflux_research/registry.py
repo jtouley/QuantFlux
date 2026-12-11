@@ -15,8 +15,9 @@ class Source(BaseModel):
     source_url: HttpUrl
     endpoint_template: str
     host: str
-    adapter: Literal["https_json"]
-    access: Literal["public"]
+    adapter: Literal["https_json", "fred"]
+    access: Literal["public", "private"]
+    series_id: str | None = Field(default=None, pattern=r"^[A-Z0-9]{1,32}$")
     license_url: HttpUrl
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)
@@ -32,6 +33,8 @@ class Source(BaseModel):
             raise ValueError("Endpoint must use HTTPS and match the declared host")
         if endpoint.username or endpoint.password or endpoint.port != 443:
             raise ValueError("Endpoint must use standard HTTPS without credentials")
+        if (self.adapter == "fred") != (self.series_id is not None):
+            raise ValueError("FRED sources, and only FRED sources, name a series")
         return self
 
 

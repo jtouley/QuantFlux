@@ -14,4 +14,4 @@ row_grain: One accession in the recent or archived filing history for an issuer.
 caveats:
   - The recent filing history is bounded. Older submissions can live in separate archives.
   - Only rows with a valid acceptance timestamp can establish point-in-time availability.
-  - Unverified against live data. acceptanceDateTime is read as the UTC instant its Z suffix states. If EDGAR writes Eastern wall-clock time with that suffix, availability is 4 to 5 hours early. Compare one filing with its EDGAR index page before relying on intraday cutoffs.
+  - acceptanceDateTime is UTC. Checked 2026-12-11 against an EDGAR index page, which shows the same instant in Eastern time.

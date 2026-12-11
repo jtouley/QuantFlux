@@ -1,0 +1,19 @@
+id: fred-baa10y
+title: "FRED BAA10Y: Moody's Baa corporate yield less the 10-year Treasury"
+source_url: https://fred.stlouisfed.org/series/BAA10Y
+endpoint_template: https://api.stlouisfed.org/fred/series/observations?series_id=BAA10Y&file_type=json
+host: api.stlouisfed.org
+adapter: fred
+series_id: BAA10Y
+access: private
+license_url: https://fred.stlouisfed.org/legal/
+requests_per_second: 2
+rate_limit_scope: FRED allows 120 requests per minute per API key
+user_agent_required: false
+refresh: weekdays
+row_grain: One observation date and its value as FRED published it on the retrieval date.
+caveats:
+  - "Daily. Computed by the St. Louis Fed from Moody's Baa yields. Copyright Moody's; FRED requires citation. Keep private."
+  - "A credit-spread proxy for stress, not a high-yield spread."
+  - A snapshot is what FRED showed when it was retrieved. Values are available from the snapshot's retrieval time, never earlier.
+  - Missing observations appear as "." and are skipped.

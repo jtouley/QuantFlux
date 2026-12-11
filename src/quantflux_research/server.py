@@ -1,17 +1,20 @@
 """Read-only stdio MCP server for market research."""
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, HttpUrl
 
+from quantflux_research.fred import SeriesSnapshot, latest_series, series_by_version
 from quantflux_research.fundamentals import (
     FundamentalsResult,
     Revision,
     query_fundamentals,
 )
+from quantflux_research.regime import RegimeResult, load_rule, query_regime
 from quantflux_research.registry import Source, load_catalog
 from quantflux_research.results import record_result
 from quantflux_research.store import (
@@ -49,7 +52,10 @@ def create_server(root: Path | None = None) -> FastMCP:
         source = sources.get(source_id)
         if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        snapshot = latest_snapshot(root, source_id)
+        if source.adapter == "fred":
+            snapshot = latest_series(root, source_id, datetime.now(UTC))
+        else:
+            snapshot = latest_snapshot(root, source_id)
         if snapshot is None:
             return DatasetDescription(source=source)
         return DatasetDescription(
@@ -59,7 +65,7 @@ def create_server(root: Path | None = None) -> FastMCP:
             raw_sha256=snapshot.raw_sha256,
             dataset_version=snapshot.dataset_version,
             snapshot_url=snapshot.source_url,
-            cik=snapshot.cik,
+            cik=getattr(snapshot, "cik", None),
         )
 
     @server.tool(annotations=read_only)
@@ -68,11 +74,16 @@ def create_server(root: Path | None = None) -> FastMCP:
         return describe_dataset(source_id)
 
     @server.tool(annotations=read_only)
-    def get_provenance(source_id: str, dataset_version: str) -> Snapshot:
+    def get_provenance(source_id: str, dataset_version: str) -> dict[str, Any]:
         """Look up an immutable manifest by catalog source ID and dataset version."""
         if source_id not in sources:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        return snapshot_by_version(root, source_id, dataset_version)
+        manifest: Snapshot | SeriesSnapshot
+        if sources[source_id].adapter == "fred":
+            manifest = series_by_version(root, source_id, dataset_version)
+        else:
+            manifest = snapshot_by_version(root, source_id, dataset_version)
+        return manifest.model_dump(mode="json")
 
     @server.tool(annotations=read_only)
     def get_fundamentals(
@@ -112,6 +123,19 @@ def create_server(root: Path | None = None) -> FastMCP:
         result_id = record_result(
             root, "get_fundamentals", result.model_dump(mode="json")
         )
+        return result.model_copy(update={"result_id": result_id})
+
+    @server.tool(annotations=read_only)
+    def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
+        """Calm or stressed as of a cutoff (default now), from FRED stress gauges.
+
+        Each component reports its value, percentile within its trailing
+        history and provenance. The result is recorded under result_id, which
+        an order proposal cites: the risk gate reads the regime from it.
+        """
+        now = datetime.now(UTC)
+        result = query_regime(root, now if as_of is None else as_of, now, load_rule())
+        result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
         return result.model_copy(update={"result_id": result_id})
 
     return server

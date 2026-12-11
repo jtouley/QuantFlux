@@ -34,6 +34,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "list_caveats",
                     "get_fundamentals",
                     "get_provenance",
+                    "get_regime",
                 }
                 assert all(
                     tool.annotations and tool.annotations.readOnlyHint for tool in tools
@@ -44,10 +45,13 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 assert listing.structuredContent is not None
                 datasets = listing.structuredContent["result"]
                 assert [item["source"]["id"] for item in datasets] == [
+                    "fred-baa10y",
+                    "fred-nfci",
+                    "fred-vixcls",
                     SOURCE_ID,
                     SUBMISSIONS_ID,
                 ]
-                dataset = datasets[0]
+                dataset = datasets[3]
                 assert dataset["source"]["id"] == "sec-companyfacts"
                 assert dataset["loaded"] is False
                 assert dataset["retrieved_at"] is None

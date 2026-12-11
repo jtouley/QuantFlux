@@ -223,7 +223,14 @@ class Gateway:
         for result_id in result_ids:
             record = self._research_result(result_id)
             if record["tool"] == "get_regime":
-                readings.append(Regime.model_validate(record["result"]))
+                result = record["result"]
+                # The research result carries components and provenance too;
+                # the gate needs only the state and the time it describes.
+                readings.append(
+                    Regime.model_validate(
+                        {"state": result["state"], "as_of": result["as_of"]}
+                    )
+                )
         return max(readings, key=lambda reading: reading.as_of, default=None)
 
     def _context(self, order: Order, result_ids: list[str]) -> GateContext:

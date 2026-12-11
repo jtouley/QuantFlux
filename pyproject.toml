@@ -13,6 +13,7 @@ dependencies = ["httpx>=0.28,<1", "mcp>=1.26,<2", "pydantic>=2.11,<3", "PyYAML>=
 [project.scripts]
 quantflux-research = "quantflux_research.server:main"
 quantflux-refresh-sec = "quantflux_research.sec:main"
+quantflux-refresh-fred = "quantflux_research.fred:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
@@ -24,6 +25,7 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "catalog" = "quantflux_research/catalog"
+"semantic" = "quantflux_research/semantic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -37,4 +39,5 @@ cache-keys = [
     { file = "README.md" },
     { file = "src/**/*.py" },
     { file = "catalog/*.yaml" },
+    { file = "semantic/*.yaml" },
 ]
