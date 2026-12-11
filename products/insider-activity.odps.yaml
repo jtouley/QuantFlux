@@ -1,0 +1,27 @@
+# The insider-activity data product. Checked against the official ODPS v1.0.0
+# schema and against contracts/ by products.py.
+apiVersion: v1.0.0
+kind: DataProduct
+id: insider-activity
+name: Insider transactions from SEC Forms 3, 4 and 5
+version: 1.0.0
+status: active
+domain: research
+description:
+  purpose: Give each non-derivative insider transaction, signed, with the insider's role and the
+    date the market could first see it.
+  usage: Read rows only from available_at. Open-market purchases and sales (codes P and S) are the
+    usual research signal.
+  limitations: Built from the SEC's quarterly Form 3, 4 and 5 data sets, so the newest filings lag by
+    up to a quarter. The 10b5-1 flag is missing on filings before April 2023.
+tags: [sec, insider, primary-source]
+inputPorts:
+- {name: sec_form345_submission, version: 1.2.0, contractId: sec_form345_submission}
+- {name: sec_form345_nonderiv_trans, version: 1.1.0, contractId: sec_form345_nonderiv_trans}
+- {name: sec_form345_reporting_owner, version: 1.0.0, contractId: sec_form345_reporting_owner}
+outputPorts:
+- name: fct_insider_transactions
+  version: 1.1.0
+  contractId: fct_insider_transactions
+  type: tables
+  description: The insider transactions mart in the research warehouse.

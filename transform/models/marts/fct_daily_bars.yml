@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_daily_bars
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: symbol
     data_type: varchar
@@ -62,3 +62,76 @@ models:
         columns:
         - symbol
         - day
+  - odcs_quality:
+      name: odcs__fct_daily_bars__market_wide_move
+      description: No day's median return across all symbols reaches 15% (the largest was 2.8% when calibrated);
+        a bigger one is a bad file or a missed split, not a market move.
+      arguments:
+        query: select coalesce(max(abs(median_return)), 0) from (select day, median(total_return) as median_return
+          from ${table} group by day)
+        condition: value < 0.15
+      config:
+        severity: error
+        meta:
+          contract: fct_daily_bars
+          rule: market_wide_move
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__fct_daily_bars__extreme_returns
+      description: Under 1% of daily returns move more than 50% (0.13% when calibrated); more means splits
+        or bad prints are leaking into returns.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
+          0), 0) from ${table}
+        condition: value < 1.0
+      config:
+        severity: error
+        meta:
+          contract: fct_daily_bars
+          rule: extreme_returns
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__fct_daily_bars__extreme_returns_rising
+      description: At most 0.25% of daily returns move more than 50%; above that is worth a look before
+        it becomes an error.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
+          0), 0) from ${table}
+        condition: value <= 0.25
+      config:
+        severity: warn
+        meta:
+          contract: fct_daily_bars
+          rule: extreme_returns_rising
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__fct_daily_bars__no_missing_trading_days
+      description: No more than five calendar days pass between trading days (four is the longest holiday
+        weekend), so a missed file shows.
+      arguments:
+        query: select coalesce(max(gap), 0) from (select date_diff('day', lag(day) over (order by day),
+          day) as gap from (select distinct day from ${table}))
+        condition: value <= 5.0
+      config:
+        severity: error
+        meta:
+          contract: fct_daily_bars
+          rule: no_missing_trading_days
+          dimension: completeness
+          column: null
+  - odcs_quality:
+      name: odcs__fct_daily_bars__fresh_bars
+      description: The newest bar is at most five days old.
+      arguments:
+        query: select date_diff('day', max(day), current_date) from ${table}
+        condition: value <= 5.0
+      config:
+        severity: warn
+        meta:
+          contract: fct_daily_bars
+          rule: fresh_bars
+          dimension: timeliness
+          column: null

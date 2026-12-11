@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: massive_splits
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: split_id
     data_type: varchar
@@ -57,3 +57,17 @@ models:
       arguments:
         columns:
         - split_id
+  - odcs_quality:
+      name: odcs__massive_splits__positive_ratio
+      description: Both sides of every split ratio are above zero. int_split_events drops a split with
+        a zero side, so one is recorded as a warning, not applied.
+      arguments:
+        query: select count(*) from ${table} where split_from <= 0 or split_to <= 0
+        condition: value = 0.0
+      config:
+        severity: warn
+        meta:
+          contract: massive_splits
+          rule: positive_ratio
+          dimension: accuracy
+          column: null

@@ -3,7 +3,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: massive_daily_bars
 name: 'Massive grouped daily: one unadjusted bar per US stock per trading day'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each US exchange-listed stock's traded open, high, low, close and volume for each
@@ -33,6 +33,14 @@ schema:
     description: The exchange ticker as Massive sends it (class shares use a dot, as BRK.B).
     customProperties:
     - {property: sourceField, value: T}
+    quality:
+    - name: symbol_format
+      description: Every ticker is an upper-case letter then up to eleven letters, digits or dots.
+      metric: invalidValues
+      arguments: {pattern: '[A-Z][A-Za-z0-9.]{0,11}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
   - name: bar_start_ms
     physicalType: BIGINT
     logicalType: integer
@@ -96,3 +104,31 @@ schema:
     description: Number of trades in the bar.
     customProperties:
     - {property: sourceField, value: n}
+  quality:
+  - name: ohlc_consistent
+    description: Every bar's high is at least its open, low and close, and its low at most its open and close.
+    type: sql
+    query: >-
+      select count(*) from ${table}
+      where low > high or open > high or open < low or close > high or close < low
+    mustBe: 0
+    dimension: consistency
+    severity: error
+    businessImpact: A corrupt bar becomes a false return, a false spread estimate and a false signal.
+  - name: positive_prices
+    description: Open, low and close are above zero; a zero price is a missing value sent as a number.
+    type: sql
+    query: select count(*) from ${table} where open <= 0 or low <= 0 or close <= 0
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+  - name: complete_daily_files
+    description: No daily file holds fewer than half the median number of bars per file, so a day fetched before it was complete never lands.
+    type: sql
+    query: >-
+      with files as (select _period, count(*) as bars from ${table} group by _period)
+      select count(*) from files where bars < 0.5 * (select median(bars) from files)
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A partial day would show most symbols as missing and bias every return that day.

@@ -35,6 +35,12 @@ A change that breaks one of these is wrong, whatever its evidence.
 
 - Every table's shape lives in its ODCS contract under `contracts/`. Never edit
   `transform/models/`: change the contract and run `quantflux-contracts`.
+- Quality rules live in each contract's ODCS `quality` block, never in hand-written
+  dbt tests. A rule that guards stored data is `severity: error`; set its
+  threshold from measured real data and record the calibration in its
+  description. Do not loosen a failing rule to pass a build: find the bad data.
+- Data products live in `products/*.odps.yaml`. Contracts and products must
+  validate against the official schemas in `standards/`.
 - Metrics live in `semantic/metrics/`; tools compile them in `query.py`. Callers
   pass values only, bound as parameters, never SQL.
 - Every row carries `available_at`; a query reads only rows available by its

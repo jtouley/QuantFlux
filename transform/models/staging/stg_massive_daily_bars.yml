@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: massive_daily_bars
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: symbol
     data_type: varchar
@@ -86,3 +86,60 @@ models:
         columns:
         - symbol
         - bar_start_ms
+  - odcs_quality:
+      name: odcs__massive_daily_bars__ohlc_consistent
+      description: Every bar's high is at least its open, low and close, and its low at most its open
+        and close.
+      arguments:
+        query: select count(*) from ${table} where low > high or open > high or open < low or close >
+          high or close < low
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_daily_bars
+          rule: ohlc_consistent
+          dimension: consistency
+          column: null
+  - odcs_quality:
+      name: odcs__massive_daily_bars__positive_prices
+      description: Open, low and close are above zero; a zero price is a missing value sent as a number.
+      arguments:
+        query: select count(*) from ${table} where open <= 0 or low <= 0 or close <= 0
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_daily_bars
+          rule: positive_prices
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__massive_daily_bars__complete_daily_files
+      description: No daily file holds fewer than half the median number of bars per file, so a day fetched
+        before it was complete never lands.
+      arguments:
+        query: with files as (select _period, count(*) as bars from ${table} group by _period) select
+          count(*) from files where bars < 0.5 * (select median(bars) from files)
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_daily_bars
+          rule: complete_daily_files
+          dimension: completeness
+          column: null
+  - odcs_quality:
+      name: odcs__massive_daily_bars__symbol_format
+      description: Every ticker is an upper-case letter then up to eleven letters, digits or dots.
+      arguments:
+        query: select count(*) FILTER (WHERE "symbol" IS NOT NULL AND NOT regexp_full_match(CAST("symbol"
+          AS VARCHAR), '[A-Z][A-Za-z0-9.]{0,11}')) from ${table}
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_daily_bars
+          rule: symbol_format
+          dimension: conformity
+          column: symbol

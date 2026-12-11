@@ -2,8 +2,9 @@ apiVersion: v3.1.0
 kind: DataContract
 id: fct_insider_event_returns
 name: 'What followed insider buying and selling, pooled'
-version: 1.0.0
+version: 1.0.1
 status: active
+dataProduct: insider-event-returns
 description:
   purpose: Show whether insider purchases and sales were followed by abnormal returns, by role, size, plan
     and year, as evidence for or against trading on them.

@@ -13,6 +13,7 @@ dependencies = [
     "dbt-duckdb>=1.9,<2",
     "duckdb>=1.2,<2",
     "httpx>=0.28,<1",
+    "jsonschema>=4.23,<5",
     "mcp>=1.26,<2",
     "pyarrow>=19,<23",
     "pydantic>=2.11,<3",
@@ -42,6 +43,8 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 "semantic" = "quantflux_research/semantic"
 "contracts" = "quantflux_research/contracts"
 "transform" = "quantflux_research/transform"
+"products" = "quantflux_research/products"
+"standards" = "quantflux_research/standards"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -58,4 +61,6 @@ cache-keys = [
     { file = "semantic/*.yaml" },
     { file = "contracts/**/*.yaml" },
     { file = "transform/**/*" },
+    { file = "products/*.yaml" },
+    { file = "standards/*.json" },
 ]

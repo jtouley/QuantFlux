@@ -1,0 +1,27 @@
+# The institutional-holdings data product. Checked against the official ODPS
+# v1.0.0 schema and against contracts/ by products.py.
+apiVersion: v1.0.0
+kind: DataProduct
+id: institutional-holdings
+name: Institutional holdings from SEC Form 13F
+version: 1.0.0
+status: active
+domain: research
+description:
+  purpose: Give each manager's reported long and option positions per quarter, in dollars, with the
+    date the market could first see them.
+  usage: Read rows only from available_at, which is the filing date, up to 45 days after the quarter
+    the holdings are as of.
+  limitations: Managers report only 13(f) securities and only above the reporting threshold; values
+    filed before 2023 were in thousands and are scaled to dollars.
+tags: [sec, 13f, primary-source]
+inputPorts:
+- {name: sec_13f_submission, version: 1.1.0, contractId: sec_13f_submission}
+- {name: sec_13f_infotable, version: 1.0.0, contractId: sec_13f_infotable}
+- {name: sec_13f_coverpage, version: 1.0.0, contractId: sec_13f_coverpage}
+outputPorts:
+- name: fct_13f_holdings
+  version: 1.1.0
+  contractId: fct_13f_holdings
+  type: tables
+  description: The 13F holdings mart in the research warehouse.

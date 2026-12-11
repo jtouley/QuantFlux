@@ -3,7 +3,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: sec_13f_submission
 name: 'SEC Form 13F: one row per filing'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: 'Identify each 13F filing: the manager, the quarter it reports and when it was filed.'
@@ -32,6 +32,14 @@ schema:
     customProperties:
     - property: sourceField
       value: ACCESSION_NUMBER
+    quality:
+    - name: accession_format
+      description: Every accession number reads as ten digits, two digits and six digits.
+      metric: invalidValues
+      arguments: {pattern: '[0-9]{10}-[0-9]{2}-[0-9]{6}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
   - name: filing_date
     physicalType: DATE
     logicalType: date

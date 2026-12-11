@@ -2,8 +2,9 @@ apiVersion: v3.1.0
 kind: DataContract
 id: fct_13f_holdings
 name: 13F holdings, point in time
-version: 1.0.0
+version: 1.1.0
 status: active
+dataProduct: institutional-holdings
 description:
   purpose: Each long position managers reported, once, with the moment it became public and its dollar value.
   usage: Filter on available_at at or before the as-of time. Count distinct filer_cik and sum shares per CUSIP and period, over is_common_long rows.
@@ -29,6 +30,15 @@ schema:
     required: true
     description: The security's CUSIP, upper case.
     customProperties: [{property: expression, value: upper(trim(cusip))}]
+    quality:
+    - name: cusip_format
+      description: Few CUSIPs break the nine-character form (0.14% when calibrated, as filed).
+      metric: invalidValues
+      arguments: {pattern: '[0-9A-Z]{9}'}
+      unit: percent
+      mustBeLessOrEqualTo: 0.5
+      dimension: conformity
+      severity: warning
   - name: issuer_name
     physicalType: VARCHAR
     logicalType: string
@@ -65,3 +75,21 @@ schema:
     required: true
     description: Market value in dollars. Filings before 3 January 2023 reported thousands, so those are multiplied by 1,000.
     customProperties: [{property: expression, value: "CASE WHEN filing_date < DATE '2023-01-03' THEN value * 1000 ELSE value END"}]
+  quality:
+  - name: implausible_values
+    description: Few holdings are worth more than 100,000 dollars a share (0.47% when calibrated); more points at a value left in thousands.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where shares > 0 and value_usd / shares > 100000)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessOrEqualTo: 1
+    dimension: accuracy
+    severity: warning
+  - name: fresh_filings
+    description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
+    type: sql
+    query: select date_diff('day', max(filing_date), current_date) from ${table}
+    mustBeLessOrEqualTo: 150
+    dimension: timeliness
+    severity: warning

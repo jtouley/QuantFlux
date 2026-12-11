@@ -3,7 +3,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: sec_form345_nonderiv_trans
 name: 'SEC insider filings: non-derivative transactions'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: 'The insider transactions in shares (Table I of Forms 4 and 5): what was bought or sold, when,
@@ -122,3 +122,23 @@ schema:
     customProperties:
     - property: sourceField
       value: DIRECT_INDIRECT_OWNERSHIP
+  quality:
+  - name: complete_quarter_files
+    description: No quarterly data set holds fewer than a third of the median transactions per data set (the smallest held 71% when calibrated on 2006-2026).
+    type: sql
+    query: >-
+      with files as (select _period, count(*) as row_count from ${table} group by _period)
+      select count(*) from files where row_count < (select median(row_count) from files) / 3
+    mustBe: 0
+    dimension: completeness
+    severity: error
+  - name: implausible_prices
+    description: Few transactions report a price above 100,000 a share (0.03% when calibrated); more points at a misplaced decimal.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where trans_pricepershare > 100000)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessOrEqualTo: 0.1
+    dimension: accuracy
+    severity: warning

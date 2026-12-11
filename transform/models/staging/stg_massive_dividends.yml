@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: massive_dividends
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: dividend_id
     data_type: varchar
@@ -54,3 +54,45 @@ models:
       arguments:
         columns:
         - dividend_id
+  - odcs_quality:
+      name: odcs__massive_dividends__positive_cash
+      description: Every dividend pays more than zero.
+      arguments:
+        query: select count(*) from ${table} where cash_amount <= 0
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_dividends
+          rule: positive_cash
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__massive_dividends__large_usd_dividends
+      description: Few US dollar dividends exceed 100 per share (0.15% when calibrated on 2024-2026);
+        more points at a unit or decimal error.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
+          / nullif(count(*), 0), 0) from ${table}
+        condition: value <= 0.5
+      config:
+        severity: warn
+        meta:
+          contract: massive_dividends
+          rule: large_usd_dividends
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__massive_dividends__currency_code
+      description: The currency is a three-letter upper-case code.
+      arguments:
+        query: select count(*) FILTER (WHERE "currency" IS NOT NULL AND NOT regexp_full_match(CAST("currency"
+          AS VARCHAR), '[A-Z]{3}')) from ${table}
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: massive_dividends
+          rule: currency_code
+          dimension: conformity
+          column: currency

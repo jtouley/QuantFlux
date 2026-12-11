@@ -1,0 +1,30 @@
+# The insider-event-returns data product, built from two other products'
+# outputs. Checked against the official ODPS v1.0.0 schema and against
+# contracts/ by products.py.
+apiVersion: v1.0.0
+kind: DataProduct
+id: insider-event-returns
+name: Abnormal returns after insider trades
+version: 1.0.0
+status: active
+domain: research
+description:
+  purpose: Give the average abnormal return 5, 21 and 63 trading days after open-market insider
+    trades, by direction, role, size, plan and year.
+  usage: Pool cells with the sums and counts given; never read a cell as a trade signal without
+    held-out results.
+  limitations: Only cells of at least 30 events are kept. Aggregates only; no vendor price can be
+    recovered from them.
+tags: [derived, insider, event-study]
+inputPorts:
+- {name: fct_insider_transactions, version: 1.1.0, contractId: fct_insider_transactions}
+- {name: fct_daily_bars, version: 1.1.0, contractId: fct_daily_bars}
+outputPorts:
+- name: fct_insider_event_returns
+  version: 1.0.1
+  contractId: fct_insider_event_returns
+  type: tables
+  description: The insider event returns mart in the research warehouse.
+  inputContracts:
+  - {id: fct_insider_transactions, version: 1.1.0}
+  - {id: fct_daily_bars, version: 1.1.0}

@@ -197,6 +197,43 @@ standard errors, counting a cell only once its last outcome was known by
 `as_of`. Results are gross of costs, and clustered events make the errors too
 small.
 
+## Data quality and anomaly checks
+
+A contract carries its own quality rules in the ODCS `quality` block, on the
+table or on a column: `library` rules use the standard metrics (`nullValues`,
+`missingValues`, `invalidValues` with `validValues` or `pattern`,
+`duplicateValues`, `rowCount`), and `sql` rules give a query over `${table}`
+that returns one number. Each takes one operator (`mustBe`,
+`mustBeLessThan`, `mustBeBetween`, ...), a `dimension` and a `severity`.
+`quantflux-contracts` generates every rule into an `odcs_quality` dbt test.
+
+- `severity: error` fails the build, so bad data never becomes LATEST. These
+  catch corrupt bars (high below low, a price of zero), a partial daily file
+  (under half the median bars per file), a missing trading day (a gap of more
+  than five calendar days), a market-wide jump that is really a bad file or a
+  missed split (a day's median return of 15% or more), returns of over 50%
+  on more than 1% of rows, a truncated SEC quarter, and malformed tickers,
+  currencies and accession numbers.
+- `severity: warning` passes but is recorded: more rows than usual with
+  implausible prices or values, dropped splits, filings dated before their
+  trade, and stale data (timeliness).
+
+Thresholds come from the real data (the calibration is in each rule's
+description), with room above what was seen. Every build measures every rule
+again and writes `builds/<id>/quality.json` (rule, dimension, severity,
+measured value, dbt status), also for a build that fails, whose error names
+each broken rule with its value. A passing build's manifest keeps them, and
+every tool result's provenance lists `quality_warnings`: the rules on its
+mart or any contract upstream of it that did not pass in that build.
+
+Contracts and data products are checked against the official Bitol JSON
+schemas in `standards/` (ODCS v3.1.0, ODPS v1.0.0, Apache 2.0) before
+QuantFlux's own checks. `products/*.odps.yaml` group contracts into data
+products (insider activity, institutional holdings, daily prices, insider
+event returns). Each port's version must match its contract's, each output
+contract names its product in `dataProduct`, and each output may read only
+the product's inputs.
+
 ## Backtest a strategy
 
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the

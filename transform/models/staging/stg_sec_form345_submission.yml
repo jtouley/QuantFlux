@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_form345_submission
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -53,3 +53,32 @@ models:
       arguments:
         columns:
         - accession_number
+  - odcs_quality:
+      name: odcs__sec_form345_submission__complete_quarter_files
+      description: No quarterly data set holds fewer than a third of the median submissions per data set
+        (the smallest held 67% when calibrated on 2006-2026).
+      arguments:
+        query: with files as (select _period, count(*) as row_count from ${table} group by _period) select
+          count(*) from files where row_count < (select median(row_count) from files) / 3
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_submission
+          rule: complete_quarter_files
+          dimension: completeness
+          column: null
+  - odcs_quality:
+      name: odcs__sec_form345_submission__accession_format
+      description: Every accession number reads as ten digits, two digits and six digits.
+      arguments:
+        query: select count(*) FILTER (WHERE "accession_number" IS NOT NULL AND NOT regexp_full_match(CAST("accession_number"
+          AS VARCHAR), '[0-9]{10}-[0-9]{2}-[0-9]{6}')) from ${table}
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_submission
+          rule: accession_format
+          dimension: conformity
+          column: accession_number

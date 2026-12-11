@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_form345_nonderiv_trans
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -69,3 +69,33 @@ models:
         columns:
         - accession_number
         - nonderiv_trans_sk
+  - odcs_quality:
+      name: odcs__sec_form345_nonderiv_trans__complete_quarter_files
+      description: No quarterly data set holds fewer than a third of the median transactions per data
+        set (the smallest held 71% when calibrated on 2006-2026).
+      arguments:
+        query: with files as (select _period, count(*) as row_count from ${table} group by _period) select
+          count(*) from files where row_count < (select median(row_count) from files) / 3
+        condition: value = 0.0
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_nonderiv_trans
+          rule: complete_quarter_files
+          dimension: completeness
+          column: null
+  - odcs_quality:
+      name: odcs__sec_form345_nonderiv_trans__implausible_prices
+      description: Few transactions report a price above 100,000 a share (0.03% when calibrated); more
+        points at a misplaced decimal.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where trans_pricepershare > 100000) / nullif(count(*),
+          0), 0) from ${table}
+        condition: value <= 0.1
+      config:
+        severity: warn
+        meta:
+          contract: sec_form345_nonderiv_trans
+          rule: implausible_prices
+          dimension: accuracy
+          column: null

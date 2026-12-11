@@ -25,6 +25,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from quantflux_research.build import BuildManifest, file_sha256, latest_build
 from quantflux_research.contracts import Contract, load_contracts
+from quantflux_research.quality import QualityResult
 from quantflux_research.registry import load_catalog
 from quantflux_research.sec_datasets import DatasetFile
 from quantflux_research.vendor_json import JsonFile
@@ -258,6 +259,11 @@ class BuildProvenance(Strict):
     model: str
     model_contract_version: str
     sources: dict[str, list[DatasetFile | JsonFile]]
+    quality_warnings: list[QualityResult] = Field(
+        default_factory=list,
+        description="Quality rules on this model or its inputs that did not pass "
+        "in this build (warnings; an error rule that fails stops the build).",
+    )
 
 
 class MetricResult(Strict):
@@ -320,32 +326,42 @@ def _check_warehouse(manifest: BuildManifest, path: Path) -> None:
         raise ValueError("The warehouse differs from the one its build recorded")
 
 
-def upstream_sources(model: str, past_derived: bool = True) -> list[str]:
-    """The catalog sources a model is built from, following its contracts.
-
-    With past_derived False the walk stops at a derivedOutput mart, whose rows
-    hold no vendor data: the licence check reads it so.
-    """
+def upstream_contracts(model: str, past_derived: bool = True) -> list[Contract]:
+    """Every contract a model is built from, itself included, following `source`
+    and `from`. With past_derived False the walk stops at a derivedOutput mart."""
     contracts = {c.model_name: c for c in load_contracts().values()}
-    found: set[str] = set()
+    found: dict[str, Contract] = {}
     pending = [model]
-    seen: set[str] = set()
     while pending:
         contract = contracts[pending.pop()]
-        if contract.model_name in seen:
+        if contract.id in found:
             continue
-        seen.add(contract.model_name)
-        if not past_derived and contract.custom("derivedOutput"):
-            continue
-        if contract.kind_ == "raw":
-            found.add(contract.custom("catalogSource"))
+        found[contract.id] = contract
+        if contract.kind_ == "raw" or (
+            not past_derived and contract.custom("derivedOutput")
+        ):
             continue
         pending.append(contract.custom("source"))
         for prop in contract.table.properties:
             taken = prop.custom("from")
             if taken:
                 pending.append(taken.split(".", 1)[0])
-    return sorted(found)
+    return list(found.values())
+
+
+def upstream_sources(model: str, past_derived: bool = True) -> list[str]:
+    """The catalog sources a model is built from, following its contracts.
+
+    With past_derived False the walk stops at a derivedOutput mart, whose rows
+    hold no vendor data: the licence check reads it so.
+    """
+    return sorted(
+        {
+            c.custom("catalogSource")
+            for c in upstream_contracts(model, past_derived)
+            if c.kind_ == "raw"
+        }
+    )
 
 
 def check_licence(model: str) -> None:
@@ -416,5 +432,8 @@ def run_metric(
             model=metric.model,
             model_contract_version=contract.version,
             sources={s: manifest.inputs.get(s, []) for s in sources},
+            quality_warnings=manifest.quality_for(
+                {c.id for c in upstream_contracts(metric.model)}
+            ),
         ),
     )

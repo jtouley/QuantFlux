@@ -2,8 +2,9 @@ apiVersion: v3.1.0
 kind: DataContract
 id: fct_daily_bars
 name: 'Daily bars for backtests: total-return index and estimated half-spread'
-version: 1.0.0
+version: 1.1.0
 status: active
+dataProduct: daily-prices
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
     return, and an estimate of what crossing the spread costs that day.
@@ -64,3 +65,51 @@ schema:
     description: When the bar is final, 4 pm New York time on its day.
     customProperties:
     - {property: expression, value: "timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)"}
+  quality:
+  - name: market_wide_move
+    description: No day's median return across all symbols reaches 15% (the largest was 2.8% when calibrated); a bigger one is a bad file or a missed split, not a market move.
+    type: sql
+    query: >-
+      select coalesce(max(abs(median_return)), 0) from
+      (select day, median(total_return) as median_return from ${table} group by day)
+    mustBeLessThan: 0.15
+    dimension: accuracy
+    severity: error
+    businessImpact: Every signal and backtest that day would trade on a move that did not happen.
+  - name: extreme_returns
+    description: Under 1% of daily returns move more than 50% (0.13% when calibrated); more means splits or bad prints are leaking into returns.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessThan: 1
+    dimension: accuracy
+    severity: error
+  - name: extreme_returns_rising
+    description: At most 0.25% of daily returns move more than 50%; above that is worth a look before it becomes an error.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessOrEqualTo: 0.25
+    dimension: accuracy
+    severity: warning
+  - name: no_missing_trading_days
+    description: No more than five calendar days pass between trading days (four is the longest holiday weekend), so a missed file shows.
+    type: sql
+    query: >-
+      select coalesce(max(gap), 0) from (select date_diff('day', lag(day) over (order by day), day)
+      as gap from (select distinct day from ${table}))
+    mustBeLessOrEqualTo: 5
+    dimension: completeness
+    severity: error
+    businessImpact: A missing day merges two days of returns into one and hides any trade signal on it.
+  - name: fresh_bars
+    description: The newest bar is at most five days old.
+    type: sql
+    query: select date_diff('day', max(day), current_date) from ${table}
+    mustBeLessOrEqualTo: 5
+    dimension: timeliness
+    severity: warning

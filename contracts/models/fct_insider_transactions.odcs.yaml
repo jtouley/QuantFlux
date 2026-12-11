@@ -2,8 +2,9 @@ apiVersion: v3.1.0
 kind: DataContract
 id: fct_insider_transactions
 name: Insider transactions, point in time
-version: 1.0.0
+version: 1.1.0
 status: active
+dataProduct: insider-activity
 description:
   purpose: Every non-derivative insider transaction with the moment it became public and its signed size.
   usage: Filter on available_at at or before the as-of time. Sum signed_shares or signed_value over open-market trades for insider buying or selling.
@@ -61,3 +62,21 @@ schema:
     logicalType: number
     description: Signed shares times the reported price per share. Empty when no price was reported.
     customProperties: [{property: expression, value: "CASE trans_acquired_disp_cd WHEN 'A' THEN trans_shares WHEN 'D' THEN -trans_shares END * trans_pricepershare"}]
+  quality:
+  - name: filed_before_trade
+    description: Few rows are filed before their transaction date (0.02% when calibrated); more points at swapped dates.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where filing_date < trans_date)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessOrEqualTo: 0.1
+    dimension: consistency
+    severity: warning
+  - name: fresh_filings
+    description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
+    type: sql
+    query: select date_diff('day', max(filing_date), current_date) from ${table}
+    mustBeLessOrEqualTo: 150
+    dimension: timeliness
+    severity: warning

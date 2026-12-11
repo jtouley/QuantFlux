@@ -3,7 +3,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: massive_dividends
 name: 'Massive cash dividends: one row per declared dividend'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Add cash paid to holders into total returns, on the day the stock starts trading without
@@ -61,6 +61,14 @@ schema:
     description: ISO currency code of the amount.
     customProperties:
     - {property: sourceField, value: currency}
+    quality:
+    - name: currency_code
+      description: The currency is a three-letter upper-case code.
+      metric: invalidValues
+      arguments: {pattern: '[A-Z]{3}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
   - name: dividend_type
     physicalType: VARCHAR
     logicalType: string
@@ -68,3 +76,21 @@ schema:
     description: CD regular cash, SC special cash, LT long-term or ST short-term capital gain distribution.
     customProperties:
     - {property: sourceField, value: dividend_type}
+  quality:
+  - name: positive_cash
+    description: Every dividend pays more than zero.
+    type: sql
+    query: select count(*) from ${table} where cash_amount <= 0
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+  - name: large_usd_dividends
+    description: Few US dollar dividends exceed 100 per share (0.15% when calibrated on 2024-2026); more points at a unit or decimal error.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
+      / nullif(count(*), 0), 0) from ${table}
+    unit: percent
+    mustBeLessOrEqualTo: 0.5
+    dimension: accuracy
+    severity: warning

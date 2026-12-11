@@ -22,3 +22,14 @@ where false
   {% if minimum is not none %} or {{ adapter.quote(column_name) }} < {{ minimum }}{% endif %}
   {% if maximum is not none %} or {{ adapter.quote(column_name) }} > {{ maximum }}{% endif %}
 {% endtest %}
+
+{#
+  odcs_quality: one ODCS quality rule from a contract (quality.py). The query
+  returns one number from ${table}; the test fails when the condition on that
+  number is false or cannot be decided (a NULL fails closed).
+#}
+{% test odcs_quality(model, query, condition) %}
+select value
+from ({{ query | replace('${table}', model | string) }}) as measured(value)
+where not coalesce({{ condition }}, false)
+{% endtest %}

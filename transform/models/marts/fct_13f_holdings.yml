@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_13f_holdings
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -73,3 +73,45 @@ models:
         columns:
         - accession_number
         - infotable_sk
+  - odcs_quality:
+      name: odcs__fct_13f_holdings__implausible_values
+      description: Few holdings are worth more than 100,000 dollars a share (0.47% when calibrated); more
+        points at a value left in thousands.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where shares > 0 and value_usd / shares > 100000)
+          / nullif(count(*), 0), 0) from ${table}
+        condition: value <= 1.0
+      config:
+        severity: warn
+        meta:
+          contract: fct_13f_holdings
+          rule: implausible_values
+          dimension: accuracy
+          column: null
+  - odcs_quality:
+      name: odcs__fct_13f_holdings__fresh_filings
+      description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
+      arguments:
+        query: select date_diff('day', max(filing_date), current_date) from ${table}
+        condition: value <= 150.0
+      config:
+        severity: warn
+        meta:
+          contract: fct_13f_holdings
+          rule: fresh_filings
+          dimension: timeliness
+          column: null
+  - odcs_quality:
+      name: odcs__fct_13f_holdings__cusip_format
+      description: Few CUSIPs break the nine-character form (0.14% when calibrated, as filed).
+      arguments:
+        query: select coalesce(100.0 * (count(*) FILTER (WHERE "cusip" IS NOT NULL AND NOT regexp_full_match(CAST("cusip"
+          AS VARCHAR), '[0-9A-Z]{9}'))) / nullif(count(*), 0), 0) from ${table}
+        condition: value <= 0.5
+      config:
+        severity: warn
+        meta:
+          contract: fct_13f_holdings
+          rule: cusip_format
+          dimension: conformity
+          column: cusip

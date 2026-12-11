@@ -32,6 +32,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from quantflux_research.standards import conform
+
 NAME = r"^[a-z][a-z0-9_]{0,62}$"
 LOGICAL = {
     "VARCHAR": "string",
@@ -52,6 +54,92 @@ class CustomProperty(Strict):
     property: str
     value: Any
     description: str | None = None
+
+
+OPERATORS = {
+    "mustBe": "=",
+    "mustNotBe": "<>",
+    "mustBeGreaterThan": ">",
+    "mustBeGreaterOrEqualTo": ">=",
+    "mustBeLessThan": "<",
+    "mustBeLessOrEqualTo": "<=",
+    "mustBeBetween": "BETWEEN",
+    "mustNotBeBetween": "NOT BETWEEN",
+}
+
+
+class Quality(Strict):
+    """An ODCS v3.1.0 data quality rule, generated into a dbt test.
+
+    `library` rules use the standard metrics; `sql` rules give a query that
+    returns one number, with ${table} for the model (and ${column} for a
+    column rule). Severity error fails the build, so LATEST keeps the last good
+    warehouse; warning passes and is recorded in the build manifest and in the
+    provenance of every result that reads the model.
+    """
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")
+    description: str = Field(min_length=1)
+    type: Literal["library", "sql"] = "library"
+    metric: (
+        Literal[
+            "nullValues",
+            "missingValues",
+            "invalidValues",
+            "duplicateValues",
+            "rowCount",
+        ]
+        | None
+    ) = None
+    arguments: dict[str, Any] | None = None
+    query: str | None = None
+    dimension: Literal[
+        "accuracy",
+        "completeness",
+        "conformity",
+        "consistency",
+        "coverage",
+        "timeliness",
+        "uniqueness",
+    ]
+    severity: Literal["error", "warning"]
+    unit: Literal["rows", "percent"] = "rows"
+    businessImpact: str | None = None
+    mustBe: float | None = None
+    mustNotBe: float | None = None
+    mustBeGreaterThan: float | None = None
+    mustBeGreaterOrEqualTo: float | None = None
+    mustBeLessThan: float | None = None
+    mustBeLessOrEqualTo: float | None = None
+    mustBeBetween: tuple[float, float] | None = None
+    mustNotBeBetween: tuple[float, float] | None = None
+
+    @model_validator(mode="after")
+    def consistent(self) -> "Quality":
+        given = [op for op in OPERATORS if getattr(self, op) is not None]
+        if len(given) != 1:
+            raise ValueError(f"{self.name}: give exactly one operator such as mustBe")
+        if (self.type == "library") != (self.metric is not None) or (
+            (self.type == "sql") != (self.query is not None)
+        ):
+            raise ValueError(f"{self.name}: a library rule names a metric, sql a query")
+        if self.type == "sql" and "${table}" not in (self.query or ""):
+            raise ValueError(f"{self.name}: the query reads ${{table}}")
+        args = self.arguments or {}
+        needed = {"missingValues": "missingValues"}.get(self.metric or "")
+        if needed and needed not in args:
+            raise ValueError(f"{self.name}: {self.metric} takes {needed}")
+        if self.metric == "invalidValues" and not (
+            {"validValues", "pattern"} & set(args)
+        ):
+            raise ValueError(f"{self.name}: invalidValues takes validValues or pattern")
+        if self.unit == "percent" and self.metric == "rowCount":
+            raise ValueError(f"{self.name}: a row count is in rows")
+        return self
+
+    @property
+    def operator(self) -> str:
+        return next(op for op in OPERATORS if getattr(self, op) is not None)
 
 
 class Relationship(Strict):
@@ -75,10 +163,14 @@ class Property(Strict):
     examples: list[Any] | None = None
     logicalTypeOptions: LogicalTypeOptions | None = None
     relationships: tuple[Relationship, ...] = ()
+    quality: tuple[Quality, ...] = ()
     customProperties: tuple[CustomProperty, ...] = ()
 
     @model_validator(mode="after")
     def consistent(self) -> "Property":
+        for rule in self.quality:
+            if rule.metric == "rowCount":
+                raise ValueError(f"{self.name}: rowCount is a table rule")
         decimal = _DECIMAL.fullmatch(self.physicalType)
         logical = "number" if decimal else LOGICAL.get(self.physicalType)
         if logical is None:
@@ -144,6 +236,21 @@ class SchemaObject(Strict):
     description: str = Field(min_length=1)
     dataGranularityDescription: str = Field(min_length=1)
     properties: tuple[Property, ...] = Field(min_length=1)
+    quality: tuple[Quality, ...] = ()
+
+    @model_validator(mode="after")
+    def table_rules(self) -> "SchemaObject":
+        names = {p.name for p in self.properties}
+        for rule in self.quality:
+            if rule.metric in ("nullValues", "missingValues", "invalidValues"):
+                raise ValueError(f"{rule.name}: {rule.metric} is a column rule")
+            if rule.metric == "duplicateValues":
+                columns = (rule.arguments or {}).get("properties") or []
+                if not columns or not set(columns) <= names:
+                    raise ValueError(
+                        f"{rule.name}: a table duplicateValues rule lists properties"
+                    )
+        return self
 
 
 class Contract(Strict):
@@ -153,6 +260,7 @@ class Contract(Strict):
     name: str = Field(min_length=1)
     version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     status: Literal["draft", "active"]
+    dataProduct: str | None = None
     description: Description
     schema_: tuple[SchemaObject, ...] = Field(
         alias="schema", min_length=1, max_length=1
@@ -171,6 +279,7 @@ class Contract(Strict):
         if positions != list(range(1, len(positions) + 1)):
             raise ValueError(f"{self.id}: key positions must run 1, 2, ...")
         keys = {c.property for c in self.customProperties}
+        self.quality_rules()
         if self.kind_ == "raw":
             if not {"catalogSource", "member"} <= keys:
                 raise ValueError(
@@ -247,6 +356,18 @@ class Contract(Strict):
                     "an aggregate"
                 )
 
+    def quality_rules(self) -> list[tuple[str | None, Quality]]:
+        """(column or None for the table, rule) for every rule, names unique."""
+        rules: list[tuple[str | None, Quality]] = [
+            (None, rule) for rule in self.table.quality
+        ]
+        for prop in self.table.properties:
+            rules += [(prop.name, rule) for rule in prop.quality]
+        names = [rule.name for _, rule in rules]
+        if len(set(names)) != len(names):
+            raise ValueError(f"{self.id}: quality rule names repeat")
+        return rules
+
     @property
     def table(self) -> SchemaObject:
         return self.schema_[0]
@@ -296,7 +417,9 @@ def load_contracts(directory: Path | None = None) -> dict[str, Contract]:
         *sorted(root.glob("*.odcs.yaml")),
         *sorted(root.glob("models/*.odcs.yaml")),
     ]:
-        contract = Contract.model_validate(yaml.safe_load(path.read_text()))
+        document = yaml.safe_load(path.read_text())
+        conform("odcs", document, str(path.name))
+        contract = Contract.model_validate(document)
         if path.name != f"{contract.id}.odcs.yaml":
             raise ValueError(f"Contract file name does not match its id: {path}")
         if (path.parent.name == "models") != (contract.kind_ == "model"):

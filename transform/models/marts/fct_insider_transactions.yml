@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_insider_transactions
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -78,3 +78,31 @@ models:
         columns:
         - accession_number
         - nonderiv_trans_sk
+  - odcs_quality:
+      name: odcs__fct_insider_transactions__filed_before_trade
+      description: Few rows are filed before their transaction date (0.02% when calibrated); more points
+        at swapped dates.
+      arguments:
+        query: select coalesce(100.0 * count(*) filter (where filing_date < trans_date) / nullif(count(*),
+          0), 0) from ${table}
+        condition: value <= 0.1
+      config:
+        severity: warn
+        meta:
+          contract: fct_insider_transactions
+          rule: filed_before_trade
+          dimension: consistency
+          column: null
+  - odcs_quality:
+      name: odcs__fct_insider_transactions__fresh_filings
+      description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
+      arguments:
+        query: select date_diff('day', max(filing_date), current_date) from ${table}
+        condition: value <= 150.0
+      config:
+        severity: warn
+        meta:
+          contract: fct_insider_transactions
+          rule: fresh_filings
+          dimension: timeliness
+          column: null
