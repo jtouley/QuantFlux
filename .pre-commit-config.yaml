@@ -1,0 +1,23 @@
+repos:
+  # Cognitive complexity gate ([tool.complexipy] in pyproject.toml): complexipy --diff fails any new or worsened
+  # function, compared with the merge base of HEAD and the base branch, that scores over the limit. It matches
+  # functions by path and name, so a moved file or a renamed function counts as new. The base branch is
+  # origin/$GITHUB_BASE_REF, else origin/main; COMPLEXITY_BASE names another (a branch or a commit), and the hook still
+  # takes the merge base with it. A COMPLEXITY_BASE with no merge base fails, as does a pull request's run with none;
+  # any other run with none (a push to main, the nightly run, a checkout with no origin) compares with HEAD.
+  - repo: local
+    hooks:
+      - id: complexipy
+        name: cognitive complexity (no new or worsened function over 15)
+        entry: >-
+          bash -c 'if [ -n "${COMPLEXITY_BASE+set}" ]; then
+          base="$(git merge-base HEAD "$COMPLEXITY_BASE" 2>/dev/null)" || { echo "complexipy: COMPLEXITY_BASE=\"$COMPLEXITY_BASE\" has no merge base with HEAD (not a ref here, not fetched, or a shallow checkout?)"; exit 1; };
+          else ref="origin/${GITHUB_BASE_REF:-main}"; base="$(git merge-base HEAD "$ref" 2>/dev/null)";
+          if [ -z "$base" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then echo "complexipy: no merge base with $ref (a shallow checkout?); run git fetch origin ${GITHUB_BASE_REF:-main}, or set COMPLEXITY_BASE"; exit 1; fi;
+          base=HEAD; fi; fi;
+          exec uv run --frozen complexipy --diff "$base" --force-exclude --failed "$@"' --
+        language: system
+        types: [python]
+        stages: [pre-commit]
+        require_serial: true
