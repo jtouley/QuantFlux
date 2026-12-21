@@ -15,7 +15,12 @@ quantflux-research = "quantflux_research.server:main"
 quantflux-refresh-sec = "quantflux_research.sec:main"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+dev = [
+    "pytest>=8,<10",
+    "pytest-deadfixtures>=2.2,<5",
+    "ruff>=0.11,<1",
+    "vulture>=2.14,<3",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/quantflux_research"]
@@ -36,3 +41,25 @@ cache-keys = [
     { file = "src/**/*.py" },
     { file = "catalog/*.yaml" },
 ]
+
+[tool.check_sprawl]
+tests = "tests"
+baseline = ".sprawl-baseline.json"
+checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures"]
+# Pydantic model fields read as unused class variables; ruff F841 covers locals.
+dead_code_kinds = [
+    "unused import",
+    "unused function",
+    "unused method",
+    "unused class",
+    "unused attribute",
+    "unused property",
+    "unreachable",
+    "unsatisfiable",
+    "redundant",
+]
+
+[tool.vulture]
+paths = ["src", "tests", "scripts"]
+# MCP tools and Pydantic validators are registered by decorator, not called.
+ignore_decorators = ["@server.tool", "@model_validator"]
