@@ -1,0 +1,33 @@
+repos:
+  - repo: local
+    hooks:
+      - id: sprawl-test-imports
+        name: sprawl (test-imports)
+        entry: uv run --no-sync python scripts/check_sprawl.py --only test-imports
+        language: system
+        pass_filenames: false
+        files: ^(tests/.*\.py|scripts/check_sprawl\.py|pyproject\.toml|\.sprawl-baseline\.json)$
+      - id: sprawl-fixture-dupes
+        name: sprawl (fixture-dupes)
+        entry: uv run --no-sync python scripts/check_sprawl.py --only fixture-dupes
+        language: system
+        pass_filenames: false
+        files: ^(tests/.*\.py|scripts/check_sprawl\.py|pyproject\.toml|\.sprawl-baseline\.json)$
+      - id: sprawl-dead-code
+        name: sprawl (dead-code)
+        entry: uv run --no-sync python scripts/check_sprawl.py --only dead-code
+        language: system
+        pass_filenames: false
+        files: ^((src|tests|scripts)/.*\.py|pyproject\.toml|\.sprawl-baseline\.json)$
+      - id: sprawl-dead-fixtures
+        name: sprawl (dead-fixtures)
+        entry: uv run --no-sync python scripts/check_sprawl.py --only dead-fixtures
+        language: system
+        pass_filenames: false
+        files: ^((src|tests|scripts)/.*\.py|pyproject\.toml|\.sprawl-baseline\.json)$
+      - id: jscpd
+        name: jscpd (new clones)
+        entry: npx --yes jscpd@5.4.4 --baseline .jscpd-baseline.json --fail-on-new-clones --new-only
+        language: system
+        pass_filenames: false
+        files: ^((src|tests|scripts)/.*\.py|\.jscpd\.json|\.jscpd-baseline\.json)$

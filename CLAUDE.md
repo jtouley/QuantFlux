@@ -16,8 +16,17 @@
   account identifiers before persistence.
 - Require held-out evidence and paper testing before live trading.
 
+## Tests
+
+- Put shared fixtures in `tests/conftest.py`. Do not define one fixture name twice.
+- Do not import one test module from another. Put shared helpers in `tests/support/`.
+- Baselines only shrink. `make sprawl-ci` fails on new test imports, duplicate or
+  dead fixtures, dead code and copy-paste clones, and on fixed findings still in
+  `.sprawl-baseline.json`. Fix new findings instead of baselining them; after a
+  fix, run `make sprawl-update` and commit the smaller baselines.
+
 ## Pull requests
 
-Run `make check` before opening a pull request. Review source terms and contracts
-before enabling a fetch. Keep control-plane changes auditable and preserve source
-and order provenance across releases.
+Run `make check` and `make sprawl-ci` before opening a pull request. Review source
+terms and contracts before enabling a fetch. Keep control-plane changes auditable
+and preserve source and order provenance across releases.
