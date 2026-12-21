@@ -27,16 +27,33 @@ def baseline(root: Path, entries: dict[str, list[str]]) -> None:
 
 def test_planted_test_import_fails(tmp_path: Path) -> None:
     files = {
-        "tests/test_a.py": "from tests.test_b import helper\n",
+        "tests/test_a.py": "from tests.support import helper\n",
         "tests/test_b.py": "def helper():\n    return 1\n",
     }
     root = make_project(tmp_path, ["test-imports"], files)
+    sprawl(root, "--accept-new")
+    assert sprawl(root).returncode == 0
+
+    (root / "tests/test_a.py").write_text("from tests.test_b import helper\n")
     result = sprawl(root)
     assert result.returncode == 1
     assert "+ tests/test_a.py -> test_b" in result.stdout
 
     (root / "tests/test_a.py").write_text("from tests.support import helper\n")
     assert sprawl(root).returncode == 0
+
+
+def test_import_of_a_same_named_test_module_is_a_finding(tmp_path: Path) -> None:
+    files = {
+        "tests/test_app.py": "",
+        "tests/smoke_test_app.py": "import test_app\n",
+        "tests/test_self.py": "import test_self\n",
+    }
+    root = make_project(tmp_path, ["test-imports"], files)
+    result = sprawl(root)
+    assert result.returncode == 1
+    assert "+ tests/smoke_test_app.py -> test_app" in result.stdout
+    assert "test_self" not in result.stdout
 
 
 def test_stale_baseline_entry_fails(tmp_path: Path) -> None:
@@ -100,6 +117,24 @@ def test_settings_change_fails_until_accepted(tmp_path: Path) -> None:
     assert sprawl(root).returncode == 1
     sprawl(root, "--accept-new")
     assert sprawl(root).returncode == 0
+
+
+def test_missing_settings_digest_fails(tmp_path: Path) -> None:
+    root = make_project(tmp_path, ["test-imports", "fixture-dupes"], {})
+    sprawl(root, "--accept-new")
+    assert sprawl(root).returncode == 0
+    path = root / ".sprawl-baseline.json"
+    entries = json.loads(path.read_text())
+    del entries["_settings_sha256"]
+    path.write_text(json.dumps(entries))
+    make_project(root, ["test-imports"], {})
+    assert sprawl(root).returncode == 1
+
+    sprawl(root, "--update")
+    assert "_settings_sha256" not in json.loads(path.read_text())
+    result = sprawl(root)
+    assert result.returncode == 1
+    assert "is missing from .sprawl-baseline.json" in result.stdout
 
 
 def test_repeated_vulture_findings_get_distinct_keys(tmp_path: Path) -> None:

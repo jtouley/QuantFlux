@@ -114,16 +114,18 @@ def module_name(path: Path) -> str:
     return ".".join(path.relative_to(ROOT).with_suffix("").parts)
 
 
-def test_module_suffixes(tests: Path) -> set[str]:
-    """Every dotted name a test_*.py module can be imported as.
+def test_module_suffixes(tests: Path) -> dict[str, set[Path]]:
+    """Every dotted name a test_*.py module can be imported as, mapped to the files
+    it can name.
 
     sys.path may sit at any level above it.
     """
-    out: set[str] = set()
+    out: dict[str, set[Path]] = defaultdict(set)
     for path in test_files(tests):
         if path.name.startswith("test_"):
             parts = module_name(path).split(".")
-            out |= {".".join(parts[i:]) for i in range(len(parts))}
+            for i in range(len(parts)):
+                out[".".join(parts[i:])].add(path)
     return out
 
 
@@ -160,15 +162,18 @@ def import_candidates(path: Path, node: ast.AST) -> list[str]:
     return []
 
 
-def test_modules_imported(path: Path, tree: ast.Module, suffixes: set[str]) -> set[str]:
+def test_modules_imported(
+    path: Path, tree: ast.Module, suffixes: dict[str, set[Path]]
+) -> set[str]:
     """The test_* modules one file under the tests root imports.
 
-    A name only counts when it resolves to a real test module, so
-    `from pkg.health import test_connection` (a function) is not a finding.
+    A name only counts when it resolves to a real test module other than the file
+    itself, so `from pkg.health import test_connection` (a function) is not a
+    finding, while `import test_app` from tests/smoke_test_app.py, or from
+    tests/sub/test_app.py, is.
     """
-    own = module_name(path)
     hits = (c for node in ast.walk(tree) for c in import_candidates(path, node))
-    return {c.split(".")[-1] for c in hits if c in suffixes and not own.endswith(c)}
+    return {c.split(".")[-1] for c in hits if suffixes.get(c, set()) - {path}}
 
 
 def check_test_imports(tests: Path) -> set[str]:
@@ -382,13 +387,16 @@ def write_baseline(
             )
         out[name] = sorted(kept)
     digest = settings_digest()
-    if accept_new or baseline.get(SETTINGS_KEY) in (None, digest):
+    if accept_new or baseline.get(SETTINGS_KEY) == digest:
         out[SETTINGS_KEY] = digest
     else:
-        out[SETTINGS_KEY] = baseline[SETTINGS_KEY]
+        # Missing or changed: keep what was recorded (or nothing), so the check
+        # still fails until --accept-new.
+        if SETTINGS_KEY in baseline:
+            out[SETTINGS_KEY] = baseline[SETTINGS_KEY]
         print(
-            "settings changed since the baseline; "
-            "review them, then rerun with --accept-new"
+            "settings digest missing or changed; "
+            "review the settings, then rerun with --accept-new"
         )
     path.write_text(json.dumps(out, indent=2) + "\n")
 
@@ -422,12 +430,13 @@ def enabled_checks(cfg: dict[str, object]) -> list[str]:
 
 def settings_changed(baseline: dict[str, object], baseline_name: str) -> bool:
     recorded = baseline.get(SETTINGS_KEY)
-    if recorded is None or recorded == settings_digest():
+    if recorded == settings_digest():
         return False
+    what = "is missing from" if recorded is None else "does not match"
     print(
-        "\nsettings: [tool.check_sprawl], [tool.vulture] or .jscpd.json changed "
-        f"since {baseline_name} was written.\n  If the change loosens what counts, "
-        "revert it; otherwise rerun with --accept-new to record it."
+        "\nsettings: the digest of [tool.check_sprawl], [tool.vulture] and "
+        f".jscpd.json {what} {baseline_name}.\n  If the change loosens what "
+        "counts, revert it; otherwise rerun with --accept-new to record it."
     )
     return True
 
@@ -454,7 +463,8 @@ def main() -> int:
         )
         for name in run
     ]
-    return 1 if any(failures) or settings_changed(baseline, baseline_path.name) else 0
+    failures.append(settings_changed(baseline, baseline_path.name))
+    return 1 if any(failures) else 0
 
 
 if __name__ == "__main__":
