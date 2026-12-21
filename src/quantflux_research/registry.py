@@ -1,0 +1,52 @@
+"""Load packaged source declarations. Catalog metadata is independent of lake state."""
+
+from importlib.resources import files
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+
+
+class Source(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]+$")
+    title: str = Field(min_length=1)
+    source_url: HttpUrl
+    endpoint_template: str
+    host: str
+    adapter: Literal["https_json"]
+    access: Literal["public"]
+    license_url: HttpUrl
+    requests_per_second: int = Field(gt=0)
+    rate_limit_scope: str = Field(min_length=1)
+    user_agent_required: bool
+    refresh: str = Field(min_length=1)
+    row_grain: str = Field(min_length=1)
+    caveats: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_endpoint(self) -> "Source":
+        endpoint = HttpUrl(self.endpoint_template)
+        if endpoint.scheme != "https" or endpoint.host != self.host:
+            raise ValueError("Endpoint must use HTTPS and match the declared host")
+        if endpoint.username or endpoint.password or endpoint.port != 443:
+            raise ValueError("Endpoint must use standard HTTPS without credentials")
+        return self
+
+
+def load_catalog() -> dict[str, Source]:
+    catalog = files("quantflux_research").joinpath("catalog")
+    sources: dict[str, Source] = {}
+    for entry in sorted(catalog.iterdir(), key=lambda entry: entry.name):
+        if not entry.name.endswith(".yaml"):
+            continue
+        source = Source.model_validate(
+            yaml.safe_load(entry.read_text(encoding="utf-8"))
+        )
+        if entry.name != f"{source.id}.yaml":
+            raise ValueError(f"Catalog filename does not match source ID: {entry.name}")
+        sources[source.id] = source
+    if not sources:
+        raise ValueError("Source catalog is empty")
+    return sources

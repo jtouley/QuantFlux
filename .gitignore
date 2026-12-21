@@ -174,3 +174,13 @@ cython_debug/
 __pycache__/
 *.log
 *.db
+
+# QuantFlux private inputs and generated lake state
+/.mcp.json
+/config/risk.yaml
+/strategies/
+/lake/
+/.eval-local/
+*.duckdb
+*.duckdb.wal
+*.parquet

@@ -1,0 +1,9 @@
+{
+  "path": ["src", "scripts", "tests"],
+  "format": ["python"],
+  "minTokens": 40,
+  "minLines": 5,
+  "ignore": ["**/.venv/**", "**/__pycache__/**"],
+  "reporters": ["console"],
+  "gitignore": true
+}
