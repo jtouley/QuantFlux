@@ -21,9 +21,10 @@
 - Put shared fixtures in `tests/conftest.py`. Do not define one fixture name twice.
 - Do not import one test module from another. Put shared helpers in `tests/support/`.
 - Baselines only shrink. `make sprawl-ci` fails on new test imports, duplicate or
-  dead fixtures, dead code and copy-paste clones, and on fixed findings still in
-  `.sprawl-baseline.json`. Fix new findings instead of baselining them; after a
-  fix, run `make sprawl-update` and commit the smaller baselines.
+  dead fixtures, dead code and copy-paste clones, on fixed findings still in
+  `.sprawl-baseline.json` or `.jscpd-baseline.json`, and on changed sprawl
+  settings. Fix new findings instead of baselining them. After a fix, run
+  `make sprawl-update` and commit the smaller baselines.
 
 ## Pull requests
 

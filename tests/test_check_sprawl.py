@@ -59,22 +59,50 @@ def test_collection_error_fails(tmp_path: Path) -> None:
     root = make_project(tmp_path, ["dead-fixtures"], files)
     result = sprawl(root, "--ci")
     assert result.returncode != 0
-    assert "--collect-only failed" in result.stderr
+    assert "pytest --dead-fixtures failed" in result.stderr
+    assert "no_such_module_anywhere" in result.stderr
 
 
-def test_update_lists_changes_and_warns(tmp_path: Path) -> None:
+def test_import_of_a_function_named_test_is_not_a_finding(tmp_path: Path) -> None:
+    files = {
+        "tests/test_a.py": "from pkg.health import test_connection\n",
+        "tests/support.py": "import importlib\n"
+        "importlib.import_module('tests.test_a')\n",
+    }
+    root = make_project(tmp_path, ["test-imports"], files)
+    result = sprawl(root)
+    assert result.returncode == 1
+    assert "+ tests/support.py -> test_a" in result.stdout
+    assert "test_connection" not in result.stdout
+
+
+def test_update_only_drops_and_accept_new_adds_loudly(tmp_path: Path) -> None:
     files = {"tests/test_a.py": "import tests.test_b\n", "tests/test_b.py": ""}
     root = make_project(tmp_path, ["test-imports"], files)
     baseline(root, {"test-imports": ["tests/test_c.py -> test_d"]})
+
     result = sprawl(root, "--update")
-    assert result.returncode == 0
-    assert "  + tests/test_a.py -> test_b" in result.stdout
-    assert "  - tests/test_c.py -> test_d" in result.stdout
-    assert "WARNING" in result.stdout
+    assert "test-imports: - tests/test_c.py -> test_d" in result.stdout
+    assert "1 new finding(s) NOT added" in result.stdout
+    assert sprawl(root).returncode == 1
+
+    result = sprawl(root, "--accept-new")
+    assert "+ tests/test_a.py -> test_b   <-- NEW DEBT ACCEPTED" in result.stdout
     assert sprawl(root).returncode == 0
 
 
-def test_unreachable_findings_get_distinct_keys(tmp_path: Path) -> None:
+def test_settings_change_fails_until_accepted(tmp_path: Path) -> None:
+    root = make_project(tmp_path, ["test-imports"], {"tests/test_a.py": ""})
+    sprawl(root, "--accept-new")
+    assert sprawl(root).returncode == 0
+    make_project(root, ["test-imports", "fixture-dupes"], {})
+    assert "settings:" in sprawl(root).stdout
+    assert sprawl(root).returncode == 1
+    sprawl(root, "--accept-new")
+    assert sprawl(root).returncode == 0
+
+
+def test_repeated_vulture_findings_get_distinct_keys(tmp_path: Path) -> None:
     body = (
         "def first():\n    return 1\n    print('a')\n\n\n"
         "def second(x):\n    if x:\n        return 2\n        print('b')\n"
@@ -83,10 +111,11 @@ def test_unreachable_findings_get_distinct_keys(tmp_path: Path) -> None:
     root = make_project(tmp_path, ["dead-code"], {"src/mod.py": body})
     with (root / "pyproject.toml").open("a") as settings:
         settings.write('\n[tool.vulture]\npaths = ["src"]\n')
-    sprawl(root, "--update")
+    sprawl(root, "--accept-new")
     keys = json.loads((root / ".sprawl-baseline.json").read_text())["dead-code"]
+    unreachable = "src/mod.py: unreachable code after 'return'"
     assert [k for k in keys if "unreachable" in k] == [
-        "src/mod.py: unreachable code after 'return' in first",
-        "src/mod.py: unreachable code after 'return' in second",
-        "src/mod.py: unreachable code after 'return' in second #2",
+        unreachable,
+        f"{unreachable} #2",
+        f"{unreachable} #3",
     ]

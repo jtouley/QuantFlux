@@ -16,8 +16,11 @@ sprawl-ci:
 	uv sync --locked --no-editable
 	uv run --no-sync python scripts/check_sprawl.py --ci
 	$(JSCPD) --fail-on-new-clones --new-only
+	uv run --no-sync python scripts/check_jscpd_baseline.py
 
-# Rewrite both baselines from the current tree. Review the diff: it should shrink.
+# Drop fixed findings from both baselines. check_sprawl.py never adds here (that
+# takes --accept-new); jscpd --update-baseline also adds new clones, so review the
+# diff: it should only shrink.
 sprawl-update:
 	uv run --no-sync python scripts/check_sprawl.py --update
 	$(JSCPD) --update-baseline
