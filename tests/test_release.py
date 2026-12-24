@@ -343,6 +343,36 @@ def _changes(old: int, new: int) -> dict:
     }
 
 
+@pytest.mark.parametrize("pass_rows", [1_000, 7])
+def test_every_kind_of_change_is_counted_once_in_however_many_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_rows: int
+) -> None:
+    monkeypatch.setattr(row_changes, "PASS_ROWS", pass_rows)
+    paths = [tmp_path / "old.db", tmp_path / "new.db"]
+    for path in paths:
+        with duckdb.connect(str(path)) as con:
+            con.execute("CREATE SCHEMA marts")
+            con.execute(
+                f"CREATE TABLE {BARS} AS SELECT 'SYN' || i % 3 AS symbol, "
+                "DATE '2026-01-01' + i::INT AS day, i * 1.5::DOUBLE AS close, "
+                "i AS volume, CASE WHEN i % 2 = 0 THEN 'x' END AS note "
+                "FROM range(60) t(i)"
+            )
+    day = "day = DATE '2026-01-01' +"
+    with duckdb.connect(str(paths[1])) as con:
+        con.execute(f"DELETE FROM {BARS} WHERE {day} 1 OR {day} 2")
+        con.execute(f"UPDATE {BARS} SET note = 'y' WHERE {day} 4")
+        con.execute(f"UPDATE {BARS} SET note = NULL WHERE {day} 6")
+        con.execute(f"UPDATE {BARS} SET note = '' WHERE {day} 7")
+        con.execute(f"UPDATE {BARS} SET volume = -8, close = 0 WHERE {day} 8")
+        con.execute(f"UPDATE {BARS} SET close = NULL WHERE {day} 9")
+        con.execute(f"UPDATE {BARS} SET close = close * (1 + 1e-15) WHERE {day} 10")
+    changes = _changes(60, 58)
+    row_changes.add(changes, *paths)
+    past = changes["tables"][BARS]["past"]
+    assert past == {"gone": 2, "changed": 5, "pooled": False}
+
+
 def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
     tmp_path: Path,
 ) -> None:

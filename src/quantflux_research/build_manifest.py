@@ -34,6 +34,10 @@ from urllib.parse import unquote, urlsplit
 
 MANIFEST_VERSION = 1
 OUTPUTS_VERSION = 1
+# What each step of a build may hold in memory; the rest goes to disk. DuckDB's own
+# limit is 80% of the machine, which got a build killed. transform/profiles.yml says
+# the same to dbt.
+MEMORY_LIMIT = "6GB"
 DISTRIBUTION = "quantflux-research"
 ENGINES = ("dbt-core", "dbt-duckdb", "duckdb")
 # dbt's own output and per-user files in transform/: never an input.
@@ -247,6 +251,7 @@ def output_digest(db: Path, *, build_id: str) -> dict[str, Any]:
     try:
         # Timestamps with a time zone are written out in UTC, wherever this runs.
         con.execute("SET TimeZone = 'UTC'")
+        con.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
         names = con.execute(
             "SELECT schema_name, table_name FROM duckdb_tables() "
             "WHERE database_name = current_database() "

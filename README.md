@@ -221,6 +221,9 @@ uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_f
 uv run --locked --no-editable quantflux-build
 ```
 
+With every 13F data set since 2013 a build takes about 20 minutes, 35 GB of free disk
+(14 GB of it only while it runs) and 8 GB of memory.
+
 Managers file 13F values in dollars or in thousands whatever the form asks, and
 some swap columns or repeat a report. The `int_13f_*` models settle that in
 steps, each one contract:

@@ -9,10 +9,13 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 from release_fixtures import BUILD, git
 
 from quantflux_research import build_manifest as bm
 from quantflux_research.contract_check import git as read_git
+
+CHECKOUT = Path(__file__).parents[1]
 
 
 def _db(path: Path, *statements: str) -> Path:
@@ -104,6 +107,12 @@ def test_without_a_git_checkout_the_commit_is_null_and_the_package_is_hashed(
         assert code["commit"] is None and code["uncommitted_sha256"] is None
         assert code["uv_lock_sha256"] is None
         assert len(code["package_sha256"]) == 64
+
+
+def test_every_step_of_a_build_keeps_to_one_memory_limit() -> None:
+    profile = yaml.safe_load((CHECKOUT / "transform" / "profiles.yml").read_text())
+    settings = profile["quantflux"]["outputs"]["local"]["settings"]
+    assert settings["memory_limit"] == bm.MEMORY_LIMIT
 
 
 def test_the_output_digest_is_equal_for_equal_data_whatever_the_row_order(
