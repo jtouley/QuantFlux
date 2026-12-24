@@ -237,8 +237,14 @@ INFO = [
 CUSIP = "000000AA0"
 
 
+PEERS = "000000ZZ0"
+
+
 def form13f() -> bytes:
-    """Three managers over two quarters; one restatement and one notice to skip."""
+    """Three managers over two quarters; one restatement, and one notice to skip.
+
+    Five more managers hold only PEERS, and so do the three, so that each filing's
+    prices can be compared with the four others a peer price takes."""
     subs = [
         ["0000000002-26-000001", "14-MAY-2026", "13F-HR", "0000000801", "31-MAR-2026"],
         ["0000000002-26-000002", "15-MAY-2026", "13F-HR", "0000000802", "31-MAR-2026"],
@@ -391,6 +397,15 @@ def form13f() -> bytes:
             "SOLE",
         ],
     ]
+    for n, (filed, quarter) in enumerate(
+        [("14-MAY-2026", "31-MAR-2026")] * 5 + [("11-AUG-2026", "30-JUN-2026")] * 5
+    ):
+        filing, manager = f"0000000002-26-0001{n:02}", f"00000009{n % 5:02}"
+        subs.append([filing, filed, "13F-HR", manager, quarter])
+        cover.append([filing, quarter, "N", "", "Peer", "13F HOLDINGS REPORT"])
+    for key, filing in enumerate(sub[0] for sub in subs if sub[2] != "13F-NT"):
+        line = [filing, str(100 + key), "SYNTHETIC PEERS", "COM", PEERS, "2000", "100"]
+        info.append([*line, "SH", "", "SOLE"])
     return zipped(
         {
             "SUBMISSION.tsv": tsv(SUB13F, subs),

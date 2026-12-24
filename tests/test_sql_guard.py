@@ -122,3 +122,18 @@ def test_every_shipped_contract_passes() -> None:
     for contract in contracts.values():
         source = contract.custom("source")
         guard(contract, resolver.model(source) if source else None)
+
+
+def test_an_expression_reads_what_its_contract_defines_above_it() -> None:
+    contracts = load_contracts(CHECKOUT / "contracts")
+    path = CHECKOUT / "contracts" / "models" / "int_13f_filings.odcs.yaml"
+    document = yaml.safe_load(path.read_text())
+    columns = document["schema"][0]["properties"]
+    (original,) = [c for c in columns if c["name"] == "is_original"]
+    assert "submission_type" in str(original["customProperties"])
+    columns.remove(original)
+    columns.insert(0, original)
+    moved = Contract.model_validate(document)
+    # is_original is now above the column it reads, which DuckDB would refuse later.
+    with pytest.raises(ContractSqlRefused, match="is_original.*submission_type"):
+        generate(contracts | {moved.id: moved})

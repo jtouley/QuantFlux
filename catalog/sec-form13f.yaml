@@ -18,6 +18,6 @@ row_grain: One file per three months of 13F filings (calendar quarters 2013q2 to
 caveats:
   - Holdings are as of the quarter end the report covers, filed up to 45 days later. A row is available from midnight ET after its filing date, never earlier.
   - Holdings are identified by CUSIP. The data sets carry no ticker.
-  - VALUE is in dollars for filings from January 2023 and in thousands of dollars before that.
-  - Amendments either restate a report or add new holdings. Only original reports and new-holdings amendments are counted.
+  - The form asks for VALUE in dollars from 3 January 2023 and in thousands before that, and thousands of filings use the other unit. fct_13f_holdings decides each filing's unit from other managers' prices.
+  - Amendments either restate a report or add new holdings. A restatement replaces the manager's report from the day it is available, not before.
   - Managers below the $100 million threshold do not file, and short positions are not reported.

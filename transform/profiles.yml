@@ -11,6 +11,10 @@ quantflux:
       threads: 4
       settings:
         TimeZone: UTC  # a build never depends on where it runs
+        # A 13F mart of 116 million lines took over 12 GB without these two and was killed; with them it takes 6 GB
+        # and as long, spilling the rest to disk. No model or digest depends on the order of rows.
+        memory_limit: 6GB
+        preserve_insertion_order: false
       plugins:
         - module: quantflux_research.dbt_raw
           alias: qf_raw

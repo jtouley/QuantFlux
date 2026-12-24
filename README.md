@@ -87,13 +87,19 @@ with `uv sync --locked --no-editable --extra backup` and set `HF_TOKEN`.
 - `quantflux-lake-records` keeps what cannot be fetched again: trials, looks,
   sealed scores and the serving log. The order ledger is never sent.
 
-`.github/workflows/refresh.yml` does the weekday round for the price sources:
-pull, fetch what is due, build with every rule, report the status, push. It starts
-to run once this branch is on `main` and the owner has added the `HF_TOKEN` and
-`QUANTFLUX_MASSIVE_API_KEY` secrets; without them it says so and stops. This
-repository is public, so the job prints counts and rule names only and keeps no
-artifacts. It serves nothing: run `quantflux-backup pull` and `quantflux-build`
-where the research server runs.
+`.github/workflows/refresh.yml` keeps the datasets up to date. GitHub runs a
+schedule only from `main`, so nothing runs until this branch is merged there.
+
+- **Prices, every weekday evening:** pull, fetch what is due, build with every
+  rule, report the status, push. Needs the secrets `HF_TOKEN` and
+  `QUANTFLUX_MASSIVE_API_KEY`.
+- **SEC data sets, every Sunday:** fetch any file the lake does not hold
+  (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
+  `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
+
+A job without its secrets says so and stops. This repository is public, so the
+jobs print counts and rule names only and keep no artifacts. They serve nothing:
+run `quantflux-backup pull` and `quantflux-build` where the research server runs.
 
 ## Load SEC company facts
 
@@ -215,6 +221,26 @@ uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_f
 uv run --locked --no-editable quantflux-build
 ```
 
+Managers file 13F values in dollars or in thousands whatever the form asks, and
+some swap columns or repeat a report. The `int_13f_*` models settle that in
+steps, each one contract:
+
+1. A filing is in the unit that puts its lines within a factor of 2 of what other
+   managers reported for the same securities: half its lines for the unit the form
+   asks for, 70% for the other. Where neither fits, it is not used.
+2. A filing whose total and typical line are both over 30 times the manager's own
+   neighbouring reports has share counts 1,000 times too big, and is not used. One
+   position that jumps, such as a company that lists, is not an error.
+3. With every filing in dollars, a line over 10 times off the other managers' price
+   is not used.
+4. A position the manager already reported for the quarter is dropped, and so is a
+   filing that repeats at least half of an earlier one. A restatement replaces the
+   report instead: the old rows get a `replaced_at`, so a question about a day
+   before it still sees what was public then.
+
+`value_status` says which it was (`confirmed`, `corrected`, `unchecked`, or
+`disputed`, which leaves `shares` and `value_usd` empty).
+
 Rows become usable at midnight New York time after their filing date, since
 the data sets carry no acceptance time. A 13F quarter keeps filling in after
 its 45-day deadline, so `get_crowding` counts only filings available by
@@ -321,10 +347,8 @@ that returns one number. Each takes one operator (`mustBe`,
   a named way for each one and sees it fail. A new rule without such a case fails
   the tests.
 - `severity: warning` passes but is recorded: more rows than usual with
-  implausible prices or values, dropped splits, filings dated before their
-  trade, and stale data (timeliness). One warns today: about 5.6% of 13F stock
-  lines filed since 2023 are worth under 10 cents a share, from managers who still
-  report thousands, so `value_usd` runs low. Share and holder counts are right.
+  implausible prices, dropped splits, filings dated before their trade, and
+  stale data (timeliness).
 
 Thresholds come from the real data (the calibration is in each rule's
 description), with room above what was seen. Every build measures every rule

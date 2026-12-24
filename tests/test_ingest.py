@@ -175,6 +175,20 @@ def test_list_prints_the_index_and_a_file_name_fetches_it(
     assert "not listed on the SEC index page" in capsys.readouterr().err
 
 
+def test_new_fetches_only_the_listed_files_the_lake_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    insider = "sec-insider-transactions"
+    client = respond({"/files/": form345(), "/data-research/": INDEX})
+    run(monkeypatch, tmp_path, client, insider, "2026q3_form345.zip")
+    capsys.readouterr()
+    run(monkeypatch, tmp_path, client, insider, "--new")
+    assert json.loads(capsys.readouterr().out)["period"] == "2026q2_form345.zip"
+    run(monkeypatch, tmp_path, client, insider, "--new")
+    assert "holds every file" in capsys.readouterr().out
+    assert len(manifests(tmp_path, source(insider))) == 2
+
+
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
@@ -185,6 +199,7 @@ def test_list_prints_the_index_and_a_file_name_fetches_it(
         (["sec-companyfacts", "abc"], "CIK must be"),
         (["sec-insider-transactions"], "needs file names"),
         (["fred-vixcls", "--list"], "no index to list"),
+        (["fred-vixcls", "--new"], "no index to list"),
         (["fred-vixcls"], "FRED API key"),
         (["--reparse", "fred-vixcls"], "--reparse takes one load"),
         (["--reparse", "fred-vixcls", "nothing"], "no landed load"),

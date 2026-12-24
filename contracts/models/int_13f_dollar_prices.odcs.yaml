@@ -1,0 +1,31 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_dollar_prices
+name: '13F price per share, once every filing is in dollars'
+version: 1.0.0
+status: active
+description:
+  purpose: Give each security and quarter the price to check a single holding line against.
+  usage: Compare a line's dollar_price with peer_price, matched on security and quarter.
+  limitations: Not a market price. Unlike int_13f_peer_prices it is taken after each filing's unit is decided, so filings in the wrong unit no longer pull it. It uses every filing for the quarter, late ones included.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_dollar_holdings}
+- {property: filter, value: dollar_price IS NOT NULL}
+- {property: grain, value: [cusip, period_of_report]}
+schema:
+- name: int_13f_dollar_prices
+  physicalName: int_13f_dollar_prices
+  physicalType: table
+  description: The middle of the dollar prices that managers' 13F lines imply for one security at one quarter end.
+  dataGranularityDescription: One row per CUSIP and quarter end.
+  properties:
+  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
+  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
+  - name: peer_price
+    physicalType: DOUBLE
+    logicalType: number
+    description: The median dollars per share. Empty under 5 managers.
+    customProperties:
+    - property: expression
+      value: CASE WHEN count(DISTINCT filer_cik) >= 5 THEN median(dollar_price) END

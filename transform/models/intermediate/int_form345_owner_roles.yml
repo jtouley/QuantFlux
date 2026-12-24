@@ -6,6 +6,7 @@ models:
   config:
     contract:
       enforced: true
+    materialized: table
   meta:
     contract: int_form345_owner_roles
     contract_version: 1.1.0

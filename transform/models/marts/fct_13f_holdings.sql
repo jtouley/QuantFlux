@@ -3,14 +3,17 @@ select
   CAST(src."accession_number" AS VARCHAR) AS "accession_number",
   CAST(src."infotable_sk" AS BIGINT) AS "infotable_sk",
   CAST(src."filer_cik" AS VARCHAR) AS "filer_cik",
-  CAST((upper(trim(cusip))) AS VARCHAR) AS "cusip",
+  CAST(src."cusip" AS VARCHAR) AS "cusip",
   CAST((nameofissuer) AS VARCHAR) AS "issuer_name",
   CAST(src."period_of_report" AS DATE) AS "period_of_report",
   CAST(src."filing_date" AS DATE) AS "filing_date",
   CAST((timezone('America/New_York', CAST(filing_date + INTERVAL 1 DAY AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "available_at",
-  CAST((sshprnamttype = 'SH' AND putcall IS NULL) AS BOOLEAN) AS "is_common_long",
+  CAST((timezone('America/New_York', CAST(replaced_on + INTERVAL 1 DAY AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "replaced_at",
+  CAST(src."is_common_long" AS BOOLEAN) AS "is_common_long",
   CAST((putcall) AS VARCHAR) AS "put_call",
-  CAST((sshprnamt) AS DECIMAL(38, 6)) AS "shares",
-  CAST((CASE WHEN filing_date < DATE '2023-01-03' THEN value * 1000 ELSE value END) AS DECIMAL(38, 6)) AS "value_usd"
-from {{ ref('int_13f_holdings') }} AS src
-where submission_type IN ('13F-HR', '13F-HR/A') AND (NOT coalesce(is_amendment, false) OR amendment_type = 'NEW HOLDINGS')
+  CAST(src."value_multiplier" AS BIGINT) AS "value_multiplier",
+  CAST(src."value_status" AS VARCHAR) AS "value_status",
+  CAST((CASE WHEN value_status <> 'disputed' THEN sshprnamt END) AS DECIMAL(38, 6)) AS "shares",
+  CAST((CASE WHEN value_status <> 'disputed' THEN value * value_multiplier END) AS DECIMAL(38, 6)) AS "value_usd"
+from {{ ref('int_13f_checked_holdings') }} AS src
+where is_counted AND NOT is_repeated AND NOT is_repeat_filing AND coalesce(replaced_on > filing_date, true)

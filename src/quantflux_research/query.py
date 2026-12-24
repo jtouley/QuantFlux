@@ -337,12 +337,20 @@ def _measure(measure: Measure, args: list[Any], time_column: str = "") -> str:
     return expression
 
 
+REPLACED = "replaced_at"
+
+
 def _known(metric: Metric, as_of: datetime) -> tuple[list[str], list[Any]]:
-    """The metric's rows that were available by as_of."""
+    """The metric's rows that were available by as_of and still stood."""
     if as_of.tzinfo is None:
         raise ValueError("as_of needs a time zone")
     args: list[Any] = [as_of]
     where = [f"{_q(metric.time_column)} <= ?"]
+    # A mart whose rows can be restated says until when each one stood.
+    columns = load_contracts()[metric.model].table.properties
+    if any(column.name == REPLACED for column in columns):
+        where.append(f"coalesce({_q(REPLACED)} > ?, true)")
+        args.append(as_of)
     where += [_condition(condition, args) for condition in metric.filters]
     return where, args
 

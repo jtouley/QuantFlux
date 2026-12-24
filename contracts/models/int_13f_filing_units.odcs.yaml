@@ -1,0 +1,93 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_filing_units
+name: 'What the lines of each 13F filing say of it'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Decide once per filing whether its values are in dollars or in thousands, and count what the later checks need.'
+  usage: 'Read through int_13f_filing_checks, which also compares the filing with the manager''s own reports.'
+  limitations: 'Prices alone cannot tell a value in thousands from a share count 1,000 times too big; int_13f_filing_checks can. A filing that holds no security four other managers also hold keeps the unit the form asked for. The peers include filings made later for the same quarter, so a verdict can change as they arrive.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_compared_holdings}
+- {property: grain, value: [accession_number]}
+schema:
+- name: int_13f_filing_units
+  physicalName: int_13f_filing_units
+  physicalType: table
+  description: 'Each 13F filing''s unit and size, from its lines.'
+  dataGranularityDescription: 'One row per filing with holding lines.'
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: 'The filing''s EDGAR accession number.'
+    relationships:
+    - {type: foreignKey, to: sec_13f_submission.accession_number}
+  - name: form_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'What turns the filed values into dollars if the manager followed the form.'
+    customProperties:
+    - property: expression
+      value: >-
+        max(form_multiplier)
+  - name: lines
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'How many holding lines the filing has.'
+    customProperties:
+    - property: expression
+      value: >-
+        count(*)
+  - name: repeated_lines
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'How many of them an earlier filing of the manager for the quarter already reports.'
+    customProperties:
+    - property: expression
+      value: >-
+        count(*) FILTER (WHERE is_repeated)
+  - name: lines_compared
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'How many of them have a peer price to be compared with.'
+    customProperties:
+    - property: expression
+      value: >-
+        count(price_ratio)
+  - name: unit_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    description: 'What turns the filed values into dollars, 1 or 1,000. The form''s unit where at least half the lines compared are within a factor of 2 of their peers in it, or there are none; the other where at least 70% are in that; empty where neither, as when shares and values are swapped.'
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN count(*) FILTER (WHERE price_ratio BETWEEN 0.5 AND 2) >= 0.5 * count(price_ratio)
+        THEN max(form_multiplier)
+        WHEN count(*) FILTER (WHERE other_unit_ratio BETWEEN 0.5 AND 2) >= 0.7 * count(price_ratio)
+        THEN CASE WHEN max(form_multiplier) = 1000 THEN 1 ELSE 1000 END END
+  - name: filed_total
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'All the filing''s values added up, as filed.'
+    customProperties:
+    - property: expression
+      value: >-
+        sum(value)
+  - name: filed_typical
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'The middle value of the filing''s lines that have one, as filed.'
+    customProperties:
+    - property: expression
+      value: >-
+        median(value) FILTER (WHERE value > 0)

@@ -2,19 +2,24 @@
 select
   CAST(src."accession_number" AS VARCHAR) AS "accession_number",
   CAST(src."infotable_sk" AS BIGINT) AS "infotable_sk",
-  CAST(src."cusip" AS VARCHAR) AS "cusip",
+  CAST((CASE WHEN length(trim(cusip)) IN (7, 8) THEN lpad(upper(trim(cusip)), 9, '0') ELSE upper(trim(cusip)) END) AS VARCHAR) AS "cusip",
   CAST(src."nameofissuer" AS VARCHAR) AS "nameofissuer",
   CAST(src."titleofclass" AS VARCHAR) AS "titleofclass",
   CAST(src."value" AS DECIMAL(38, 6)) AS "value",
   CAST(src."sshprnamt" AS DECIMAL(38, 6)) AS "sshprnamt",
   CAST(src."sshprnamttype" AS VARCHAR) AS "sshprnamttype",
   CAST(src."putcall" AS VARCHAR) AS "putcall",
-  CAST(j1."__j1_cik" AS VARCHAR) AS "filer_cik",
+  CAST((coalesce(putcall, sshprnamttype)) AS VARCHAR) AS "position_type",
+  CAST((position_type = 'SH') AS BOOLEAN) AS "is_common_long",
+  CAST(j1."__j1_filer_cik" AS VARCHAR) AS "filer_cik",
+  CAST(j1."__j1_period_of_report" AS DATE) AS "period_of_report",
   CAST(j1."__j1_filing_date" AS DATE) AS "filing_date",
-  CAST(j1."__j1_submissiontype" AS VARCHAR) AS "submission_type",
-  CAST(j1."__j1_periodofreport" AS DATE) AS "period_of_report",
-  CAST(j2."__j2_isamendment" AS BOOLEAN) AS "is_amendment",
-  CAST(j2."__j2_amendmenttype" AS VARCHAR) AS "amendment_type"
+  CAST(j1."__j1_form_multiplier" AS BIGINT) AS "form_multiplier",
+  CAST(j1."__j1_is_counted" AS BOOLEAN) AS "is_counted",
+  CAST(j1."__j1_filing_number" AS BIGINT) AS "filing_number",
+  CAST(j1."__j1_is_whole_version" AS BOOLEAN) AS "is_whole_version",
+  CAST(j1."__j1_report_version" AS BIGINT) AS "report_version",
+  CAST(j1."__j1_replaced_on" AS DATE) AS "replaced_on",
+  CAST((CASE WHEN is_common_long AND value > 0 AND sshprnamt > 0 THEN value * form_multiplier / sshprnamt END) AS DOUBLE) AS "filed_price"
 from {{ ref('stg_sec_13f_infotable') }} AS src
-left join (select "accession_number" AS "__key1", "cik" AS "__j1_cik", "filing_date" AS "__j1_filing_date", "submissiontype" AS "__j1_submissiontype", "periodofreport" AS "__j1_periodofreport" from {{ ref('stg_sec_13f_submission') }}) AS j1 on src."accession_number" = j1."__key1"
-left join (select "accession_number" AS "__key1", "isamendment" AS "__j2_isamendment", "amendmenttype" AS "__j2_amendmenttype" from {{ ref('stg_sec_13f_coverpage') }}) AS j2 on src."accession_number" = j2."__key1"
+left join (select "accession_number" AS "__key1", "filer_cik" AS "__j1_filer_cik", "period_of_report" AS "__j1_period_of_report", "filing_date" AS "__j1_filing_date", "form_multiplier" AS "__j1_form_multiplier", "is_counted" AS "__j1_is_counted", "filing_number" AS "__j1_filing_number", "is_whole_version" AS "__j1_is_whole_version", "report_version" AS "__j1_report_version", "replaced_on" AS "__j1_replaced_on" from {{ ref('int_13f_filings') }}) AS j1 on src."accession_number" = j1."__key1"

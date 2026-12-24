@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_coverpage
 name: 'SEC Form 13F: cover pages'
-version: 1.1.0
+version: 1.1.1
 status: active
 description:
   purpose: Say whether a 13F filing is an original report or an amendment, and of which kind.
@@ -74,7 +74,7 @@ schema:
       mustBe: 0
       dimension: conformity
       severity: error
-      businessImpact: The mart keeps new holdings and leaves restatements out; another value would count or drop holdings wrongly.
+      businessImpact: The mart adds new holdings and lets a restatement replace the report; another value would count or drop holdings wrongly.
     customProperties:
     - property: sourceField
       value: AMENDMENTTYPE

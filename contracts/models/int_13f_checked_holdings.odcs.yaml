@@ -1,0 +1,107 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_checked_holdings
+name: '13F holdings, each line checked against other managers'' prices'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Say how far each holding line''s shares and value can be trusted.'
+  usage: 'Read through fct_13f_holdings, which leaves both empty on a disputed line.'
+  limitations: 'A line of a security that fewer than 5 managers hold is judged by its filing alone.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_dollar_holdings}
+schema:
+- name: int_13f_checked_holdings
+  physicalName: int_13f_checked_holdings
+  physicalType: table
+  description: 'Every 13F holding line with its verdict.'
+  dataGranularityDescription: 'One row per holding line of a filing.'
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'The filing''s EDGAR accession number.'
+    relationships:
+    - {type: foreignKey, to: sec_13f_submission.accession_number}
+  - name: infotable_sk
+    physicalType: BIGINT
+    logicalType: integer
+    description: 'The SEC''s key for the holding line.'
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'The security''s CUSIP.'
+  - name: nameofissuer
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'The issuer''s name as the manager wrote it.'
+  - name: value
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    description: 'Market value as filed.'
+  - name: sshprnamt
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    description: 'Shares or principal amount.'
+  - name: putcall
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'Put or Call for an option line.'
+  - name: is_common_long
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: 'True for a share position that is not an option line.'
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'The filing manager''s CIK.'
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    description: 'The quarter end the holdings are as of.'
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    description: 'The date the filing was made.'
+  - name: form_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    description: 'What turns the filed value into dollars if the manager followed the form.'
+  - name: is_counted
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: 'True for a line of a holdings report, not of a notice.'
+  - name: replaced_on
+    physicalType: DATE
+    logicalType: date
+    description: 'The date a later restatement replaced the filing; empty while it stands.'
+  - name: is_repeated
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: 'True where an earlier filing of the same version reports the same position.'
+  - name: is_repeat_filing
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: 'True where at least half the filing repeats an earlier one.'
+  - name: value_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    description: 'What the filing''s values are multiplied by to give dollars, 1 or 1,000. Empty where neither fits.'
+  - name: peer_price
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'Dollars per share as the managers holding the security reported it that quarter. Empty under 5 managers.'
+    customProperties: [{property: from, value: int_13f_dollar_prices.peer_price}]
+  - name: value_status
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: 'confirmed, corrected, unchecked or disputed, as fct_13f_holdings explains.'
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN value_multiplier IS NULL THEN 'disputed'
+        WHEN dollar_price / peer_price NOT BETWEEN 0.1 AND 10 THEN 'disputed'
+        WHEN lines_compared = 0 THEN 'unchecked'
+        WHEN value_multiplier = form_multiplier THEN 'confirmed' ELSE 'corrected' END

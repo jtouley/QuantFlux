@@ -14,7 +14,7 @@ build and the test suite do; a server start does not.
 """
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import duckdb
@@ -179,23 +179,39 @@ def _columns(contract: Contract) -> dict[str, str]:
     return own | META if contract.kind_ == "raw" else own
 
 
+Found = list[tuple[str, str, Callable[[duckdb.DuckDBPyConnection, str], None]]]
+
+
+def _expressions(
+    contract: Contract, source: Contract
+) -> Iterator[tuple[dict[str, str], Found]]:
+    """Each expression, with the columns it may read: the source's, then those this
+    contract joins or derives higher in its list. DuckDB looks a name up in that order
+    too, so a new column with a source column's name never stands in for it."""
+    columns = _columns(source)
+    for prop in contract.table.properties:
+        text = prop.custom("expression")
+        if text:
+            yield columns, [(prop.name, text, _expression)]
+        if text or prop.custom("from"):
+            columns = {prop.name: prop.physicalType} | columns
+    if contract.custom("filter"):
+        yield _columns(source), [("filter", contract.custom("filter"), _expression)]
+
+
 def guard(contract: Contract, source: Contract | None) -> None:
     """Refuse a contract whose SQL does more than read its own columns.
 
     `source` is the contract of the model a model contract is built from.
     """
-    texts = [(check.name, check.query, _query) for check in own_checks(contract)]
-    expressions = [
-        (prop.name, prop.custom("expression"), _expression)
-        for prop in contract.table.properties
-        if prop.custom("expression")
-    ]
-    if contract.custom("filter"):
-        expressions.append(("filter", contract.custom("filter"), _expression))
-    for owner, found in ((contract, texts), (source, expressions)):
-        if owner is None or not found:
+    texts: Found = [(check.name, check.query, _query) for check in own_checks(contract)]
+    parts = [(_columns(contract), texts)]
+    if source is not None:
+        parts += _expressions(contract, source)
+    for columns, found in parts:
+        if not found:
             continue
-        with _sandbox(_columns(owner)) as connection:
+        with _sandbox(columns) as connection:
             for name, text, check in found:
                 try:
                     if any(mark in text for mark in ("{{", "{%", "{#")):

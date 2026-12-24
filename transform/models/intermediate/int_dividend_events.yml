@@ -6,6 +6,7 @@ models:
   config:
     contract:
       enforced: true
+    materialized: table
   meta:
     contract: int_dividend_events
     contract_version: 1.2.0

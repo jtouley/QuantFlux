@@ -66,7 +66,7 @@ sources:
         filingmanager_name: FILINGMANAGER_NAME
         reporttype: REPORTTYPE
       may_be_absent: []
-      contract_version: 1.1.0
+      contract_version: 1.1.1
   - name: sec_13f_infotable
     description: INFOTABLE.tsv of sec-form13f, every field as text.
     meta:
@@ -85,7 +85,7 @@ sources:
         putcall: PUTCALL
         investmentdiscretion: INVESTMENTDISCRETION
       may_be_absent: []
-      contract_version: 1.2.0
+      contract_version: 1.2.1
   - name: sec_13f_submission
     description: SUBMISSION.tsv of sec-form13f, every field as text.
     meta:

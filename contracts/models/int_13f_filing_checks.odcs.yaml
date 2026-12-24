@@ -1,0 +1,113 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_filing_checks
+name: 'Each 13F filing checked against the manager''s own reports'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Settle each filing''s unit, and whether it only repeats an earlier one.'
+  usage: 'Multiply every value of the filing by value_multiplier. Where that is empty, the filing''s numbers contradict each other and none is used.'
+  limitations: 'A windfall is not an error: a filing is out of size only when its total and its typical line both are, so one position that jumps does not count. A filing of fewer than 5 compared lines in the form''s unit is never judged on size. The manager''s neighbouring reports and the other managers'' prices include filings made later, so a verdict can change as they arrive.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_filing_units}
+schema:
+- name: int_13f_filing_checks
+  physicalName: int_13f_filing_checks
+  physicalType: table
+  description: 'The final verdict on each 13F filing.'
+  dataGranularityDescription: 'One row per filing with holding lines.'
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: 'The filing''s EDGAR accession number.'
+    relationships:
+    - {type: foreignKey, to: sec_13f_submission.accession_number}
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: 'The filing manager''s CIK.'
+    customProperties: [{property: from, value: int_13f_filings.filer_cik}]
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: 'The quarter end the holdings are as of.'
+    customProperties: [{property: from, value: int_13f_filings.period_of_report}]
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: 'The date the filing was made.'
+    customProperties: [{property: from, value: int_13f_filings.filing_date}]
+  - name: is_original
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True for a holdings report that is not an amendment.'
+    customProperties: [{property: from, value: int_13f_filings.is_original}]
+  - name: lines_compared
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'How many of the filing''s lines were compared with other managers'' prices.'
+  - name: total_usd
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'The filing''s values added up, in the unit its prices show.'
+    customProperties:
+    - property: expression
+      value: >-
+        filed_total * unit_multiplier
+  - name: typical_usd
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'The middle value of its lines, in the unit its prices show.'
+    customProperties:
+    - property: expression
+      value: >-
+        filed_typical * unit_multiplier
+  - name: total_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'total_usd over the middle total of the manager''s original reports, up to four before and four after.'
+    customProperties:
+    - property: expression
+      value: >-
+        total_usd / nullif(median(filed_total * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date,
+        accession_number rows between 4 preceding and 4 following exclude current row), 0)
+  - name: typical_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: 'typical_usd over the middle of the same reports'' typical lines.'
+    customProperties:
+    - property: expression
+      value: >-
+        typical_usd / nullif(median(filed_typical * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date,
+        accession_number rows between 4 preceding and 4 following exclude current row), 0)
+  - name: value_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    description: 'What turns the filed values into dollars, 1 or 1,000. Empty where the prices fit neither unit, or where that unit makes the filing over 30 times too big or, for a corrected original, too small: its shares are then 1,000 times too big, not its values in another unit.'
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN total_ratio > 30 AND typical_ratio > 30
+        AND (unit_multiplier <> form_multiplier OR lines_compared >= 5) THEN NULL
+        WHEN total_ratio < 1 / 30.0 AND typical_ratio < 1 / 30.0
+        AND unit_multiplier <> form_multiplier AND is_original THEN NULL
+        ELSE unit_multiplier END
+  - name: is_repeat
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True where at least half the lines repeat an earlier filing for the quarter: a report filed twice, whatever the manager called it.'
+    customProperties:
+    - property: expression
+      value: >-
+        repeated_lines >= 0.5 * lines AND repeated_lines > 0

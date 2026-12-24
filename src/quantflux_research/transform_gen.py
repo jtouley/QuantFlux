@@ -122,7 +122,8 @@ class Resolver:
         key = target.key[0]
         target_parents = {r.to for r in key.relationships}
         for prop in source.table.properties:
-            parents = {r.to for r in prop.relationships}
+            # The column itself may be the parent the target's key names.
+            parents = {f"{source.id}.{prop.name}", *(r.to for r in prop.relationships)}
             if f"{target.id}.{key.name}" in parents or parents & target_parents:
                 return [(prop.name, key.name)]
         raise ValueError(
@@ -310,10 +311,14 @@ def schema_yaml(contract: Contract, resolver: Resolver) -> str:
             {"name": name, "data_type": "varchar", "description": text}
             for name, text in META_COLUMNS
         ]
+    config: dict[str, Any] = {"contract": {"enforced": True}}
+    if contract.custom("grain") and contract.custom("layer") == "intermediate":
+        # A view would group its rows again for every test and every reader.
+        config["materialized"] = "table"
     model: dict[str, Any] = {
         "name": contract.model_name,
         "description": contract.table.description,
-        "config": {"contract": {"enforced": True}},
+        "config": config,
         "meta": {"contract": contract.id, "contract_version": contract.version},
         "columns": columns,
     }

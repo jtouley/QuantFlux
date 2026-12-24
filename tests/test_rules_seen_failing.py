@@ -192,6 +192,46 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
             "value_usd = 0.05 * shares", rows=20
         ),
     },
+    "fct_13f_holdings.disputed_lines": {
+        "4% of lines at odds with their peers": change(
+            "value_status = 'disputed', shares = NULL, value_usd = NULL", rows=8
+        ),
+        # Under 1% of all the lines, so a rule over the whole history would pass it.
+        "a bad newest quarter after nine good ones": (
+            "update {rows} set value_status = CASE WHEN rowid < 1 THEN 'disputed' "
+            f"ELSE 'confirmed' END, filing_date = {TODAY} - 100 * (rowid // 20)::INT"
+        ),
+    },
+    "fct_13f_holdings.corrected_lines": {
+        "every third filing in the other unit": (
+            "update {rows} set value_status = 'corrected' where rowid % 3 = 0"
+        ),
+        "the same with one date in the future": (
+            "update {rows} set value_status = CASE WHEN rowid % 3 = 0 THEN 'corrected' "
+            f"ELSE 'confirmed' END, filing_date = {TODAY} + 9999 * (rowid = 1)::INT"
+        ),
+    },
+    "fct_13f_holdings.unchecked_lines": {
+        "peer prices that no longer join": change(
+            "value_status = 'unchecked'", rows=ROWS
+        ),
+    },
+    "fct_13f_holdings.steady_total": {
+        "one line of the newest quarter 1,000 times too big": (
+            "update {rows} set is_common_long = true, replaced_at = NULL, "
+            "value_usd = CASE WHEN rowid = 0 THEN 100000 ELSE 100 END, "
+            f"period_of_report = {TODAY} - 60 - 91 * (rowid // 100)::INT"
+        ),
+    },
+    "fct_13f_holdings.disputed_by_most_holders": {
+        "six stocks priced by the few managers who are wrong": (
+            "update {rows} set is_common_long = true, replaced_at = NULL, "
+            f"filing_date = {TODAY}, period_of_report = {TODAY} - 45, "
+            "cusip = (rowid // 25)::VARCHAR, filer_cik = rowid::VARCHAR, "
+            "value_status = CASE WHEN rowid < 150 AND rowid % 25 < 13 "
+            "THEN 'disputed' ELSE 'confirmed' END"
+        ),
+    },
     "fct_13f_holdings.fresh_filings": {
         "nothing filed in the last 150 days": (
             f"delete from {{rows}} where filing_date > {TODAY} - 151"

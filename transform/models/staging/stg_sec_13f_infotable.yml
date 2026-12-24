@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_13f_infotable
-    contract_version: 1.2.0
+    contract_version: 1.2.1
   columns:
   - name: accession_number
     data_type: varchar
@@ -40,8 +40,8 @@ models:
     - not_null
   - name: value
     data_type: decimal(38, 6)
-    description: 'Market value of the holding: dollars for filings from January 2023, thousands of dollars
-      before.'
+    description: Market value of the holding as filed. The form asks for dollars from 3 January 2023 and
+      for thousands before, and some managers use the other unit.
     data_tests:
     - not_null
   - name: sshprnamt

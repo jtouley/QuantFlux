@@ -180,6 +180,11 @@ def _parser() -> argparse.ArgumentParser:
         "--list", action="store_true", help="Print the files the SEC index lists"
     )
     parser.add_argument(
+        "--new",
+        action="store_true",
+        help="Fetch every file the SEC index lists that the lake does not hold",
+    )
+    parser.add_argument(
         "--reparse",
         action="store_true",
         help="Check one landed load again from disk, with no network: "
@@ -211,7 +216,8 @@ def _decide(args: argparse.Namespace, lake: Path, source: Source) -> None:
     print(json.dumps(entry, sort_keys=True))
 
 
-def _list(lake: Path, source: Source, client: httpx.Client) -> None:
+def _listed(lake: Path, source: Source, client: httpx.Client) -> list[str]:
+    """The files the publisher's index lists."""
     kind = adapter_type(source)
     if kind.listing is None:
         raise ValueError(f"{source.id} has no index to list")
@@ -222,7 +228,12 @@ def _list(lake: Path, source: Source, client: httpx.Client) -> None:
         lambda url: landing.keep(fetch.get(lake, source, url, client, request)),
     )
     landing.save(fetched_all=True)
-    print("\n".join(names))
+    return names
+
+
+def _not_held(lake: Path, source: Source, names: list[str]) -> list[str]:
+    held = store.newest_per_period(lake, source.id, adapter_type(source).manifest)
+    return sorted(set(names) - {entry.period for entry in held})
 
 
 def _offline(args: argparse.Namespace, lake: Path, source: Source) -> bool:
@@ -245,8 +256,13 @@ def _run(args: argparse.Namespace, lake: Path, source: Source) -> None:
     started = time.monotonic()
     with httpx.Client(timeout=60) as client:
         if args.list:
-            _list(lake, source, client)
+            print("\n".join(_listed(lake, source, client)))
             return
+        if args.new:
+            args.items = _not_held(lake, source, _listed(lake, source, client))
+            if not args.items:
+                print(f"{source.id}: the lake holds every file the index lists")
+                return
         failed = 0
         for scope in adapter_type(source).jobs(source, lake, args):
             try:

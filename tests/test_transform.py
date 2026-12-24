@@ -235,12 +235,17 @@ def test_insider_activity(lake: Path) -> None:
 def test_crowding_is_point_in_time(lake: Path) -> None:
     now = run_metric(lake, "crowding", CUSIP, datetime(2026, 10, 1, tzinfo=UTC))
     assert now.csv == (
-        "period_of_report,holders,shares,value_usd,holders_change,shares_change\n"
-        "2026-03-31,2,1500,150000,,\n"
-        "2026-06-30,3,2100,210000,1,600\n"
+        "period_of_report,holders,shares,value_usd,lines_without_shares,"
+        "lines_without_value_usd,holders_change,shares_change\n"
+        "2026-03-31,2,1500,150000,0,0,,\n"
+        "2026-06-30,3,10899,1089999,0,0,1,9399\n"
     )
+    # Manager A restated its report on 20 August, so the day before it still said this.
+    noon = datetime(2026, 8, 20, 12, tzinfo=UTC)
+    before = run_metric(lake, "crowding", CUSIP, noon)
+    assert before.csv.splitlines()[2] == "2026-06-30,3,2100,210000,0,0,1,600"
     then = run_metric(lake, "crowding", CUSIP, datetime(2026, 8, 12, 12, tzinfo=UTC), 1)
-    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,,"]
+    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,0,0,,"]
 
 
 def test_an_answer_says_what_its_data_does_not_reach(lake: Path) -> None:
@@ -379,7 +384,8 @@ def test_tools_over_mcp(lake: Path) -> None:
             )
             assert not crowding.isError
             body = crowding.structuredContent
-            assert body["csv"].splitlines()[2] == "2026-06-30,3,2100,210000,1,600"
+            newest = body["csv"].splitlines()[2]
+            assert newest == "2026-06-30,3,10899,1089999,0,0,1,9399"
             assert len(body["result_id"]) == 64
             assert (lake / "results" / f"{body['result_id']}.json").exists()
             insider = await session.call_tool(
