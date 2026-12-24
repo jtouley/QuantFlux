@@ -52,6 +52,30 @@ intervals and a Bonferroni adjustment for every test recorded on the same days.
 window. A strategy's `split.embargo_days` leaves the same gap before each
 validation year and before the sealed window.
 
+**Protections against re-entry (freqtrade).** `CooldownPeriod` and
+`StoplossGuard` are pure checks in `gate.py`, `cooldown` and `stoploss_guard`,
+with the owner's limits in `config/risk.yaml`. The drawdown and daily-loss checks
+already covered `MaxDrawdown`.
+
+**Semi-additive measures (MetricFlow, by way of health-data-registry).** A balance
+such as shares held is summed across managers within one quarter, never across
+quarters. A measure that adds rows up declares `non_additive`, and a metric that
+would sum it across that column does not load.
+
+**Breaking-change check (datacontract-cli, by way of health-data-registry).**
+Every change to a contract is classified by the ODCS paths it touches, and its
+version must rise by what the class requires (`make contract-versions`).
+
+**Show what changed before LATEST moves (SQLMesh, by way of
+coffee-data-tracker).** Each build stores a diff against the one it replaces, a
+mart that shrinks holds LATEST, and a serving log records every move and rollback.
+
+**Save first, check after (health-data-registry).** `quantflux-ingest` keeps every
+response before it is read, checkpoints each one, and gives a manifest only to a
+load that passes. Two differences are deliberate: a failed error rule never
+reaches LATEST here, where the registry serves it with a notice, and httpx stays
+the transport because vendor keys arrive through the session's proxy.
+
 **Paper by default, toolsets narrow (alpaca-mcp-server).** Alpaca's server is
 paper unless `ALPACA_PAPER_TRADE=false` and limits tools with
 `ALPACA_TOOLSETS`, but has no per-order confirmation: its README asks people to
@@ -60,37 +84,13 @@ until a reviewed adapter; elicitation on every order), which is hard rule 2.
 
 ## Planned, in order
 
-3. **Breaking-change check for contracts (datacontract-cli `breaking`).**
-   `datacontract breaking v1 v2` fails when a change breaks a guarantee
-   consumers rely on. Add `quantflux-contracts --breaking <git ref>`: a removed
-   column, a narrowed type, a dropped key or a newly required column without a
-   major version bump fails CI.
-4. **Show the plan before LATEST moves (SQLMesh `plan`).** SQLMesh lists
-   added, removed and directly or indirectly modified models, with a diff,
-   before applying. Have `quantflux-build` write a plan beside the manifest:
-   contracts and inputs that changed since the current LATEST, and row counts
-   per mart before and after.
-5. **Semi-additive measures (MetricFlow `non_additive_dimension`).** A balance
-   such as shares held is summed across managers within one quarter, never
-   across quarters. MetricFlow declares this with `non_additive_dimension`
-   (`name`, `window_agg`, `group_by`). Our crowding metric is safe only because
-   its period column is a forced grouping key. Make that a rule: a measure may
-   declare `non_additive: period_of_report`, and `Metric.check` refuses a
-   metric that could sum it across periods.
-6. **Protections the gate does not have yet (freqtrade).** `CooldownPeriod`
-   (no re-entry in a symbol for a while after an exit) and `StoplossGuard`
-   (stop entries after N stop-outs in a lookback) are simple, pure checks.
-   Add them to `gate.py` with owner limits in `config/risk.yaml`, keeping 100%
-   branch coverage. Our drawdown and daily-loss checks already cover
-   `MaxDrawdown`; freqtrade recommends peak-to-trough equity, which is what we
-   use.
-7. **Point-in-time fundamentals by revision (qlib PIT).** Qlib stores each
+1. **Point-in-time fundamentals by revision (qlib PIT).** Qlib stores each
    revision as its own row keyed by publication date and period, so an as-of
    read takes the latest row published by then. `get_fundamentals` already
    reads by acceptance time from snapshots; moving companyfacts into a
    contract and a mart keyed by (concept, period, accession, accepted_at)
    would put it on the same contract-driven path as Forms 4 and 13F.
-8. **Recursive analysis for long lookbacks (freqtrade `recursive-analysis`).**
+2. **Recursive analysis for long lookbacks (freqtrade `recursive-analysis`).**
    Freqtrade recomputes indicators with different warm-up lengths and reports
    variance on the last row. Our momentum feature returns None until it has
    its full lookback, so it cannot drift; add the check when a feature with an

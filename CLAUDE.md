@@ -50,8 +50,11 @@ A change that breaks one of these is wrong, whatever its evidence.
 - A measure that adds rows up declares `non_additive`: the column it is never added
   across, with a reason, or `false`. A missing value stays missing: it never passes
   a screen and is never read as zero.
+- A contract change carries the version bump its class in
+  `contracts/_change_classes.yaml` requires; `make contract-versions` checks it.
 - Every row carries `available_at`; a query reads only rows available by its
-  `as_of`. A build that fails a test never becomes LATEST.
+  `as_of`. A build that fails a test never becomes LATEST. LATEST moves only
+  through `release.serve`, and the serving log is append-only.
 
 ## Gate rules
 

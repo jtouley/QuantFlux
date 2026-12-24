@@ -138,6 +138,14 @@ between the raw zip and an answer is hand-written SQL:
   against those files only (the dbt-duckdb plugin checks each zip's SHA-256
   before reading it), and moves `lake/builds/LATEST` only when every model and
   test passes.
+- A build is named by the hash of everything it read (raw files, contracts, dbt
+  project, code and engine versions), so the same inputs give the same id and are
+  reused. `--rebuild` builds them again and proves the tables come out the same.
+- Every move of LATEST is a line in `lake/builds/serving_log.jsonl`. A mart that
+  loses more than 1% of its rows holds LATEST where it is until you accept it
+  with `--accept-shrink --reason`. `--rollback <id> --reason` serves an earlier
+  build that passed, and `--diff [a] [b]` shows the contracts, inputs, row counts
+  and columns that changed. A failed build leaves `failure.json`.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
   them to parameterized SQL, checking every column against the mart's
   contract. A measure that adds rows up names the column it must not be added
@@ -157,8 +165,10 @@ uv run --locked --no-editable quantflux-build
 Rows become usable at midnight New York time after their filing date, since
 the data sets carry no acceptance time. A 13F quarter keeps filling in after
 its 45-day deadline, so `get_crowding` counts only filings available by
-`as_of`. To change a table, edit its contract and run
-`uv run quantflux-contracts` from the checkout.
+`as_of`. To change a table, edit its contract, raise its version and run
+`uv run quantflux-contracts` from the checkout. `make contract-versions` (part of
+`make check`) refuses a change whose version bump is smaller than its class in
+`contracts/_change_classes.yaml` allows, and any deleted or renamed contract.
 
 ## Daily prices: Massive, and Alpaca once keyed
 

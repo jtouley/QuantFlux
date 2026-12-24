@@ -354,10 +354,8 @@ def test_bad_data_never_becomes_latest(
         build(tmp_path, NOW + timedelta(days=1))
     found = latest_build(tmp_path)
     assert found is not None and found[0].build_id == first.build_id
-    newest = max(
-        (tmp_path / "builds").glob("*/quality.json"), key=lambda p: p.parent.name
-    )
-    failed = json.loads(newest.read_text())
+    (held,) = (tmp_path / "builds").glob("*/failure.json")
+    failed = json.loads((held.parent / "quality.json").read_text())
     statuses = {r["rule"]: r["status"] for r in failed}
     assert statuses[rule] == "fail"
 
