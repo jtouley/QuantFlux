@@ -22,8 +22,9 @@ For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
-`get_fundamentals`, `get_regime`, `get_insider_activity`, `get_crowding`,
-`backtest`, and `get_provenance`.
+`get_provenance`, `get_fundamentals`, `get_regime`, `get_insider_activity`,
+`get_insider_event_returns`, `get_crowding`, `get_prices`, `screen_stocks`,
+`evaluate_signal` and `backtest`.
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
@@ -139,7 +140,9 @@ between the raw zip and an answer is hand-written SQL:
   test passes.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
   them to parameterized SQL, checking every column against the mart's
-  contract. Answers come back as CSV with the SQL that ran, a method line,
+  contract. A measure that adds rows up names the column it must not be added
+  across (`non_additive`), such as the quarter a 13F position is held at, and a
+  metric that would do so does not load. Answers come back as CSV with the SQL that ran, a method line,
   caveats, and the build's provenance down to each raw file's hash.
 
 ```sh
@@ -191,6 +194,12 @@ uv run --locked --no-editable quantflux-build
   `raw_to_model: false`: no metric may read a model built on it
   (`query.check_licence`), and the server returns only results derived from it,
   such as backtest scores.
+- `get_prices` returns one symbol's unadjusted close and total-return index as
+  known at `as_of`; take returns from the index, whose level means nothing.
+  `screen_stocks` filters or ranks tickers on declared insider and price measures
+  and counts the ones left out for a missing value. Both check the licence on
+  every call. Recorded answers under `lake/results/` hold vendor prices, so delete
+  them with the rest when the licence ends.
 - Alpaca (`quantflux-ingest alpaca-stocks-daily SPY AAPL --start 2016-01-01`)
   fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
   `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but

@@ -18,8 +18,18 @@ filters:
 dimensions: []
 measures:
   holders: {agg: count_distinct, column: filer_cik, description: Managers reporting a long common position.}
-  shares: {agg: sum, column: shares, description: Shares held across those managers.}
-  value_usd: {agg: sum, column: value_usd, description: Reported market value in dollars at quarter end.}
+  shares:
+    agg: sum
+    column: shares
+    non_additive: period_of_report
+    non_additive_reason: each quarter reports the whole position again, so adding quarters counts the same shares twice
+    description: Shares held across those managers.
+  value_usd:
+    agg: sum
+    column: value_usd
+    non_additive: period_of_report
+    non_additive_reason: each quarter reports the whole position again, so adding quarters counts the same holding twice
+    description: Reported market value in dollars at quarter end.
 compare_previous: [holders, shares]
 method: >-
   Long common-share lines (no puts or calls, SH not PRN) from 13F holdings reports and new-holdings

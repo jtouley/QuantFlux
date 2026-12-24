@@ -23,11 +23,37 @@ from quantflux_research.fundamentals import (
     Revision,
     query_fundamentals,
 )
-from quantflux_research.query import MetricResult, load_metrics, run_metric
+from quantflux_research.query import (
+    MetricResult,
+    ScreenCondition,
+    ScreenRank,
+    ScreenResult,
+    load_metrics,
+    run_metric,
+    run_screen,
+    screen_measures,
+)
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
 from quantflux_research.registry import Source, adapter_type, load_catalog
 from quantflux_research.results import record_result
 from quantflux_research.store import lake_root, manifest_by_version, manifests
+
+SCREEN_STOCKS = """Find or rank tickers by point-in-time measures.
+
+Each condition is a measure from the list below, an operator (=, !=, <, >, <=,
+>=) and a number, over the trailing `days` before as_of (default 90, at most
+730); a symbol passes when all hold. rank_by orders the symbols that passed by
+one measure, highest or lowest first; without it they come in symbol order.
+Give conditions, rank_by or both. limit is 50 unless given, at most 500.
+
+The answer counts the symbols considered, passed, failed and left out. One with
+a missing value is left out and counted, never passed. Read newest_row: data
+that stops well before as_of leaves most of the window empty. 13F crowding is
+not here: 13F files name CUSIPs, and no reviewed source maps them to tickers.
+A passing symbol is a place to look, not a signal. Recorded under result_id.
+
+Measures:
+"""
 
 
 class DatasetDescription(BaseModel):
@@ -39,6 +65,19 @@ class DatasetDescription(BaseModel):
     snapshot_url: HttpUrl | None = None
     cik: str | None = None
     periods: list[str] | None = None
+
+
+def _not_future(as_of: datetime | None) -> datetime:
+    now = datetime.now(UTC)
+    if as_of is not None and as_of > now:
+        raise ValueError("as_of cannot be in the future")
+    return now if as_of is None else as_of
+
+
+def _ticker(symbol: str) -> str:
+    """Upper case, unless the case is mixed: BACpK is a preferred share's ticker."""
+    symbol = symbol.strip()
+    return symbol.upper() if symbol.islower() else symbol
 
 
 def create_server(root: Path | None = None) -> FastMCP:
@@ -150,14 +189,11 @@ def create_server(root: Path | None = None) -> FastMCP:
         window: int | None,
         group_by: list[str] | None,
     ) -> MetricResult:
-        now = datetime.now(UTC)
-        if as_of is not None and as_of > now:
-            raise ValueError("as_of cannot be in the future")
         result = run_metric(
             root,
             metric_id,
             entity,
-            now if as_of is None else as_of,
+            _not_future(as_of),
             window,
             tuple(group_by or ()),
         )
@@ -215,6 +251,61 @@ def create_server(root: Path | None = None) -> FastMCP:
         cluster, so the error is understated. Recorded under result_id.
         """
         return metric_tool("insider_event_returns", direction, as_of, days, group_by)
+
+    @server.tool(annotations=read_only)
+    def get_prices(
+        symbol: str,
+        start_date: date,
+        end_date: date,
+        as_of: AwareDatetime | None = None,
+        limit: int | None = None,
+        build_id: str | None = None,
+    ) -> MetricResult:
+        """Daily unadjusted close and total-return index of one symbol.
+
+        Bars from start_date to end_date, both included, that were final by
+        as_of (default now). Take returns from total_return_index; its level
+        means nothing. At most `limit` rows (500 unless given, at most 2000):
+        when `next` is set the answer is cut, and it gives the call for the
+        rest, with the build_id that keeps every part on one version of the
+        data. provenance shows each source's newest file; the full answer is
+        recorded under result_id. Vendor data for the owner's private use.
+        """
+        result = run_metric(
+            root,
+            "price_history",
+            _ticker(symbol),
+            _not_future(as_of),
+            limit,
+            dates=(start_date, end_date),
+            build_id=build_id,
+        )
+        result_id = record_result(root, "get_prices", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={"result_id": result_id, "provenance": result.provenance.brief()}
+        )
+
+    @server.tool(
+        annotations=read_only,
+        description=SCREEN_STOCKS
+        + "\n".join(f"- {name}: {text}" for name, text in screen_measures().items()),
+    )
+    def screen_stocks(
+        conditions: list[ScreenCondition] | None = None,
+        rank_by: ScreenRank | None = None,
+        as_of: AwareDatetime | None = None,
+        limit: int | None = None,
+    ) -> ScreenResult:
+        result = run_screen(
+            root, tuple(conditions or ()), rank_by, _not_future(as_of), limit
+        )
+        result_id = record_result(root, "screen_stocks", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={
+                "result_id": result_id,
+                "provenance": [p.brief() for p in result.provenance],
+            }
+        )
 
     @server.tool(annotations=read_only)
     def backtest(

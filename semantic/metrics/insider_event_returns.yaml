@@ -16,13 +16,13 @@ window:
   maximum: 7300
 dimensions: [owner_role, size_bucket, plan, filing_year]
 measures:
-  events: {agg: sum, column: events, description: Events pooled.}
-  mean_abn_5: {agg: pooled_mean, column: sum_abn_5, count: events, description: Mean 5-bar abnormal return.}
-  se_abn_5: {agg: pooled_stderr, column: sum_abn_5, squares: sumsq_abn_5, count: events, description: Its standard error.}
-  mean_abn_21: {agg: pooled_mean, column: sum_abn_21, count: events, description: Mean 21-bar abnormal return.}
-  se_abn_21: {agg: pooled_stderr, column: sum_abn_21, squares: sumsq_abn_21, count: events, description: Its standard error.}
-  mean_abn_63: {agg: pooled_mean, column: sum_abn_63, count: events, description: Mean 63-bar abnormal return.}
-  se_abn_63: {agg: pooled_stderr, column: sum_abn_63, squares: sumsq_abn_63, count: events, description: Its standard error.}
+  events: {agg: sum, non_additive: false, column: events, description: Events pooled.}
+  mean_abn_5: {agg: pooled_mean, non_additive: false, column: sum_abn_5, count: events, description: Mean 5-bar abnormal return.}
+  se_abn_5: {agg: pooled_stderr, non_additive: false, column: sum_abn_5, squares: sumsq_abn_5, count: events, description: Its standard error.}
+  mean_abn_21: {agg: pooled_mean, non_additive: false, column: sum_abn_21, count: events, description: Mean 21-bar abnormal return.}
+  se_abn_21: {agg: pooled_stderr, non_additive: false, column: sum_abn_21, squares: sumsq_abn_21, count: events, description: Its standard error.}
+  mean_abn_63: {agg: pooled_mean, non_additive: false, column: sum_abn_63, count: events, description: Mean 63-bar abnormal return.}
+  se_abn_63: {agg: pooled_stderr, non_additive: false, column: sum_abn_63, squares: sumsq_abn_63, count: events, description: Its standard error.}
 method: >-
   Each open-market purchase (buy) or sale (sell) on Forms 4 and 5 is entered at the close after the first
   trading day after its filing date, as the backtester fills, and scored over 5, 21 and 63 trading days

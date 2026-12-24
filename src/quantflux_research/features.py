@@ -191,8 +191,12 @@ class InsiderParams(BaseModel):
 
 
 def insider_flow(context: FeatureContext, params: dict[str, Any]) -> Feature:
-    """A measure of get_insider_activity's metric, as known at the day's close."""
-    from quantflux_research.query import run_metric
+    """A measure of get_insider_activity's metric, as known at the day's close.
+
+    No trade in the window is a flow of zero. Trades none of which has the measure
+    (no price reported), or a symbol several issuers report, have no value.
+    """
+    from quantflux_research.query import SeveralEntities, run_metric
 
     p = InsiderParams.model_validate(params)
     if context.lake is None:
@@ -200,12 +204,17 @@ def insider_flow(context: FeatureContext, params: dict[str, Any]) -> Feature:
     lake = context.lake
 
     def value(symbol: str, day: date) -> float | None:
-        result = run_metric(lake, "insider_activity", symbol, close_of(day), p.days)
+        try:
+            result = run_metric(lake, "insider_activity", symbol, close_of(day), p.days)
+        except SeveralEntities:
+            return None
         if p.measure not in result.columns:
             raise ValueError(f"insider_activity has no measure {p.measure}")
-        lines = result.csv.splitlines()
-        cell = lines[1].split(",")[result.columns.index(p.measure)]
-        return float(cell) if cell else 0.0
+        cells = result.csv.splitlines()[1].split(",")
+        found = dict(zip(result.columns, cells, strict=True))
+        if found["transactions"] == "0":
+            return 0.0
+        return float(found[p.measure]) if found[p.measure] else None
 
     return value
 

@@ -1,0 +1,29 @@
+# Price measures for screen_stocks. Each is read at the market's first and last trading day in the window, so a
+# stock with no bar on that day has no value and is left out, never read at an older price.
+# Built on vendor prices, like price_history: query.check_licence decides on every call.
+id: price_moves
+tool: screen_stocks
+description: Return over a trailing window, last close and estimated half-spread, per symbol.
+model: fct_daily_bars
+time_column: available_at
+entity:
+  column: symbol
+  parameter: symbol
+  pattern: "^[A-Z][A-Za-z0-9.\\-]{0,14}$"
+window:
+  kind: days
+  default: 90
+  maximum: 730
+screen: true
+measures:
+  total_return: {agg: change, column: close, description: "Total return from the close of the window's first trading day to that of its last, as a fraction (0.1 is 10%)."}
+  last_close: {agg: latest, column: raw_close, description: "Unadjusted close in dollars on the window's last trading day."}
+  half_spread_bps: {agg: latest, column: half_spread_bps, description: "Half the estimated bid-ask spread in basis points, from the last 21 bars."}
+method: >-
+  Daily bars final by as_of (4 pm New York time on their day) inside the window. The window's first and last
+  trading days are the market's, not the stock's: a stock without a bar on the day a measure needs has no value.
+caveats:
+  - The symbols are every US exchange-listed security with a bar, so ETFs, funds, preferred shares and warrants are among them.
+  - A stock listed or renamed inside the window has no total_return, and neither has a thin one that did not trade on its first or last day.
+  - half_spread_bps is an estimate from daily bars, floored at zero; it is noisy and often zero for liquid names.
+  - "Vendor prices under a personal, non-commercial licence: keep them private, and never share, publish or train a model on them."

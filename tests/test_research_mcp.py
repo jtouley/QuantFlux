@@ -39,6 +39,8 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "get_insider_activity",
                     "get_crowding",
                     "get_insider_event_returns",
+                    "get_prices",
+                    "screen_stocks",
                     "backtest",
                     "evaluate_signal",
                 }

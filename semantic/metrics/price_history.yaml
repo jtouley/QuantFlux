@@ -1,0 +1,30 @@
+# get_prices: one symbol's daily closes over a date range, as known at as_of.
+# The rows are vendor prices. query.check_licence reads the catalog on every call and refuses this
+# metric the day one of its sources is marked raw_to_model: false.
+id: price_history
+tool: get_prices
+description: Unadjusted close and total-return index of one symbol, one row per trading day.
+model: fct_daily_bars
+time_column: available_at
+entity:
+  column: symbol
+  parameter: symbol
+  pattern: "^[A-Z][A-Za-z0-9.\\-]{0,14}$"
+window:
+  kind: dates
+  column: day
+  default: 500
+  maximum: 2000
+measures:
+  unadjusted_close: {agg: none, column: raw_close, description: The last trade price as traded that day.}
+  total_return_index: {agg: none, column: close, description: "Total-return index, splits and dividends reinvested; only its ratios mean anything."}
+method: >-
+  Daily bars of the symbol whose day falls in the range, both ends included, and that were final by as_of
+  (4 pm New York time on their day), read as stored. The index compounds each day's (close x split ratio +
+  dividend) / previous close, using only splits and dividends on or before that day.
+caveats:
+  - The index's level is arbitrary; divide two days of one answer for the return between them, and never compare levels between symbols or between builds.
+  - unadjusted_close jumps on a split or an ex-dividend date; take returns from total_return_index.
+  - A day the symbol did not trade has no row, and the answer ends at the last bar known by as_of, which can be before end_date.
+  - A ticker change ends one symbol and starts another, and a ticker can later be reused by another company.
+  - "Vendor prices under a personal, non-commercial licence: keep them private, and never share, publish or train a model on them."

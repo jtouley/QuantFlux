@@ -17,14 +17,17 @@ window:
 filters:
   - {column: is_open_market, op: "=", value: true}
 dimensions: [owner_role, transaction_code, is_10b5_1]
+# screen_stocks may use these measures. A symbol several issuers report (NONE, N/A) is not one stock.
+screen: true
+single_value_of: issuer_cik
 measures:
   transactions: {agg: count, description: Transaction lines.}
   filings: {agg: count_distinct, column: accession_number, description: Filings.}
   insiders: {agg: count_distinct, column: owner_ciks, description: "Distinct owner sets, one per filing."}
-  shares_bought: {agg: sum, column: signed_shares, when: {column: signed_shares, op: ">", value: 0}, description: Shares bought.}
-  shares_sold: {agg: sum, column: signed_shares, when: {column: signed_shares, op: "<", value: 0}, description: "Shares sold, negative."}
-  net_shares: {agg: sum, column: signed_shares, description: Shares bought minus shares sold.}
-  net_value: {agg: sum, column: signed_value, description: "Dollar value bought minus sold at reported prices; lines without a price add nothing."}
+  shares_bought: {agg: sum, non_additive: false, column: signed_shares, when: {column: signed_shares, op: ">", value: 0}, description: Shares bought.}
+  shares_sold: {agg: sum, non_additive: false, column: signed_shares, when: {column: signed_shares, op: "<", value: 0}, description: "Shares sold, negative."}
+  net_shares: {agg: sum, non_additive: false, column: signed_shares, description: Shares bought minus shares sold.}
+  net_value: {agg: sum, non_additive: false, column: signed_value, description: "Dollar value bought minus sold at reported prices; lines without a price add nothing."}
 method: >-
   Open-market purchases (P) and sales (S) reported on Forms 4 and 5 for the issuer's self-reported
   symbol, counted when the filing became available (midnight New York time after the filing date)

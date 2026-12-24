@@ -47,6 +47,9 @@ A change that breaks one of these is wrong, whatever its evidence.
   validate against the official schemas in `standards/`.
 - Metrics live in `semantic/metrics/`; tools compile them in `query.py`. Callers
   pass values only, bound as parameters, never SQL.
+- A measure that adds rows up declares `non_additive`: the column it is never added
+  across, with a reason, or `false`. A missing value stays missing: it never passes
+  a screen and is never read as zero.
 - Every row carries `available_at`; a query reads only rows available by its
   `as_of`. A build that fails a test never becomes LATEST.
 
