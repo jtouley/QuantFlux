@@ -471,7 +471,11 @@ def _products(tmp_path: Path, edit) -> Path:
         (lambda d: d["inputPorts"].pop(), "not an input"),
         (
             lambda d: d["inputPorts"].append(
-                {"name": "x", "version": "1.0.0", "contractId": "sec_13f_coverpage"}
+                {
+                    "name": "x",
+                    "version": load_contracts()["sec_13f_coverpage"].version,
+                    "contractId": "sec_13f_coverpage",
+                }
             ),
             "inputs no output reads",
         ),

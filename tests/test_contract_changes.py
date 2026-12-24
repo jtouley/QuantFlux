@@ -204,9 +204,11 @@ def test_the_check_on_an_unchanged_tree_passes(tmp_path: Path) -> None:
 
 def test_the_check_fails_a_change_without_a_bump(tmp_path: Path) -> None:
     root, base = repo(tmp_path)
-    _reword(_contract(root))
+    path = _contract(root)
+    needed = smallest_bump(str(_doc(path)["version"]), "patch")
+    _reword(path)
     found = contract_check.check(root, base)
-    assert len(found) == 1 and "bump it to 1.1.1" in found[0]
+    assert len(found) == 1 and f"bump it to {needed}" in found[0]
     assert contract_check.main(["--base", base, "--root", str(root)]) == 1
 
 
