@@ -11,7 +11,8 @@ research:
   hypothesis: Past winners keep winning over the next month.
   benchmark: SPY
   signal:
-    feature: momentum                  # or insider_flow (params: days, measure)
+    feature: momentum                  # or reversal, volatility, distance_from_high
+                                       # (params: days), insider_flow (days, measure)
     params: {lookback_days: 252, skip_days: 21}
     select: top
     count: 10
@@ -24,4 +25,7 @@ research:
     train: {start: 2010-01-01, end: 2020-12-31}
     validation: {start: 2021-01-01, end: 2023-12-31}
     sealed: {start: 2024-01-01, end: 2026-06-30}
+    embargo_days: 21                   # trading days dropped from the end of the history a
+                                       # variant is chosen on, before each validation year
+                                       # and the sealed window; 0 leaves none
   trials_before: 0                     # variants tried outside this tool

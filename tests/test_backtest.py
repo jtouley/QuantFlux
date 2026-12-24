@@ -324,3 +324,60 @@ def test_a_feature_that_reads_the_future_is_refused(monkeypatch) -> None:
         )
     honest = Signal(feature="momentum", params={"lookback_days": 20}, count=1)
     check_lookahead(bars, universe, honest, context, days)
+
+
+def embargoed(tmp_path: Path, days: int | None) -> Backtester:
+    split = dict(STRATEGY["research"]["split"])
+    if days is not None:
+        split["embargo_days"] = days
+    return make_tester(
+        tmp_path, dict(STRATEGY, research={**STRATEGY["research"], "split": split})
+    )
+
+
+def test_embargo_ends_the_selection_history_early(tmp_path: Path, monkeypatch) -> None:
+    start = date(2013, 1, 1)
+    eve = date(2020, 12, 31)  # a Thursday, the last trading day before the fold
+    for days in (None, 0):
+        runner = embargoed(tmp_path, days)
+        # No embargo: the history is the window it always was, trading day or not.
+        assert runner.history(eve) == Window(start=start, end=eve)
+        saturday = date(2021, 1, 2)
+        assert runner.history(saturday) == Window(start=start, end=saturday)
+        assert "Embargo" not in runner.train().method
+    # One trading day dropped: Wednesday. Five: the Thursday a week before,
+    # the weekend not counting. From a Saturday the count starts at Friday.
+    assert embargoed(tmp_path, 1).history(eve).end == date(2020, 12, 30)
+    assert embargoed(tmp_path, 5).history(eve).end == date(2020, 12, 24)
+    assert embargoed(tmp_path, 1).history(date(2021, 1, 2)).end == date(2020, 12, 31)
+    with pytest.raises(ValueError, match="embargo leaves no history"):
+        embargoed(tmp_path, 5).history(date(2012, 1, 5))
+    with pytest.raises(ValueError):
+        embargoed(tmp_path, -1)
+
+    runner = embargoed(tmp_path, 5)
+    windows: list[Window] = []
+    run = Backtester._run
+
+    def spy(self, signal, window):
+        windows.append(window)
+        return run(self, signal, window)
+
+    monkeypatch.setattr(Backtester, "_run", spy)
+    report = runner.validation()
+    assert "ends 5 trading days before" in report.method
+    histories = sorted({w.end for w in windows if w.start == start})
+    # Each validation year's variant is chosen on bars up to five trading days
+    # before that year's first day; the scored folds themselves are whole.
+    assert histories == [date(2020, 12, 24), date(2021, 12, 24), date(2022, 12, 23)]
+    scored = sorted({(w.start, w.end) for w in windows if w.start != start})
+    assert scored == [
+        (date(year, 1, 1), date(year, 12, 31)) for year in (2021, 2022, 2023)
+    ]
+    windows.clear()
+    freeze(tmp_path / "lake", runner.strategy.id, runner.sha)
+    runner.sealed()
+    # Validation's last trading day is Friday 2023-12-29; dropping it and the
+    # four before it (every weekday trades here, Christmas included) leaves
+    # the 22nd.
+    assert {w.end for w in windows if w.start == start} == {date(2023, 12, 22)}

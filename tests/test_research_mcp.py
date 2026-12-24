@@ -39,6 +39,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "get_crowding",
                     "get_insider_event_returns",
                     "backtest",
+                    "evaluate_signal",
                 }
                 assert all(
                     tool.annotations and tool.annotations.readOnlyHint for tool in tools

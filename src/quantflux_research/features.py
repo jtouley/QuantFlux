@@ -7,10 +7,13 @@ York time that day. A feature that cannot answer returns None, and the symbol
 is skipped that day rather than guessed.
 """
 
+import math
+import statistics
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -55,18 +58,38 @@ class Bars:
     def days(self, symbol: str) -> list[date]:
         return self._days.get(symbol, [])
 
+    def _count(self, symbol: str, day: date) -> int:
+        """How many of a symbol's bars are known at the close of `day`."""
+        return bisect_right(self._days.get(symbol, ()), day)
+
     def upto(self, symbol: str, day: date) -> list[Bar]:
         """Every bar known at the close of `day`."""
-        bars = self._bars.get(symbol, [])
-        return bars[: bisect_right(self._days.get(symbol, []), day)]
+        return self._bars.get(symbol, [])[: self._count(symbol, day)]
+
+    def tail(self, symbol: str, day: date, count: int) -> list[Bar]:
+        """The last `count` bars known at the close of `day` (fewer if that is
+        all there are), without copying the history before them."""
+        end = self._count(symbol, day)
+        return self._bars.get(symbol, [])[max(0, end - count) : end]
+
+    def asof(self, symbol: str, day: date) -> Bar | None:
+        """The newest bar known at the close of `day`, which may be older."""
+        end = self._count(symbol, day)
+        return self._bars[symbol][end - 1] if end else None
 
     def on(self, symbol: str, day: date) -> Bar | None:
-        known = self.upto(symbol, day)
-        return known[-1] if known and known[-1].day == day else None
+        bar = self.asof(symbol, day)
+        return bar if bar is not None and bar.day == day else None
 
     def until(self, day: date) -> "Bars":
         """Only the bars known at the close of `day`, as if later ones never came."""
-        return Bars({s: self.upto(s, day) for s in self._bars})
+        cut = Bars({})
+        for symbol, bars in self._bars.items():
+            end = self._count(symbol, day)
+            # Slices of series this object already sorted and checked.
+            cut._bars[symbol] = bars[:end]
+            cut._days[symbol] = self._days[symbol][:end]
+        return cut
 
     def last_day(self, symbol: str) -> date | None:
         days = self._days.get(symbol)
@@ -97,12 +120,65 @@ def momentum(context: FeatureContext, params: dict[str, Any]) -> Feature:
         raise ValueError("skip_days must be shorter than lookback_days")
 
     def value(symbol: str, day: date) -> float | None:
-        known = context.bars.upto(symbol, day)
+        known = context.bars.tail(symbol, day, p.lookback_days + 1)
         if len(known) <= p.lookback_days or known[-1].day != day:
             return None
         end = known[-1 - p.skip_days].close
         start = known[-1 - p.lookback_days].close
         return end / start - 1
+
+    return value
+
+
+class DaysParams(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    days: int = Field(gt=1, le=2520)
+
+
+def _window(context: FeatureContext, symbol: str, day: date, count: int) -> list[Bar]:
+    """The last `count` bars ending on `day`, or nothing until all of them exist."""
+    known = context.bars.tail(symbol, day, count)
+    if len(known) < count or known[-1].day != day:
+        return []
+    return known
+
+
+def reversal(context: FeatureContext, params: dict[str, Any]) -> Feature:
+    """The negative of the return over the last `days` trading days, so recent
+    losers rank high."""
+    p = DaysParams.model_validate(params)
+
+    def value(symbol: str, day: date) -> float | None:
+        known = _window(context, symbol, day, p.days + 1)
+        return -(known[-1].close / known[0].close - 1) if known else None
+
+    return value
+
+
+def volatility(context: FeatureContext, params: dict[str, Any]) -> Feature:
+    """The negative of realised volatility: the sample standard deviation of the
+    last `days` daily returns, annualised, so quiet names rank high."""
+    p = DaysParams.model_validate(params)
+
+    def value(symbol: str, day: date) -> float | None:
+        known = _window(context, symbol, day, p.days + 1)
+        if not known:
+            return None
+        returns = [b.close / a.close - 1 for a, b in pairwise(known)]
+        return -statistics.stdev(returns) * math.sqrt(252)
+
+    return value
+
+
+def distance_from_high(context: FeatureContext, params: dict[str, Any]) -> Feature:
+    """The close over the highest close of the last `days` bars, this day's
+    included: 1 at a new high, lower the further below it."""
+    p = DaysParams.model_validate(params)
+
+    def value(symbol: str, day: date) -> float | None:
+        known = _window(context, symbol, day, p.days)
+        return known[-1].close / max(b.close for b in known) if known else None
 
     return value
 
@@ -136,5 +212,8 @@ def insider_flow(context: FeatureContext, params: dict[str, Any]) -> Feature:
 
 FEATURES: dict[str, Callable[[FeatureContext, dict[str, Any]], Feature]] = {
     "momentum": momentum,
+    "reversal": reversal,
+    "volatility": volatility,
+    "distance_from_high": distance_from_high,
     "insider_flow": insider_flow,
 }

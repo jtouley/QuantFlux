@@ -10,7 +10,8 @@
   carried forward; open positions are liquidated and taxed at the end, for the
   strategy and the buy-and-hold benchmark alike.
 - Validation is walk-forward by calendar year: each year's variant is the one
-  with the best Sharpe before that year. Every variant ever run for the
+  with the best Sharpe before that year, on a history that stops
+  `split.embargo_days` trading days short of it. Every variant ever run for the
   strategy is counted, and the Sharpe ratio is deflated for that many trials.
 - Intervals are 95% circular block-bootstrap intervals, paired with the
   benchmark for the excess return.
@@ -28,7 +29,7 @@ import os
 import random
 import statistics
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -65,6 +66,9 @@ class Split(Strict):
     train: Window
     validation: Window
     sealed: Window
+    # Trading days left out between the history a variant is chosen on and the
+    # window it is then scored on.
+    embargo_days: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def in_order(self) -> "Split":
@@ -365,6 +369,36 @@ def signal_targets(
 LOOKAHEAD_SAMPLES = 20
 
 
+def check_feature_lookahead(
+    feature: str,
+    params: dict[str, Any],
+    context: FeatureContext,
+    days: list[date],
+    members: Callable[[date], Iterable[str]],
+    refuser: str = "backtest",
+) -> None:
+    """Refuse a feature whose value on a day changes when later bars are removed.
+
+    After freqtrade's lookahead analysis: recompute the feature on evenly
+    spaced decision days with every later bar cut off, and compare with the
+    full-history value. Any difference means the feature read the future.
+    `members` names the symbols to compare on a day.
+    """
+    if not days:
+        return
+    step = max(1, len(days) // LOOKAHEAD_SAMPLES)
+    full = FEATURES[feature](context, params)
+    for day in days[::step][:LOOKAHEAD_SAMPLES]:
+        cut = context.model_copy(update={"bars": context.bars.until(day)})
+        truncated = FEATURES[feature](cut, params)
+        for symbol in sorted(members(day)):
+            if full(symbol, day) != truncated(symbol, day):
+                raise ValueError(
+                    f"Feature {feature} reads data after {day} for {symbol}: "
+                    f"look-ahead bias, so the {refuser} refuses"
+                )
+
+
 def check_lookahead(
     bars: Bars,
     universe: frozenset[str],
@@ -372,25 +406,14 @@ def check_lookahead(
     context: FeatureContext,
     days: list[date],
 ) -> None:
-    """Refuse a feature whose value on a day changes when later bars are removed.
-
-    After freqtrade's lookahead analysis: recompute the feature on evenly
-    spaced decision days with every later bar cut off, and compare with the
-    full-history value. Any difference means the feature read the future.
-    """
-    if not days:
-        return
-    step = max(1, len(days) // LOOKAHEAD_SAMPLES)
-    full = FEATURES[signal.feature](context, signal.params)
-    for day in days[::step][:LOOKAHEAD_SAMPLES]:
-        cut = context.model_copy(update={"bars": bars.until(day)})
-        truncated = FEATURES[signal.feature](cut, signal.params)
-        for symbol in sorted(universe):
-            if full(symbol, day) != truncated(symbol, day):
-                raise ValueError(
-                    f"Feature {signal.feature} reads data after {day} for {symbol}: "
-                    "look-ahead bias, so the backtest refuses"
-                )
+    """The look-ahead check for a backtest's signal over its fixed universe."""
+    check_feature_lookahead(
+        signal.feature,
+        signal.params,
+        context.model_copy(update={"bars": bars}),
+        days,
+        lambda day: universe,
+    )
 
 
 def trading_days(bars: Bars, benchmark: str, window: Window) -> list[date]:
@@ -623,6 +646,24 @@ class Backtester:
         if window.end >= self.research.split.sealed.start:
             raise ValueError("This window reaches into the sealed period")
 
+    def history(self, end: date) -> Window:
+        """The history a variant is chosen on before a window scored after `end`.
+
+        It runs from the train start to `end`, less the split's embargo: that
+        many of the benchmark's trading days are dropped from its end (after
+        skfolio's WalkForward purged_size and Lopez de Prado), so returns
+        still correlated with the scored window do not pick the variant.
+        """
+        embargo = self.research.split.embargo_days
+        if embargo:
+            days = [d for d in self.bars.days(self.research.benchmark) if d <= end]
+            if len(days) <= embargo:
+                raise ValueError(
+                    f"The {embargo}-day embargo leaves no history before {end}"
+                )
+            end = days[-1 - embargo]
+        return Window(start=self.research.split.train.start, end=end)
+
     def train(self) -> BacktestReport:
         window = self.research.split.train
         self._guard(window)
@@ -656,10 +697,7 @@ class Backtester:
             )
             # Everything from the train start up to the day before the fold,
             # which may lie in the fold's own year.
-            history = Window(
-                start=self.research.split.train.start,
-                end=fold.start - timedelta(days=1),
-            )
+            history = self.history(fold.start - timedelta(days=1))
             chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
             folds.append(Fold(year=year, signal=chosen))
             for series, part in (
@@ -694,10 +732,7 @@ class Backtester:
         window = self.research.split.sealed
         signals = self.research.variants()
         trials = self._record_trials(signals)
-        history = Window(
-            start=self.research.split.train.start,
-            end=self.research.split.validation.end,
-        )
+        history = self.history(self.research.split.validation.end)
         chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
         series = self._run(chosen, window)
         report = self._report(
@@ -719,6 +754,13 @@ class Backtester:
         **extra: Any,
     ) -> BacktestReport:
         costs = self.research.costs
+        embargo = self.research.split.embargo_days
+        embargo_line = (
+            f" Embargo: the history each walk-forward or sealed variant is chosen "
+            f"on ends {embargo} trading days before the window it is scored on."
+            if embargo
+            else ""
+        )
         return BacktestReport(
             strategy=self.strategy.id,
             strategy_sha256=self.sha,
@@ -738,6 +780,7 @@ class Backtester:
                 f"circular block bootstrap, {BLOCK_DAYS}-day blocks, "
                 f"{RESAMPLES} draws. "
                 f"Sharpe deflated for {scores.trials} trials. Zero risk-free rate."
+                f"{embargo_line}"
             ),
             **extra,
         )

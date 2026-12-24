@@ -17,6 +17,8 @@ from quantflux_research.backtest import (
     load_strategy,
     strategies_dir,
 )
+from quantflux_research.evaluate import EvaluationReport, Request
+from quantflux_research.evaluate import run as run_evaluation
 from quantflux_research.fred import SeriesSnapshot, latest_series, series_by_version
 from quantflux_research.fundamentals import (
     FundamentalsResult,
@@ -270,6 +272,56 @@ def create_server(root: Path | None = None) -> FastMCP:
         report = tester.train() if window == "train" else tester.validation()
         record_result(root, "backtest", report.model_dump(mode="json"))
         return report
+
+    @server.tool(annotations=read_only)
+    def evaluate_signal(
+        feature: str | None = None,
+        params: dict[str, Any] | None = None,
+        strategy_id: str | None = None,
+        start: date | None = None,
+        end: date | None = None,
+        universe_top: int | None = None,
+        min_price: float = 5.0,
+        symbols: list[str] | None = None,
+        rebalance: Literal["daily", "weekly", "monthly"] | None = None,
+        horizons: list[int] | None = None,
+        quantiles: int = 5,
+    ) -> EvaluationReport:
+        """Judge a feature's ranking before any portfolio is built.
+
+        On each rebalance close, ranks a point-in-time universe by the feature
+        and reports, per horizon in trading days (default 5, 21, 63): the mean
+        rank IC against forward returns entered at the next close, each
+        quantile's mean return less the universe's, the top-minus-bottom
+        spread, turnover and rank autocorrelation, with block-bootstrap
+        intervals. The universe is the universe_top symbols by trailing dollar
+        volume at min_price or more, recomputed each rebalance, or a fixed
+        list of symbols. Give a feature with start and end, or a strategy_id
+        to evaluate its variants (default its train window; its sealed period
+        is refused). Gross of costs. Every test run is counted, and each
+        verdict is Bonferroni adjusted for that count. Returns statistics
+        only, never prices; recorded under result_id.
+        """
+        report = run_evaluation(
+            root,
+            Request(
+                strategy_id=strategy_id,
+                feature=feature,
+                params=params,
+                start=start,
+                end=end,
+                universe_top=universe_top,
+                min_price=min_price,
+                symbols=symbols,
+                rebalance=rebalance,
+                horizons=horizons,
+                quantiles=quantiles,
+            ),
+        )
+        result_id = record_result(
+            root, "evaluate_signal", report.model_dump(mode="json")
+        )
+        return report.model_copy(update={"result_id": result_id})
 
     return server
 
