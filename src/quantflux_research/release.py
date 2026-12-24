@@ -264,6 +264,19 @@ def replaced_by(builds: Path, build_id: str) -> str | None:
     return None
 
 
+def rolled_back(builds: Path, build_id: str) -> str | None:
+    """Why the owner last moved LATEST off this build, unless a later decision
+    served it again."""
+    for entry in reversed(serving_log(builds)):
+        if entry["action"] == "hold":
+            continue
+        if entry["to"] == build_id:
+            return None
+        if entry["action"] == "rollback" and entry["from"] == build_id:
+            return str(entry["reason"])
+    return None
+
+
 # -------------------------------------------------------------- the build diff
 
 
@@ -348,21 +361,34 @@ def diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _lost(change: Mapping[str, Any]) -> int:
+    """Rows the table had that are gone. New rows never make up for them, where
+    the rows were matched by key."""
+    if "past" in change:
+        return change["past"]["gone"]
+    return change["rows"]["old"] - (change["rows"]["new"] or 0)
+
+
 def shrunk(changes: Mapping[str, Any], limit: float = SHRINK_LIMIT) -> list[str]:
-    """Each mart that lost more than `limit` of its rows, in plain words. A mart
-    whose contract was removed is not a shrink: the contract-version check
-    judges that."""
-    gone = {MART_SCHEMA + c for c in changes["contracts"]["removed"]}
+    """Each mart where more than `limit` of the rows it had are gone, or hold
+    other values though no contract changed, in plain words. A mart whose
+    contract was removed is not a shrink: the contract-version check judges that."""
+    contracts = changes["contracts"]
+    gone = {MART_SCHEMA + c for c in contracts["removed"]}
+    same_rules = not any(contracts.values())
     out = []
     for table, change in changes["tables"].items():
-        before, after = change["rows"]["old"], change["rows"]["new"] or 0
+        before = change["rows"]["old"]
         if not table.startswith(MART_SCHEMA) or table in gone or not before:
             continue
-        lost = before - after
-        if lost > limit * before:
-            out.append(
-                f"{table} lost {lost:,} of {before:,} rows ({lost / before:.1%})"
-            )
+        found = [("lost", _lost(change))]
+        if same_rules and "past" in change and not change["past"]["pooled"]:
+            found.append(("changed", change["past"]["changed"]))
+        out += [
+            f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
+            for what, n in found
+            if n > limit * before
+        ]
     return out
 
 
@@ -397,4 +423,7 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
             f"{table}: rows {rows['old']:,} -> {rows['new']:,}, {same}"
             + ("" if columns == "none" else f", columns: {columns}")
         )
+        if past := change.get("past"):
+            gone, changed = f"{past['gone']:,} gone", f"{past['changed']:,} changed"
+            lines.append(f"  of the rows it had: {gone}, {changed}")
     return lines

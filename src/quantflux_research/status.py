@@ -22,6 +22,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from quantflux_research import calendar, release
 from quantflux_research.build import latest_build, raw_sources
+from quantflux_research.contracts import load_contracts, stale_contracts
 from quantflux_research.dbt_raw import newest_per_period
 from quantflux_research.landing import landings
 from quantflux_research.registry import Source, adapter_type, load_catalog
@@ -79,6 +80,10 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
         return None
     loaded = f"last loaded {newest.retrieved_at:%Y-%m-%d %H:%M} UTC"
     if source.refresh == "quarterly":
+        # Loaded today says nothing about which quarters were loaded.
+        missing = kind.missing(source, lake, now.astimezone(calendar.EXCHANGE).date())
+        if missing:
+            return f"no file covers {', '.join(missing)}"
         return loaded if now - newest.retrieved_at > QUARTER else None
     try:
         session = last_full_session(now)
@@ -124,11 +129,27 @@ def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
     )
 
 
+def _failed_since(lake: Path, passed: str) -> list[str]:
+    """The newest failed build, unless one has passed or been served since."""
+    failures = [
+        json.loads(path.read_text())
+        for path in (lake / "builds").glob("*/failure.json")
+    ]
+    newest = max(failures, key=lambda doc: doc["failed_at"], default=None)
+    if newest is None or datetime.fromisoformat(
+        newest["failed_at"]
+    ) <= datetime.fromisoformat(passed):
+        return []
+    why = "; ".join(newest.get("why", ["see its failure.json"]))
+    return [f"the last build, {newest['build_id']}, failed: {why}"]
+
+
 def build_status(lake: Path) -> BuildStatus:
     problems = []
     log = release.serving_log(lake / "builds")
     if log and log[-1]["action"] == "hold":
         problems.append(f"{log[-1]['build_id']} is held: {log[-1]['reason']}")
+    problems += _failed_since(lake, log[-1]["at"] if log else "0001-01-01T00:00Z")
     found = latest_build(lake)
     if found is None:
         problems.append("no build has passed; run quantflux-build")
@@ -136,6 +157,12 @@ def build_status(lake: Path) -> BuildStatus:
             build_id=None, built_at=None, problems=tuple(problems), warnings=()
         )
     manifest = found[0]
+    stale = stale_contracts(manifest.contracts, load_contracts().values())
+    if stale:
+        problems.append(
+            f"LATEST was built under other contracts; run quantflux-build "
+            f"({len(stale)}: {stale[0]})"
+        )
     for source in raw_sources():
         held = {entry.dataset_version for entry in manifest.inputs.get(source, [])}
         newer = {e.dataset_version for e in newest_per_period(lake, source)} - held

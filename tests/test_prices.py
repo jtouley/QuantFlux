@@ -102,6 +102,13 @@ SPLITS = [
                 "split_from": 0,
                 "split_to": 3,
             },
+            {  # SYNB has no bar on the 4th: the split shows in its bar of the 5th
+                "id": "S3",
+                "ticker": "SYNB",
+                "execution_date": "2026-03-04",
+                "split_from": 20,
+                "split_to": 21,
+            },
         ],
         "next_url": "https://api.massive.com/v3/reference/splits?cursor=b",
     },
@@ -123,6 +130,14 @@ DIVIDENDS = {
             "ex_dividend_date": "2026-03-05",
             "cash_amount": 9.0,
             "currency": "CAD",
+            "dividend_type": "CD",
+        },
+        {
+            "id": "D4",
+            "ticker": "SYNB",
+            "ex_dividend_date": "2026-03-04",
+            "cash_amount": 0.1,
+            "currency": "USD",
             "dividend_type": "CD",
         },
         {
@@ -251,14 +266,67 @@ def test_dividends_come_by_month(tmp_path: Path) -> None:
     assert entry.period == "2024-02"
     assert "gte=2024-02-01&ex_dividend_date.lte=2024-02-29" in str(seen[0].url)
 
-    def due(now: datetime) -> list[str]:
-        months = vendor_json.months_due(
-            tmp_path, source.id, date(2024, 1, 5), date(2024, 4, 1), now
-        )
-        return [f"{m:%Y-%m}" for m in months]
-
     # February was fetched today, long after it ended: it is settled.
-    assert due(NOW) == ["2024-01", "2024-03", "2024-04"]
+    span = date(2024, 1, 5), date(2024, 4, 1)
+    months = vendor_json.months_due(tmp_path, source.id, *span)
+    assert [f"{m:%Y-%m}" for m in months] == ["2024-01", "2024-03", "2024-04"]
+
+
+def _grouped(index: int, **changed: object) -> dict[str, bytes]:
+    return {"/v2/": json.dumps(json.loads(grouped(index)) | changed).encode()}
+
+
+def test_a_day_is_taken_only_once_it_is_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = load_catalog()["massive-stocks-daily"]
+    today = datetime.now(NEW_YORK).date() + timedelta(days=1)
+    with pytest.raises(ingest.Refused, match="before 20:00 New York"):
+        daily(tmp_path, source, today, respond(_grouped(0)))
+    with pytest.raises(ingest.Refused, match="says 2026-03-02 has 9 bars and sent 2"):
+        daily(tmp_path, source, DAYS[0], respond(_grouped(0, resultsCount=9)))
+    # An error sent as a 200 is not an empty day.
+    error = {"/v2/": b'{"status": "ERROR", "adjusted": false}'}
+    with pytest.raises(ingest.Refused, match="no results; it says 'ERROR'"):
+        daily(tmp_path, source, DAYS[0], respond(error))
+    assert manifests(tmp_path, source) == []
+
+
+def test_a_load_that_lost_most_of_its_rows_waits_for_the_owner(tmp_path: Path) -> None:
+    source = load_catalog()["massive-stocks-daily"]
+    first = daily(tmp_path, source, DAYS[0], respond(_grouped(0)))
+    empty = respond(_grouped(0, results=[], resultsCount=0))
+    with pytest.raises(ingest.Refused, match="holds 0 rows and the accepted copy 2"):
+        daily(tmp_path, source, DAYS[0], empty)
+    assert vendor_json.newest_per_period(tmp_path, source.id) == [first]
+    refused = sorted((tmp_path / "landing" / source.id).glob("*.json"))[-1].stem
+    taken = ingest.reparse(tmp_path, source, refused, "the exchange was closed")
+    assert vendor_json.newest_per_period(tmp_path, source.id) == [taken]
+
+
+def test_a_file_set_aside_gives_way_to_the_one_before_it(tmp_path: Path) -> None:
+    source = load_catalog()["massive-stocks-daily"]
+    good = daily(tmp_path, source, DAYS[0], respond(_grouped(0)))
+    bad = daily(tmp_path, source, DAYS[0], respond(_grouped(0, status="odd")))
+    kind = vendor_json.JsonFile
+
+    def decide(action: str, reason: str = "prices from another day") -> None:
+        store.decide(tmp_path, source.id, bad.dataset_version, kind, action, reason)
+
+    with pytest.raises(ValueError, match="Say why"):
+        decide("reject", " ")
+    with pytest.raises(ValueError, match="is not set aside"):
+        decide("restore")
+    decide("reject")
+    assert vendor_json.newest_per_period(tmp_path, source.id) == [good]
+    with pytest.raises(ValueError, match="is already set aside"):
+        decide("reject")
+    decide("restore", "it was right after all")
+    assert vendor_json.newest_per_period(tmp_path, source.id) == [bad]
+    # Both decisions stay on record, and the file was never touched.
+    log = store.decisions(tmp_path, source.id)
+    assert [entry["action"] for entry in log] == ["reject", "restore"]
+    assert len(manifests(tmp_path, source)) == 2
 
 
 def test_an_empty_day_is_due_again_unless_the_exchange_was_closed() -> None:
@@ -381,10 +449,11 @@ def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:
         math.prod(1 + r for r in expected[1:])
     )
     assert [r[3] for r in syna] == [100.0, 102.0, 51.5, 52.0, 53.0]
-    # A CAD dividend is left out; a gap day makes one return across it.
+    # A CAD dividend is left out; a gap day makes one return across it, and the
+    # split and dividend of that day are in it, not lost with the missing bar.
     syna_b = [r for r in rows if r[0] == "SYNB"]
     assert [r[1] for r in syna_b] == [DAYS[0], DAYS[1], DAYS[3]]
-    assert syna_b[2][4] == pytest.approx(12 / 11 - 1)
+    assert syna_b[2][4] == pytest.approx((12 * 21 / 20 + 0.1) / 11 - 1)
     # Bars are known from 4 pm New York time on their day.
     assert syna[0][6] == datetime.combine(DAYS[0], time(16), NEW_YORK)
 

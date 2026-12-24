@@ -85,6 +85,16 @@ load that passes. Two differences are deliberate: a failed error rule never
 reaches LATEST here, where the registry serves it with a notice, and httpx stays
 the transport because vendor keys arrive through the session's proxy.
 
+**A line-by-line audit of both registries (24 December 2026).** Both codebases were read against ours, and what
+could put bad data in or give a wrong answer was taken: refusing a load that lost half its rows, and setting an accepted
+file aside (coffee-data-tracker's `importers.py`); a check for columns a file leaves empty, a test that sees every rule
+fail, a build lock, private-only backup and a scheduled run (health-data-registry's `quality.py`, `naming.py` and
+`fill-private.yml`); counting past rows that changed, not only totals (coffee-data-tracker's `release_changes`).
+
+Left out on purpose, because one owner reads this and nothing is published: trend bands across builds, sealed question
+sets that score model answers, registers of open questions and expected failures, contracts for FRED, company facts and
+Alpaca, strict typing in CI, copy-paste checks, and everything for a public site or many contributors.
+
 **Paper by default, toolsets narrow (alpaca-mcp-server).** Alpaca's server is
 paper unless `ALPACA_PAPER_TRADE=false` and limits tools with
 `ALPACA_TOOLSETS`, but has no per-order confirmation: its README asks people to

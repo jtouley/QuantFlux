@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_insider_transactions
 name: Insider transactions, point in time
-version: 1.2.0
+version: 1.3.0
 status: active
 description:
   purpose: Every non-derivative insider transaction with the moment it became public and its signed size.
@@ -73,9 +73,9 @@ schema:
     dimension: consistency
     severity: warning
   - name: fresh_filings
-    description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter. With no filings yet there is none to judge.
+    description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter. A filing dated in the future is left out, so one wrong date cannot hide a stale mart. With no filings yet there is none to judge.
     type: sql
-    query: select coalesce(date_diff('day', max(filing_date), current_date), 0) from {object}
+    query: select coalesce(date_diff('day', max(filing_date) filter (where filing_date <= current_date), current_date), 0) from {object}
     mustBeLessOrEqualTo: 150
     dimension: timeliness
     severity: warning

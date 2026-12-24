@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_daily_bar_events
-    contract_version: 1.1.0
+    contract_version: 1.1.1
   columns:
   - name: symbol
     data_type: varchar
@@ -42,10 +42,10 @@ models:
     - not_null
   - name: split_ratio
     data_type: double
-    description: New shares per old share if the stock split that day.
+    description: New shares per old share, from splits since the bar before.
   - name: dividend
     data_type: double
-    description: USD per share going ex that day.
+    description: USD per share gone ex since the bar before.
   data_tests:
   - unique_key:
       arguments:

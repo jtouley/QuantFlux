@@ -2,14 +2,14 @@
 
 import json
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from ingest_fixtures import SPLITS_URL
 from release_fixtures import NEW, OLD, old_build
 
-from quantflux_research import release, status, vendor_json
+from quantflux_research import release, sec_datasets, status, vendor_json
 from quantflux_research.landing import Landing
 from quantflux_research.registry import load_catalog
 
@@ -22,9 +22,9 @@ DAILY_URL = "https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/"
 
 
 def _day(lake: Path, day: date, records: int = 1) -> None:
-    # An empty answer comes before the day is out, a full one after.
-    hour = 23 if records else 12
-    fetched = datetime(day.year, day.month, day.day, hour, 59, tzinfo=UTC)
+    # An empty answer comes before the day is out, a full one the next morning.
+    after = datetime(day.year, day.month, day.day, 12, 59, tzinfo=UTC)
+    fetched = after + timedelta(days=1 if records else 0)
     page = [(f"{DAILY_URL}{day}", b"{}", fetched)]
     vendor_json.save(lake, DAILY, day.isoformat(), page, records)
 
@@ -67,12 +67,16 @@ def test_daily_bars_name_each_missing_session(tmp_path: Path) -> None:
 def test_a_quarterly_source_is_overdue_after_a_quarter(tmp_path: Path) -> None:
     from dataset_fixtures import form345, store
 
-    entry = store(tmp_path, INSIDER.id, "2026q1_form345.zip", form345())
-    assert status.overdue(tmp_path, INSIDER, entry.retrieved_at + status.QUARTER) is (
-        None
-    )
-    later = entry.retrieved_at + status.QUARTER * 1.01
-    assert "last loaded" in (status.overdue(tmp_path, INSIDER, later) or "")
+    store(tmp_path, INSIDER.id, "2026q1_form345.zip", form345())
+    # A quarter's file may be out up to 137 days after the last one held ends.
+    in_time = datetime(2026, 3, 31, tzinfo=UTC) + sec_datasets.PUBLISHED_WITHIN
+    assert status.overdue(tmp_path, INSIDER, in_time) is None
+    late = status.overdue(tmp_path, INSIDER, in_time + timedelta(days=2))
+    assert late == "no file covers after 2026-03-31"
+    # Loaded today, yet a quarter in the middle was never fetched.
+    store(tmp_path, INSIDER.id, "2026q3_form345.zip", form345())
+    gap = status.overdue(tmp_path, INSIDER, in_time)
+    assert gap == "no file covers 2026-04-01 to 2026-06-30"
 
 
 def test_a_refused_or_unfinished_load_shows_until_its_scope_passes(
@@ -126,6 +130,41 @@ def test_a_held_build_waits_for_the_owner(tmp_path: Path) -> None:
     assert held == f"{NEW} is held: marts.m lost 5 of 10 rows"
     release.serve(builds, NEW, action="accept_shrink", reason="right")
     assert status.build_status(tmp_path).problems == ()
+
+
+def test_a_failed_build_shows_until_one_passes(tmp_path: Path) -> None:
+    old_build(tmp_path, OLD, 10)
+    builds = tmp_path / "builds"
+    release.serve(builds, OLD, reason="first")
+    failed = {"build_id": NEW, "failed_at": "2999-01-01T00:00:00+00:00"}
+    (builds / NEW).mkdir()
+    why = ["rule daily.positive_prices: 3 rows"]
+    (builds / NEW / "failure.json").write_text(json.dumps({**failed, "why": why}))
+    (problem,) = status.build_status(tmp_path).problems
+    assert problem == f"the last build, {NEW}, failed: {why[0]}"
+    earlier = {**failed, "failed_at": "2020-01-01T00:00:00+00:00"}
+    (builds / NEW / "failure.json").write_text(json.dumps(earlier))
+    assert status.build_status(tmp_path).problems == ()
+
+
+def test_a_build_under_older_contracts_is_a_problem(tmp_path: Path) -> None:
+    manifest = old_build(tmp_path, OLD, 10)
+    release.serve(tmp_path / "builds", OLD, reason="first")
+    path = tmp_path / "builds" / OLD / "manifest.json"
+
+    def built_with(version: str) -> tuple[str, ...]:
+        versions = {**manifest.contracts, "fct_daily_bars": version}
+        changed = manifest.model_copy(update={"contracts": versions})
+        path.chmod(0o644)
+        path.write_text(changed.model_dump_json())
+        return status.build_status(tmp_path).problems
+
+    now = manifest.contracts["fct_daily_bars"]
+    major, minor, patch = now.split(".")
+    # A patch changes words, never rows.
+    assert built_with(f"{major}.{minor}.{int(patch) + 1}") == ()
+    (problem,) = built_with(f"{major}.{int(minor) + 1}.0")
+    assert "run quantflux-build (1: fct_daily_bars" in problem
 
 
 def test_the_command_exits_1_while_something_needs_attention(

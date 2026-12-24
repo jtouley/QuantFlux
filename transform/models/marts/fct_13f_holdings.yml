@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_13f_holdings
-    contract_version: 1.2.0
+    contract_version: 1.3.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -76,7 +76,7 @@ models:
   - odcs_check:
       name: odcs__fct_13f_holdings__implausible_values
       description: Few holdings are worth more than 100,000 dollars a share (0.47% when calibrated); more
-        points at a value left in thousands.
+        points at dollars multiplied by 1,000 again.
       arguments:
         measure_sql: select coalesce(100.0 * count(*) filter (where shares > 0 and value_usd / shares
           > 100000) / nullif(count(*), 0), 0) from {object}
@@ -90,11 +90,32 @@ models:
           dimension: accuracy
           column: null
   - odcs_check:
+      name: odcs__fct_13f_holdings__values_in_thousands
+      description: Few common-stock lines filed since values became dollars on 3 January 2023 are worth
+        under 10 cents a share (about 0.05% a year were before); more are managers who still report thousands,
+        so value_usd is 1,000 times too small on them. 2.96% to 10.24% a year were from 2023 to 2026,
+        so this rule warns until they are corrected at the source or by a reviewed rule.
+      arguments:
+        measure_sql: select coalesce(100.0 * count(*) filter (where value_usd / shares < 0.1) / nullif(count(*),
+          0), 0) from {object} where is_common_long and shares > 0 and value_usd > 0 and filing_date >=
+          DATE '2023-01-03'
+        condition: value <= 0.1
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: fct_13f_holdings
+          rule: values_in_thousands
+          dimension: accuracy
+          column: null
+  - odcs_check:
       name: odcs__fct_13f_holdings__fresh_filings
       description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
-        With no filings yet there is none to judge.
+        A filing dated in the future is left out, so one wrong date cannot hide a stale mart. With no
+        filings yet there is none to judge.
       arguments:
-        measure_sql: select coalesce(date_diff('day', max(filing_date), current_date), 0) from {object}
+        measure_sql: select coalesce(date_diff('day', max(filing_date) filter (where filing_date <= current_date),
+          current_date), 0) from {object}
         condition: value <= 150.0
         nothing_to_judge: false
       config:

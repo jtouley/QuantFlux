@@ -44,6 +44,20 @@ from health-data-registry: save first, check after.
   list may have changed since (`control_plane/ingestion.yaml`).
 - `quantflux-ingest --reparse <source> <load>` checks a landed load again from
   disk, for when the check was wrong and the data was not.
+- A load with under half the rows of the accepted copy of its period is refused,
+  as is a daily file fetched before 8 pm New York time that day, one with fewer
+  rows than it says it has, and an SEC table with a header and no rows. When a
+  drop is right, take it with `--reparse <source> <load> --accept-drop WHY`.
+- `quantflux-ingest <source> --reject <version> --reason WHY` sets an accepted
+  file aside: the file of its period before it takes its place, and the decision
+  stays in `rejected/<source>.jsonl`. `--restore` takes it back.
+- A publisher that asks for a pause gets it, up to five minutes; past that the
+  load ends and goes on at the next run. A file that is not there (404) does not
+  stop the loads after it.
+
+The lake is `QUANTFLUX_LAKE`, as a full path, or `lake/` when a command runs from
+the root of a checkout. Anywhere else a command refuses to start, so private
+vendor files never land in a folder Git might take.
 
 A source is a catalog entry plus an adapter type; the type's own settings live in
 the entry's `source:` block. Requests are paced per site across every process
@@ -53,9 +67,33 @@ that shares the lake. Other machines and tools that call the SEC share its
 `quantflux-status` says what needs you, and exits 1 when something does: a source
 overdue for its catalog `refresh` (`weekdays` sources by the NYSE calendar, with
 each missing session of the daily files counted), a load that was refused or never
-finished, a warehouse that lacks newer files, or a held build. A source never
+finished, a quarter no SEC file covers, a warehouse that lacks newer files or was
+built under other contracts, a build that failed since the last good one, or a held
+build. A source never
 loaded is not in use, so it is never overdue. `list_sources` and
 `describe_dataset` carry the same two facts per source.
+
+## Back the lake up, and refresh it on weekdays
+
+`quantflux-backup push` copies the lake to private Hugging Face datasets in the
+token owner's account, and `quantflux-backup pull` fills a new machine from them.
+`control_plane/backup.yaml` says which source goes to which dataset. Install it
+with `uv sync --locked --no-editable --extra backup` and set `HF_TOKEN`.
+
+- Each run first asks Hugging Face whether the dataset is private. A public one
+  is refused and a missing one is created private.
+- Raw bytes go before the manifests that name them. Pull overwrites nothing, and a
+  build checks each raw file's hash wherever it came from.
+- `quantflux-lake-records` keeps what cannot be fetched again: trials, looks,
+  sealed scores and the serving log. The order ledger is never sent.
+
+`.github/workflows/refresh.yml` does the weekday round for the price sources:
+pull, fetch what is due, build with every rule, report the status, push. It starts
+to run once this branch is on `main` and the owner has added the `HF_TOKEN` and
+`QUANTFLUX_MASSIVE_API_KEY` secrets; without them it says so and stops. This
+repository is public, so the job prints counts and rule names only and keeps no
+artifacts. It serves nothing: run `quantflux-backup pull` and `quantflux-build`
+where the research server runs.
 
 ## Load SEC company facts
 
@@ -148,9 +186,12 @@ between the raw zip and an answer is hand-written SQL:
 - A build is named by the hash of everything it read (raw files, contracts, dbt
   project, code and engine versions), so the same inputs give the same id and are
   reused. `--rebuild` builds them again and proves the tables come out the same.
-- Every move of LATEST is a line in `lake/builds/serving_log.jsonl`. A mart that
-  loses more than 1% of its rows holds LATEST where it is until you accept it
-  with `--accept-shrink --reason`. `--rollback <id> --reason` serves an earlier
+- Every move of LATEST is a line in `lake/builds/serving_log.jsonl`. Rows
+  are matched by their contract's key, so new days never hide old rows: LATEST
+  stays where it is when more than 1% of the rows a mart had are gone, or hold
+  other values with no contract change to explain them, until you accept it with
+  `--accept-shrink --reason`. A build that was rolled back is not served again by
+  the next run, and two builds of one lake never run together. `--rollback <id> --reason` serves an earlier
   build that passed, and `--diff [a] [b]` shows the contracts, inputs, row counts
   and columns that changed. A failed build leaves `failure.json`.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
@@ -159,6 +200,11 @@ between the raw zip and an answer is hand-written SQL:
   across (`non_additive`), such as the quarter a 13F position is held at, and a
   metric that would do so does not load. Answers come back as CSV with the SQL that ran, a method line,
   caveats, and the build's provenance down to each raw file's hash.
+- An answer also says what its data does not reach (`data_from`, `data_through`,
+  `not_covered`): no insider trades in a window the files do not cover yet is
+  missing data, not no trades. A total says how many lines had no value, a change
+  is blank when the quarter before it is missing, and a warehouse built under
+  other contracts answers nothing until it is rebuilt.
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
@@ -199,6 +245,8 @@ uv run --locked --no-editable quantflux-build
 - `half_spread_bps` is the Abdi-Ranaldo close-high-low estimate over the last
   21 bars, floored at zero. It is noisy and often zero for liquid names, so
   the backtester's 5 bps minimum slippage still applies on top.
+- A stock often has no trade on the day it splits or goes ex-dividend. The split
+  or dividend then counts in its next bar.
 - A bar is available from 4 pm New York time on its day.
 - The free Massive plan serves two years of history at 5 requests a minute, so
   a year of daily files takes about 50 minutes. Dividends come one ex-date
@@ -260,7 +308,8 @@ that returns one number. Each takes one operator (`mustBe`,
   more), returns of over 50% on more than 1% of rows, a truncated SEC quarter,
   and malformed tickers, currencies and accession numbers.
 - Every raw contract is also checked, without a rule of its own, that its files
-  gave rows, that staging kept each one, and that staging could read every value.
+  gave rows, that none leaves a column empty that the others fill, that staging
+  kept each row, and that staging could read every value.
   A value it cannot read is left empty and listed with its column, its text and
   its file, and the build fails. A column whose publisher really sends such
   values declares `tolerateUnreadable` with the reason, and then it is a warning.
@@ -268,9 +317,14 @@ that returns one number. Each takes one operator (`mustBe`,
   selects or signs rows by the column, the rule is an error.
 - A rule that could not run, or that had no value to judge, fails the build
   whatever its severity.
+- No rule is taken on trust: `tests/test_rules_seen_failing.py` breaks good rows in
+  a named way for each one and sees it fail. A new rule without such a case fails
+  the tests.
 - `severity: warning` passes but is recorded: more rows than usual with
   implausible prices or values, dropped splits, filings dated before their
-  trade, and stale data (timeliness).
+  trade, and stale data (timeliness). One warns today: about 5.6% of 13F stock
+  lines filed since 2023 are worth under 10 cents a share, from managers who still
+  report thousands, so `value_usd` runs low. Share and holder counts are right.
 
 Thresholds come from the real data (the calibration is in each rule's
 description), with room above what was seen. Every build measures every rule
@@ -348,11 +402,18 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   on, so returns still correlated with the scored window do not pick the
   variant. The default, 0, drops none.
 - Scores carry 95% paired block-bootstrap intervals, and the Sharpe ratio is
-  deflated for every variant ever run for the strategy (counted in
-  `lake/eval/trials/`).
+  deflated for every variant ever run for the strategy, and for every other
+  strategy's variants run on overlapping dates (recorded in
+  `lake/eval/trials/`). A trial recorded before trials named their dates counts
+  for every window, and the report's notes say so.
 - `sealed` refuses until `freeze` has written the strategy file's hash to
   `lake/eval/sealed/SHA256SUMS`, and it scores once: a failed strategy is
   retired, not tuned.
+- A sealed score spends its data, not a name. `lake/eval/sealed/scores/` records
+  the dates and universe scored, and a sealed window that overlaps one any
+  strategy has scored, on a universe sharing a symbol with it, is refused: wait
+  for new data, or seal a window that does not overlap. A score recorded without
+  its universe covers every symbol.
 - Shorts, options, margin and crypto are refused until their costs are
   modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
 

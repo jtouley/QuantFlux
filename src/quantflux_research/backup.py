@@ -1,0 +1,245 @@
+"""Keep the lake in private Hugging Face datasets (`quantflux-backup push|pull`).
+
+A lost disk would take what no publisher sends again: files as they were on the day,
+and the record of which tests were spent. control_plane/backup.yaml says which
+dataset holds what.
+
+- Every read and write first checks that Hugging Face calls the dataset private; a
+  public one is refused, and a missing one is created private.
+- Push sends the raw bytes first and the manifests that name them after, so a
+  dataset never lists a file it does not hold. Raw files and manifests never
+  change, so only those missing there are sent.
+- Pull adds what this lake lacks and overwrites nothing. A build checks each raw
+  file against its manifest's hash, wherever the file came from.
+- A log that only grows is refused when the copy there holds lines this one lacks:
+  pull on a fresh lake first.
+
+Ported from health-data-registry (naming.assert_private and ingest.Storage).
+"""
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
+from importlib.resources import files
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from quantflux_research.registry import load_catalog
+from quantflux_research.store import lake_root
+
+PER_COMMIT = 500
+
+
+class NotPrivate(ValueError):
+    """The dataset could not be shown to be private, so nothing was sent or read."""
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Dataset(Strict):
+    sources: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def one_kind(self) -> "Dataset":
+        if bool(self.sources) == bool(self.files):
+            raise ValueError("A dataset holds sources or files, one of the two")
+        return self
+
+
+class Backup(Strict):
+    """control_plane/backup.yaml."""
+
+    datasets: dict[str, Dataset]
+
+    @model_validator(mode="after")
+    def each_source_once(self) -> "Backup":
+        listed = [source for held in self.datasets.values() for source in held.sources]
+        unknown = set(listed) - load_catalog().keys()
+        if unknown or len(set(listed)) != len(listed):
+            raise ValueError("Each source is in the catalog and in one dataset only")
+        return self
+
+
+def backup() -> Backup:
+    path = files("quantflux_research").joinpath("control_plane", "backup.yaml")
+    return Backup.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def assert_private(api: Any, repo: str) -> str:
+    """The dataset's name, once Hugging Face says it is private."""
+    if not api.repo_exists(repo, repo_type="dataset"):
+        api.create_repo(repo, repo_type="dataset", private=True)
+    if api.repo_info(repo, repo_type="dataset").private is not True:
+        raise NotPrivate(f"{repo} is not private on Hugging Face; nothing was sent")
+    return repo
+
+
+# What a dataset holds ----------------------------------------------------------
+
+
+def _raw_named(lake: Path, sources: Iterable[str]) -> set[str]:
+    """The raw files these sources' manifests and landing files name. raw/ is shared
+    by every source, and one source's bytes never go to another's dataset."""
+    found: set[str] = set()
+    for source in sources:
+        for path in (lake / "manifests" / source).glob("*.json"):
+            doc = json.loads(path.read_text())
+            found |= {page["raw_sha256"] for page in doc.get("pages", [doc])}
+        for path in (lake / "landing" / source).glob("*.json"):
+            found |= {f["sha256"] for f in json.loads(path.read_text())["fetches"]}
+    return {f"raw/{sha}" for sha in found}
+
+
+def _under(lake: Path, patterns: Iterable[str]) -> set[str]:
+    return {
+        path.relative_to(lake).as_posix()
+        for pattern in patterns
+        for path in lake.glob(pattern)
+        if path.is_file()
+    }
+
+
+def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
+    """The files of this lake the dataset keeps: those that never change, and those
+    that grow."""
+    manifests = _under(lake, (f"manifests/{s}/*.json" for s in dataset.sources))
+    growing = [f"landing/{s}/*.json" for s in dataset.sources]
+    growing += [f"rejected/{s}.jsonl" for s in dataset.sources]
+    fixed = _raw_named(lake, dataset.sources) | manifests
+    return fixed, _under(lake, [*growing, *dataset.files])
+
+
+# Push and pull -----------------------------------------------------------------
+
+
+def _refuse_lost_lines(
+    api: Any, repo: str, lake: Path, names: Iterable[str], there: set[str]
+) -> None:
+    for name in sorted(n for n in names if n.endswith(".jsonl") and n in there):
+        copy = Path(api.hf_hub_download(repo, name, repo_type="dataset"))
+        if not (lake / name).read_bytes().startswith(copy.read_bytes()):
+            raise ValueError(
+                f"{repo} holds lines of {name} that this lake lacks; nothing was sent"
+            )
+
+
+def _batches(names: set[str]) -> Iterator[list[str]]:
+    """Raw bytes first, then the files that name them."""
+    raw = {name for name in names if name.startswith("raw/")}
+    for group in (sorted(raw), sorted(names - raw)):
+        for start in range(0, len(group), PER_COMMIT):
+            yield group[start : start + PER_COMMIT]
+
+
+def push(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
+    """Send what the dataset lacks; how many files were sent."""
+    from huggingface_hub import CommitOperationAdd
+
+    fixed, growing = kept(lake, dataset)
+    if not fixed | growing:
+        return 0
+    assert_private(api, repo)
+    there = set(api.list_repo_files(repo, repo_type="dataset"))
+    gone = [name for name in fixed - there if not (lake / name).is_file()]
+    if gone:
+        raise ValueError(f"{len(gone)} raw files are missing here, such as {gone[0]}")
+    _refuse_lost_lines(api, repo, lake, growing, there)
+    sending = (fixed - there) | growing
+    for batch in _batches(sending):
+        api.create_commit(
+            repo,
+            [CommitOperationAdd(name, str(lake / name)) for name in batch],
+            repo_type="dataset",
+            commit_message=f"Lake backup: {len(batch)} files",
+        )
+    return len(sending)
+
+
+def _belongs(name: str, dataset: Dataset) -> bool:
+    """Whether a file there is one this dataset keeps, so nothing else lands here."""
+    if Path(name).is_absolute() or ".." in Path(name).parts:
+        return False
+    if dataset.files:
+        # fnmatch's * also crosses folders, as ** does for Path.glob.
+        return any(fnmatch(name, p.replace("**/", "")) for p in dataset.files)
+    folder, _, rest = name.partition("/")
+    if folder == "raw":
+        return len(rest) == 64 and rest.isalnum()
+    owned = rest.removesuffix(".jsonl") if folder == "rejected" else rest.split("/")[0]
+    return folder in ("manifests", "landing", "rejected") and owned in dataset.sources
+
+
+def pull(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
+    """Add the dataset's files this lake lacks; how many were added."""
+    if not api.repo_exists(repo, repo_type="dataset"):
+        return 0
+    assert_private(api, repo)
+    there = api.list_repo_files(repo, repo_type="dataset")
+    names = {n for n in there if _belongs(n, dataset) and not (lake / n).exists()}
+    lake.mkdir(parents=True, exist_ok=True)
+    with (
+        TemporaryDirectory(dir=lake, prefix=".pull-") as staging,
+        ThreadPoolExecutor(8) as pool,
+    ):
+
+        def fetch(name: str) -> None:
+            got = api.hf_hub_download(
+                repo, name, repo_type="dataset", local_dir=staging
+            )
+            (lake / name).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(got, lake / name)
+
+        for batch in _batches(names):  # a manifest lands only after its bytes
+            list(pool.map(fetch, batch))
+    return len(names)
+
+
+def _elsewhere(lake: Path, config: Backup) -> list[str]:
+    listed = {source for held in config.datasets.values() for source in held.sources}
+    found = {path.name for path in (lake / "manifests").glob("*") if path.is_dir()}
+    return sorted(found - listed)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("action", choices=("push", "pull"))
+    config = backup()
+    parser.add_argument(
+        "datasets", nargs="*", help=f"Default: all of {', '.join(config.datasets)}"
+    )
+    args = parser.parse_args()
+    try:
+        from huggingface_hub import HfApi
+        from huggingface_hub.errors import HfHubHTTPError
+    except ImportError:
+        sys.exit("Install the backup extra first: uv sync --extra backup")
+    try:
+        lake = lake_root()
+        unknown = set(args.datasets) - config.datasets.keys()
+        if unknown:
+            raise ValueError(f"No such dataset in backup.yaml: {sorted(unknown)}")
+        api = HfApi()
+        owner = api.whoami()["name"]
+        run = push if args.action == "push" else pull
+        for name in args.datasets or config.datasets:
+            done = run(api, lake, f"{owner}/{name}", config.datasets[name])
+            print(f"{name}: {args.action} {done} file(s)")
+        if args.action == "push" and (left := _elsewhere(lake, config)):
+            print(f"Not backed up, as backup.yaml lists no dataset: {', '.join(left)}")
+    except (OSError, ValueError, HfHubHTTPError) as exc:
+        sys.exit(f"Backup stopped: {exc}")
+
+
+if __name__ == "__main__":
+    main()

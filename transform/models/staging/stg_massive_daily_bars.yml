@@ -116,6 +116,24 @@ models:
           rule: rows_raw_to_staging
           dimension: consistency
           column: null
+  - odcs_check:
+      name: odcs__massive_daily_bars__columns_have_values
+      description: No file leaves a column wholly empty that other files fill often enough for ten values
+        to be expected, and no column is empty in every file.
+      arguments:
+        measure_sql: select count(*) from (select n, filled, sum(filled) over (partition by col) / sum(n)
+          over (partition by col) as usual from (select n, unnest(filled) as filled, generate_subscripts(filled,
+          1) as col from (select count(*) as n, [count("vwap"), count("trades")] as filled from {object}
+          group by _period))) where filled = 0 and n >= 20 and (usual = 0 or usual * n >= 10)
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: massive_daily_bars
+          rule: columns_have_values
+          dimension: completeness
+          column: null
   - values_are_read:
       name: massive_daily_bars_values_are_read
       description: 'Staging could read every value as its contract''s type. Lists each one it could not:

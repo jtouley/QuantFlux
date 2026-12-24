@@ -13,6 +13,7 @@ window:
   column: period_of_report
   default: 4
   maximum: 12
+  spacing_days: 92
 filters:
   - {column: is_common_long, op: "=", value: true}
 dimensions: []
@@ -34,8 +35,9 @@ compare_previous: [holders, shares]
 method: >-
   Long common-share lines (no puts or calls, SH not PRN) from 13F holdings reports and new-holdings
   amendments available by as_of, summed per report quarter for the CUSIP; restatements are left out.
-  The change columns compare each quarter with the one before it in this result.
+  The change columns compare each quarter with the quarter before it, and are blank when that one is not in the data.
 caveats:
+  - Since 2023 values are filed in dollars, but some managers still file thousands (3% to 10% of lines a year), so value_usd runs low. Rely on holders and shares, which are not affected.
   - Managers have 45 days after quarter end to file, so the newest quarter is incomplete until mid-quarter.
   - Late filings for old quarters arrive in later files; a quarter's count can rise long after its deadline.
   - 13F covers managers with over $100 million in listed securities only, and long positions only.

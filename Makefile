@@ -7,9 +7,9 @@ check:
 	uv sync --locked --no-editable
 	uv run --no-sync ruff check .
 	uv run --no-sync ruff format --check .
-	COMPLEXITY_BASE=$(COMPLEXITY_BASE) UV_NO_SYNC=1 uv run --no-sync pre-commit run complexipy --all-files
+	COMPLEXITY_BASE=$(COMPLEXITY_BASE) UV_NO_SYNC=1 uv run --no-sync pre-commit run --all-files
 	uv run --no-sync quantflux-contract-versions --base $(BASE) --root .
-	uv run --no-sync pytest --cov=quantflux_exec.gate --cov-branch --cov-fail-under=100 --cov-report=term-missing:skip-covered
+	uv run --no-sync pytest -n auto --dist loadfile --cov=quantflux_exec.gate --cov-branch --cov-fail-under=100 --cov-report=term-missing:skip-covered
 
 # The complexity gate alone (also part of check). COMPLEXITY_BASE names another base branch or commit.
 complexity:

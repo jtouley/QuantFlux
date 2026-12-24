@@ -16,26 +16,31 @@ failed, and LATEST stays where it was, so the research server never reads a
 warehouse whose tests did not pass.
 
 LATEST moves only through release.serve, which logs every move in
-builds/serving_log.jsonl. A build in which a mart lost more than
-release.SHRINK_LIMIT of its rows is held until the owner serves it with
---accept-shrink --reason. --rollback serves an earlier build that passed;
---diff compares two builds.
+builds/serving_log.jsonl. A build is held until the owner serves it with
+--accept-shrink --reason when more than release.SHRINK_LIMIT of the rows a mart
+already had are gone, or changed with no contract to explain it
+(row_changes.py). A build that was rolled back is held too: only --rollback
+serves it again. --rollback serves an earlier build that passed; --diff compares
+two builds. One build runs at a time.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from quantflux_research import build_manifest, release
+from quantflux_research import build_manifest, release, row_changes
 from quantflux_research.build_manifest import BuildManifestError
 from quantflux_research.build_manifest import sha256_file as file_sha256
 from quantflux_research.contract_check import git
@@ -191,8 +196,8 @@ def _run(
             "verdict": verdict.record(),
             "quality": quality_json,
         }
-        _write_json(directory / "failure.json", record)
         why = [verdict.reason(), *failures(quality, contracts, warehouse)]
+        _write_json(directory / "failure.json", {**record, "why": why})
         raise BuildFailed(
             f"the build failed; LATEST is unchanged. {'; '.join(why)}. "
             f"Record: {directory / 'failure.json'}; logs: {directory / 'dbt' / 'logs'}"
@@ -258,6 +263,16 @@ def _promote(lake: Path, manifest: BuildManifest, accept_shrink: str | None) -> 
     if current is None:
         release.serve(builds, manifest.build_id, reason="the first build that passed")
         return
+    undone = release.rolled_back(builds, manifest.build_id)
+    if undone:
+        why = f"it was rolled back: {undone}"
+        release.hold(builds, manifest.build_id, why)
+        raise BuildHeld(
+            manifest.build_id,
+            f"LATEST stays on {current}: this gives {manifest.build_id} again, and "
+            f"{why}. Set the bad file aside with quantflux-ingest --reject, or serve "
+            "this build after all with --rollback and its id",
+        )
     changes = build_diff(lake, current, manifest.build_id)
     _write_json(builds / manifest.build_id / "diff.json", changes)
     lost = "; ".join(release.shrunk(changes))
@@ -267,13 +282,26 @@ def _promote(lake: Path, manifest: BuildManifest, accept_shrink: str | None) -> 
             manifest.build_id,
             f"{manifest.build_id} passed its tests, but LATEST stays on {current}: "
             f"{lost}. The limit is {release.SHRINK_LIMIT:.0%} of a mart's rows. "
-            "If the loss is right, run quantflux-build --accept-shrink --reason WHY",
+            "If that is right, run quantflux-build --accept-shrink --reason WHY",
         )
     if lost:
         reason = f"{accept_shrink} [{lost}]"
         release.serve(builds, manifest.build_id, action="accept_shrink", reason=reason)
     else:
         release.serve(builds, manifest.build_id, reason="passed its tests")
+
+
+@contextmanager
+def _one_at_a_time(lake: Path) -> Iterator[None]:
+    """Hold builds/.lock: two builds would write one folder, or move LATEST by turns."""
+    builds = lake / "builds"
+    builds.mkdir(parents=True, exist_ok=True)
+    with (builds / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BuildFailed("another build of this lake is running") from None
+        yield
 
 
 def build(
@@ -309,16 +337,17 @@ def build(
     build_id = build_manifest.build_id_of(pinned)
     directory = lake / "builds" / build_id
     run = (pinned, inputs, contracts)
-    try:
-        if not (directory / "manifest.json").is_file():
-            manifest = _run(directory, lake, *run, built_at)
-        elif rebuild:
-            manifest = _rebuild(lake, read_manifest(lake, build_id), run, built_at)
-        else:
-            manifest = _reuse(lake, build_id)
-    except BuildManifestError as exc:
-        raise BuildFailed(str(exc)) from exc
-    _promote(lake, manifest, accept_shrink)
+    with _one_at_a_time(lake):
+        try:
+            if not (directory / "manifest.json").is_file():
+                manifest = _run(directory, lake, *run, built_at)
+            elif rebuild:
+                manifest = _rebuild(lake, read_manifest(lake, build_id), run, built_at)
+            else:
+                manifest = _reuse(lake, build_id)
+        except BuildManifestError as exc:
+            raise BuildFailed(str(exc)) from exc
+        _promote(lake, manifest, accept_shrink)
     return manifest
 
 
@@ -365,7 +394,8 @@ def rollback(lake: Path, build_id: str, reason: str) -> BuildManifest:
         raise ValueError(
             f"the warehouse of {build_id} differs from the one its build recorded"
         )
-    release.serve(builds, build_id, action="rollback", reason=reason)
+    with _one_at_a_time(lake):
+        release.serve(builds, build_id, action="rollback", reason=reason)
     return manifest
 
 
@@ -403,7 +433,13 @@ def build_diff(
         raise ValueError(
             "need two builds to compare; name them, or serve a second build first"
         )
-    return release.diff(_side(lake, old), _side(lake, new))
+    changes = release.diff(_side(lake, old), _side(lake, new))
+    row_changes.add(
+        changes,
+        lake / "builds" / old / "warehouse.duckdb",
+        lake / "builds" / new / "warehouse.duckdb",
+    )
+    return changes
 
 
 def _arguments() -> argparse.Namespace:
@@ -442,8 +478,8 @@ def _print_diff(lake: Path, build_id: str) -> None:
 
 def main() -> None:
     args = _arguments()
-    lake = lake_root()
     try:
+        lake = lake_root()
         if args.diff is not None:
             print("\n".join(release.describe(build_diff(lake, *args.diff))))
             return

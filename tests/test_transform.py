@@ -3,8 +3,9 @@
 import asyncio
 import copy
 import io
+import json
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 from quantflux_research.build import BuildFailed, build, latest_build
 from quantflux_research.contracts import Contract, load_contracts
 from quantflux_research.query import (
+    _with_changes,
     compile_metric,
     load_metrics,
     run_metric,
@@ -215,14 +217,15 @@ AUGUST = datetime(2026, 8, 1, tzinfo=UTC)
 def test_insider_activity(lake: Path) -> None:
     result = run_metric(lake, "insider_activity", "ZZZQ", AUGUST, 90, ("owner_role",))
     assert result.csv == (
-        "owner_role,transactions,filings,insiders,shares_bought,shares_sold,net_shares,net_value\n"
-        "officer,3,2,2,1000,-500,500,4700\n"
-        "ten_percent_owner,1,1,1,400,,400,3600\n"
+        "owner_role,transactions,filings,insiders,shares_bought,shares_sold,net_shares,net_value,"
+        "lines_without_signed_shares,lines_without_signed_value\n"
+        "officer,3,2,2,1000,-500,500,4700,0,0\n"
+        "ten_percent_owner,1,1,1,400,,400,3600,0,0\n"
     )
     early = run_metric(
         lake, "insider_activity", "ZZZQ", datetime(2026, 7, 11, 3, 59, tzinfo=UTC)
     )
-    assert early.csv.splitlines()[1] == "2,1,1,1000,-200,800,8300"
+    assert early.csv.splitlines()[1] == "2,1,1,1000,-200,800,8300,0,0"
     files = result.provenance.sources["sec-insider-transactions"]
     assert [f.period for f in files] == ["2026q3_form345.zip"]
     assert result.provenance.model == "fct_insider_transactions"
@@ -238,6 +241,45 @@ def test_crowding_is_point_in_time(lake: Path) -> None:
     )
     then = run_metric(lake, "crowding", CUSIP, datetime(2026, 8, 12, 12, tzinfo=UTC), 1)
     assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,,"]
+
+
+def test_an_answer_says_what_its_data_does_not_reach(lake: Path) -> None:
+    # The newest filing in the file is of July. By December, no trades since then
+    # is not the same as no trades, and the answer has to say which it is.
+    december = datetime(2026, 12, 1, tzinfo=UTC)
+    result = run_metric(lake, "insider_activity", "ZZZQ", december, 30)
+    assert result.csv.splitlines()[1].startswith("0,")
+    assert result.data_through is not None and result.data_through.month == 7
+    (late,) = result.not_covered
+    assert "newest data became available on 2026-07" in late
+    assert "nothing later is in this answer" in late
+    # Asked in time, over a window that starts before the first filing.
+    early = run_metric(lake, "insider_activity", "ZZZQ", result.data_through, 90)
+    assert "The data starts on 2026-07" in early.not_covered[0]
+    whole = run_metric(lake, "insider_activity", "ZZZQ", result.data_through, 3)
+    assert whole.not_covered == []
+
+
+def test_a_change_never_spans_a_missing_quarter() -> None:
+    metric = load_metrics()["crowding"]
+    columns = ["period_of_report", "holders", "shares", "value_usd"]
+    quarters = [date(2025, 9, 30), date(2025, 12, 31), date(2026, 6, 30)]
+    rows = [(day, 10 + n, 100 * n, 1) for n, day in enumerate(quarters)]
+    names, out = _with_changes(metric, columns, rows)
+    assert names[-2:] == ["holders_change", "shares_change"]
+    assert [row[-2:] for row in out] == [(None, None), (1, 100), (None, None)]
+
+
+def test_a_build_under_older_contracts_answers_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "lake"
+    synthetic_lake(root)
+    path = root / "builds" / build(root).build_id / "manifest.json"
+    body = json.loads(path.read_text())
+    body["contracts"]["sec_13f_submission"] = "0.9.0"
+    path.chmod(0o644)
+    path.write_text(json.dumps(body))
+    with pytest.raises(ValueError, match="sec_13f_submission 0.9.0 is now"):
+        run_metric(root, "crowding", CUSIP, AUGUST)
 
 
 def test_metric_inputs_are_checked() -> None:

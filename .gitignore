@@ -179,7 +179,7 @@ __pycache__/
 /.mcp.json
 /config/risk.yaml
 /strategies/
-/lake/
+lake/
 /.eval-local/
 *.duckdb
 *.duckdb.wal

@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_infotable
 name: 'SEC Form 13F: holdings'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Each long position a manager reported at a quarter end, by CUSIP.
@@ -134,3 +134,14 @@ schema:
     customProperties:
     - property: sourceField
       value: INVESTMENTDISCRETION
+  quality:
+  - name: complete_quarter_files
+    description: No data set holds fewer than a third of the median holding lines per data set (the smallest held 70% when calibrated on 54 from 2013 to 2026). The first one, 2013q2, covers only the weeks after electronic filing began, so it is left out.
+    type: sql
+    query: >-
+      with files as (select _period, count(*) as row_count from {object}
+      where _period <> '2013q2_form13f.zip' group by _period)
+      select count(*) from files where row_count < (select median(row_count) from files) / 3
+    mustBe: 0
+    dimension: completeness
+    severity: error

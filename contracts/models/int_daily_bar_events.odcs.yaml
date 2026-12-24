@@ -2,12 +2,12 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'
-version: 1.1.0
+version: 1.1.1
 status: active
 description:
   purpose: Put each day's corporate actions beside its bar, so returns can account for them.
   usage: Feed int_daily_returns.
-  limitations: An event on a day with no bar is not carried to the next bar.
+  limitations: An event on a day with no bar is on the next bar, as the events models place it.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_daily_bars}
@@ -28,13 +28,13 @@ schema:
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: New shares per old share if the stock split that day.
+    description: New shares per old share, from splits since the bar before.
     customProperties:
     - {property: from, value: int_split_events.split_ratio}
   - name: dividend
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: USD per share going ex that day.
+    description: USD per share gone ex since the bar before.
     customProperties:
     - {property: from, value: int_dividend_events.dividend}

@@ -4,7 +4,9 @@ RawFetch, raw_problem, verify_raw, write_raw and atomic_write are ported from
 health-data-registry's store.py and access.py.
 """
 
+import getpass
 import hashlib
+import json
 import os
 import re
 from collections.abc import Iterator
@@ -50,7 +52,22 @@ class RawObjectCorrupt(ValueError):
 
 
 def lake_root() -> Path:
-    return Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
+    """$QUANTFLUX_LAKE, a full path, else lake/ in a checkout's root. Anywhere
+    else there is no default: a lake would start wherever the command was run,
+    and private vendor files land outside .gitignore's reach."""
+    set_to = os.environ.get("QUANTFLUX_LAKE")
+    if set_to:
+        path = Path(set_to).expanduser()
+        if not path.is_absolute():
+            raise ValueError("QUANTFLUX_LAKE must be a full path")
+        return path.resolve()
+    here = Path.cwd()
+    if not ((here / "catalog").is_dir() and (here / "contracts").is_dir()):
+        raise ValueError(
+            "Set QUANTFLUX_LAKE to the lake's full path, or run this from the root "
+            "of the QuantFlux checkout"
+        )
+    return here / "lake"
 
 
 def publish(path: Path, data: bytes) -> None:
@@ -139,13 +156,62 @@ def _read_manifest[M: RawPayload](path: Path, model: type[M]) -> M:
     return entry
 
 
+def decisions(root: Path, source_id: str) -> list[dict[str, str]]:
+    """Every reject and restore of a source's files, oldest first."""
+    path = root / "rejected" / f"{source_id}.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+def rejected(root: Path, source_id: str) -> dict[str, str]:
+    """The versions set aside and why. The last decision on a version stands."""
+    last = {entry["version"]: entry for entry in decisions(root, source_id)}
+    return {v: e["reason"] for v, e in last.items() if e["action"] == "reject"}
+
+
+def decide(
+    root: Path,
+    source_id: str,
+    version: str,
+    model: type[RawPayload],
+    action: str,
+    reason: str,
+) -> dict[str, str]:
+    """Record the owner's decision to set a file aside, or to take that back.
+    The log is only added to, and the file and its manifest stay as they were."""
+    if not reason.strip():
+        raise ValueError("Say why with --reason")
+    manifest_by_version(root, source_id, version, model)
+    if (version in rejected(root, source_id)) == (action == "reject"):
+        state = "already" if action == "reject" else "not"
+        raise ValueError(f"{version} is {state} set aside")
+    entry = {
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "who": getpass.getuser(),
+        "action": action,
+        "version": version,
+        "reason": reason.strip(),
+    }
+    path = root / "rejected" / f"{source_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(entry, sort_keys=True) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+    return entry
+
+
 def manifests[M: RawPayload](
     root: Path, source_id: str, model: type[M], *, newest_first: bool = False
 ) -> Iterator[M]:
-    """Every accepted manifest of a source, oldest first unless asked otherwise."""
+    """Every accepted manifest of a source that was not set aside, oldest first
+    unless asked otherwise."""
     paths = (root / "manifests" / source_id).glob("*.json")
+    aside = rejected(root, source_id)
     for path in sorted(paths, reverse=newest_first):
-        yield _read_manifest(path, model)
+        if path.stem not in aside:
+            yield _read_manifest(path, model)
 
 
 def newest_per_period[M: RawPayload](

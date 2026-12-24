@@ -13,6 +13,9 @@ One command for every source, driven by its catalog entry and adapter type
 
 `quantflux-ingest --reparse <source> <load>` checks a landed load again from
 disk, with no network, for when the check and not the data was wrong.
+`--reject <source> <version> --reason WHY` sets an accepted file aside: nothing
+reads it again, the file of its period before it takes its place, and the
+decision stays in rejected/<source>.jsonl. `--restore` takes that back.
 
 The re-read is ported from health-data-registry's crawl.parse_landed, and the
 retry loop from its ingest.py.
@@ -29,7 +32,7 @@ from pathlib import Path
 
 import httpx
 
-from quantflux_research import fetch
+from quantflux_research import fetch, store
 from quantflux_research.checkpoint import Crawl, TimeUp, fingerprint
 from quantflux_research.landing import Crawling, Landing, ingestion
 from quantflux_research.registry import Scope, Source, adapter_type, load_catalog
@@ -114,10 +117,13 @@ def _accept(
     return manifest
 
 
-def reparse(lake: Path, source: Source, name: str) -> RawPayload:
+def reparse(
+    lake: Path, source: Source, name: str, accept_drop: str | None = None
+) -> RawPayload:
     """Check a landed load again from its saved bytes and accept it if it now
     passes. No network. The manifest is dated by when the bytes were fetched,
-    so an old load never becomes the newest of its period."""
+    so an old load never becomes the newest of its period. `accept_drop` is the
+    owner's reason to take a load that lost most of its period's rows."""
     landing = Landing.reopen(lake, source, name)
     doc = landing.doc
     if doc["manifest"] is not None:
@@ -135,6 +141,8 @@ def reparse(lake: Path, source: Source, name: str) -> RawPayload:
         for f in doc["fetches"]
     ]
     doc["was_refused_for"] = doc["problem"]
+    if accept_drop is not None:
+        doc["scope"] = {**doc["scope"], "accept_drop": accept_drop}
     return _accept(lake, source, landing, fetches)
 
 
@@ -177,7 +185,30 @@ def _parser() -> argparse.ArgumentParser:
         help="Check one landed load again from disk, with no network: "
         "--reparse <source> <load>",
     )
+    parser.add_argument(
+        "--accept-drop",
+        metavar="WHY",
+        help="With --reparse: take a load that lost most of its period's rows",
+    )
+    parser.add_argument(
+        "--reject",
+        metavar="VERSION",
+        help="Set one accepted file aside, by its dataset version; needs --reason",
+    )
+    parser.add_argument(
+        "--restore", metavar="VERSION", help="Take back a --reject; needs --reason"
+    )
+    parser.add_argument("--reason", help="Why, for the record")
     return parser
+
+
+def _decide(args: argparse.Namespace, lake: Path, source: Source) -> None:
+    action = "reject" if args.reject else "restore"
+    model = adapter_type(source).manifest
+    entry = store.decide(
+        lake, source.id, args.reject or args.restore, model, action, args.reason or ""
+    )
+    print(json.dumps(entry, sort_keys=True))
 
 
 def _list(lake: Path, source: Source, client: httpx.Client) -> None:
@@ -194,11 +225,21 @@ def _list(lake: Path, source: Source, client: httpx.Client) -> None:
     print("\n".join(names))
 
 
+def _offline(args: argparse.Namespace, lake: Path, source: Source) -> bool:
+    """Do what needs no network, if that is what was asked."""
+    if args.reject or args.restore:
+        _decide(args, lake, source)
+        return True
+    if not args.reparse:
+        return False
+    if len(args.items) != 1:
+        raise ValueError("--reparse takes one load: --reparse <source> <load>")
+    print(_summary(reparse(lake, source, args.items[0], args.accept_drop)))
+    return True
+
+
 def _run(args: argparse.Namespace, lake: Path, source: Source) -> None:
-    if args.reparse:
-        if len(args.items) != 1:
-            raise ValueError("--reparse takes one load: --reparse <source> <load>")
-        print(_summary(reparse(lake, source, args.items[0])))
+    if _offline(args, lake, source):
         return
     crawling = ingestion().crawl
     started = time.monotonic()
@@ -220,7 +261,9 @@ def _run(args: argparse.Namespace, lake: Path, source: Source) -> None:
                         started=started,
                     ),
                 )
-            except Refused as exc:
+            except (Refused, fetch.FetchRefused) as exc:
+                if isinstance(exc, fetch.FetchRefused) and exc.status != 404:
+                    raise  # a refused key or a busy publisher holds for the rest
                 # One bad load does not stop the others; the run still fails.
                 print(f"{source.id} {scope}: refused: {exc}", file=sys.stderr)
                 failed += 1

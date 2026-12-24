@@ -9,6 +9,8 @@ quantflux:
       type: duckdb
       path: "{{ env_var('QUANTFLUX_WAREHOUSE', 'target/warehouse.duckdb') }}"
       threads: 4
+      settings:
+        TimeZone: UTC  # a build never depends on where it runs
       plugins:
         - module: quantflux_research.dbt_raw
           alias: qf_raw

@@ -17,11 +17,11 @@ description:
 tags: [sec, 13f, primary-source]
 inputPorts:
 - {name: sec_13f_submission, version: 1.2.0, contractId: sec_13f_submission}
-- {name: sec_13f_infotable, version: 1.1.0, contractId: sec_13f_infotable}
+- {name: sec_13f_infotable, version: 1.2.0, contractId: sec_13f_infotable}
 - {name: sec_13f_coverpage, version: 1.1.0, contractId: sec_13f_coverpage}
 outputPorts:
 - name: fct_13f_holdings
-  version: 1.2.0
+  version: 1.3.0
   contractId: fct_13f_holdings
   type: tables
   description: The 13F holdings mart in the research warehouse.

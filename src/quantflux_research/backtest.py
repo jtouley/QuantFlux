@@ -2,8 +2,9 @@
 
 - Time splits (train, validation, sealed) are declared in the strategy's
   `research` section. The sealed window is refused until the strategy file's
-  SHA-256 is in eval/sealed/SHA256SUMS, and it is scored once: a second
-  sealed run is refused.
+  SHA-256 is in eval/sealed/SHA256SUMS. A strategy scores once, and so does
+  the data: a sealed window that overlaps one any strategy has scored, on a
+  universe that shares a symbol with it, is refused.
 - Decisions use point-in-time features at a day's close; trades fill at the
   next day's close and pay the half-spread plus slippage on each side.
 - Realized gains are taxed each year by holding period (FIFO lots), losses
@@ -12,7 +13,8 @@
 - Validation is walk-forward by calendar year: each year's variant is the one
   with the best Sharpe before that year, on a history that stops
   `split.embargo_days` trading days short of it. Every variant ever run for the
-  strategy is counted, and the Sharpe ratio is deflated for that many trials.
+  strategy, or for any other on overlapping dates, is counted, and the Sharpe
+  ratio is deflated for that many trials.
 - Intervals are 95% circular block-bootstrap intervals, paired with the
   benchmark for the excess return.
 - Every run first recomputes its feature on sampled decision days with later
@@ -60,6 +62,9 @@ class Window(Strict):
         if self.end <= self.start:
             raise ValueError("A window ends after it starts")
         return self
+
+    def overlaps(self, start: date, end: date) -> bool:
+        return self.start <= end and start <= self.end
 
 
 class Split(Strict):
@@ -578,11 +583,30 @@ class BacktestReport(Strict):
     start: date
     end: date
     benchmark: str
+    # Named on a sealed score, whose data it spends with start and end. A sealed
+    # score recorded before this field was added reads as None.
+    universe: list[str] | None = None
     variants: list[VariantResult] = []
     folds: list[Fold] = []
     scores: Scores
     notes: list[str]
     method: str
+
+
+class Trial(Strict):
+    """One recorded variant and the dates it was run on, never its result."""
+
+    strategy: str
+    strategy_sha256: str
+    signal: Signal
+    start: date
+    end: date
+
+    def key(self) -> str:
+        """The same strategy file and variant is one trial, whatever its dates."""
+        return hashlib.sha256(
+            (self.strategy_sha256 + self.signal.model_dump_json()).encode()
+        ).hexdigest()
 
 
 class Backtester:
@@ -632,15 +656,80 @@ class Backtester:
         )
         return series
 
-    def _record_trials(self, signals: list[Signal]) -> int:
-        """Every distinct (strategy file, variant) ever run, kept append-only."""
-        runs = self.eval / "trials" / self.strategy.id
+    def _record_trials(
+        self, signals: list[Signal], window: Window
+    ) -> tuple[int, list[str]]:
+        """Record this run's trials append-only, then count all that bear on it.
+
+        A run reads from the train start, where its variant is chosen, to the
+        end of the window it scores.
+        """
+        span = Window(start=self.research.split.train.start, end=window.end)
         for signal in signals:
-            key = hashlib.sha256(
-                (self.sha + signal.model_dump_json()).encode()
-            ).hexdigest()
-            publish(runs / key, signal.model_dump_json().encode())
-        return len(list(runs.iterdir())) + self.research.trials_before
+            trial = Trial(
+                strategy=self.strategy.id,
+                strategy_sha256=self.sha,
+                signal=signal,
+                start=span.start,
+                end=span.end,
+            )
+            body = trial.model_dump_json().encode()
+            name = f"{hashlib.sha256(body).hexdigest()}.json"
+            publish(self.eval / "trials" / self.strategy.id / name, body)
+        return self._count_trials(span)
+
+    def _count_trials(self, span: Window) -> tuple[int, list[str]]:
+        """This strategy's trials, and any other strategy's on overlapping dates.
+
+        By dates, as `evaluate.record_tests` counts looks: a new name does not
+        make the data new. An older layout kept only a file named by the
+        trial's key, so its dates are unknown; those trials count for every
+        window, and the returned notes say how many.
+        """
+        dated: set[str] = set()
+        undated: set[str] = set()
+        for path in (self.eval / "trials").glob("*/*"):
+            if path.suffix != ".json":
+                undated.add(path.name)
+                continue
+            trial = Trial.model_validate_json(path.read_bytes())
+            own = trial.strategy == self.strategy.id
+            if own or span.overlaps(trial.start, trial.end):
+                dated.add(trial.key())
+        undated -= dated
+        notes = []
+        if undated:
+            notes.append(
+                f"Trials counted whatever dates they ran on: {len(undated)}, because "
+                "an older layout recorded them without dates"
+            )
+        return len(dated | undated) + self.research.trials_before, notes
+
+    def _refuse_spent(self, window: Window) -> None:
+        """Refuse a sealed window any strategy has scored on a shared symbol.
+
+        A record that names no universe is taken to cover every symbol.
+        """
+        records = sorted((self.eval / "sealed" / "scores").glob("*.json"))
+        scored = [BacktestReport.model_validate_json(p.read_bytes()) for p in records]
+        spent = [
+            s
+            for s in scored
+            if window.overlaps(s.start, s.end)
+            and (s.universe is None or self.strategy.universe & set(s.universe))
+        ]
+        if not spent:
+            return
+        unnamed = ", whose older record names no universe, so it covers every symbol"
+        names = "; ".join(
+            f"{s.strategy} ({s.start}..{s.end}){unnamed if s.universe is None else ''}"
+            for s in spent
+        )
+        raise ValueError(
+            f"This sealed data was already scored, by {names}. A new name does not "
+            f"unseal it: wait for data after {max(s.end for s in spent)}, or freeze a "
+            "strategy whose sealed window does not overlap"
+        )
 
     def _guard(self, window: Window) -> None:
         if window.end >= self.research.split.sealed.start:
@@ -668,10 +757,9 @@ class Backtester:
         window = self.research.split.train
         self._guard(window)
         signals = self.research.variants()
-        trials = self._record_trials(signals)
+        trials, notes = self._record_trials(signals, window)
         bench = self._benchmark(window)
         results = []
-        notes: list[str] = []
         for signal in signals:
             series = self._run(signal, window)
             notes += series.notes
@@ -686,9 +774,9 @@ class Backtester:
         window = self.research.split.validation
         self._guard(window)
         signals = self.research.variants()
-        trials = self._record_trials(signals)
+        trials, notes = self._record_trials(signals, window)
         folds: list[Fold] = []
-        strategy = Series(days=[], returns=[])
+        strategy = Series(days=[], returns=[], notes=notes)
         bench = Series(days=[], returns=[])
         for year in range(window.start.year, window.end.year + 1):
             fold = Window(
@@ -714,7 +802,7 @@ class Backtester:
         return self._report("validation", window, scores, strategy.notes, folds=folds)
 
     def sealed(self) -> BacktestReport:
-        """Score the sealed test once, with the variant best before it."""
+        """Score unspent sealed data once, with the variant best before it."""
         sums = self.eval / "sealed" / "SHA256SUMS"
         frozen = sums.exists() and any(
             line.split()[:2] == [self.sha, f"{self.strategy.id}.yaml"]
@@ -730,8 +818,9 @@ class Backtester:
                 "The sealed test was already scored; a failed strategy is retired"
             )
         window = self.research.split.sealed
+        self._refuse_spent(window)
         signals = self.research.variants()
-        trials = self._record_trials(signals)
+        trials, notes = self._record_trials(signals, window)
         history = self.history(self.research.split.validation.end)
         chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
         series = self._run(chosen, window)
@@ -739,7 +828,8 @@ class Backtester:
             "sealed",
             window,
             score(series, self._benchmark(window), trials),
-            series.notes,
+            series.notes + notes,
+            universe=sorted(self.strategy.universe),
             folds=[Fold(year=window.start.year, signal=chosen)],
         )
         publish(scored, report.model_dump_json(indent=2).encode())
@@ -779,7 +869,8 @@ class Backtester:
                 f"{self.research.benchmark} on the same terms. Intervals: paired "
                 f"circular block bootstrap, {BLOCK_DAYS}-day blocks, "
                 f"{RESAMPLES} draws. "
-                f"Sharpe deflated for {scores.trials} trials. Zero risk-free rate."
+                f"Sharpe deflated for {scores.trials} trials, any strategy's on "
+                "overlapping dates included. Zero risk-free rate."
                 f"{embargo_line}"
             ),
             **extra,
@@ -849,8 +940,8 @@ def main() -> None:
     parser.add_argument("action", choices=("train", "validation", "sealed", "freeze"))
     parser.add_argument("strategy")
     args = parser.parse_args()
-    lake = lake_root()
     try:
+        lake = lake_root()
         strategy, sha = load_strategy(strategies_dir() / f"{args.strategy}.yaml")
         if args.action == "freeze":
             freeze(lake, strategy.id, sha)

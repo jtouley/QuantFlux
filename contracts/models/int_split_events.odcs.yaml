@@ -1,24 +1,32 @@
 apiVersion: v3.2.0
 kind: DataContract
 id: int_split_events
-name: 'Splits by symbol and execution day'
-version: 1.1.0
+name: 'Splits by symbol and the bar they first show in'
+version: 1.2.0
 status: active
 description:
   purpose: Give each symbol and day the number of new shares per old share.
   usage: Join to daily bars on (symbol, day); a missing row means no split.
-  limitations: Two splits on one day multiply. Splits with a zero side are dropped.
+  limitations: >-
+    Splits that reach the same bar multiply. Splits with a zero side are dropped, and so is one with no later bar.
+    A split dated before the symbol's first bar lands on that bar, which has no return.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: stg_massive_splits}
 - {property: grain, value: [symbol, day]}
 - {property: filter, value: split_from > 0 and split_to > 0}
+- property: asofJoin
+  value: {model: int_daily_bars, equal: [symbol], on_or_after: execution_date, key: day}
+  description: >-
+    A stock often does not trade on the day it splits. The split then counts on its next bar: joined on the
+    execution date alone, 14 of 1,793 splits (December 2024 to December 2026) were lost, and a 1-for-75 reverse
+    split read as a gain of 12,368%.
 schema:
 - name: int_split_events
   physicalName: int_split_events
   physicalType: table
-  description: Splits rolled up to one row per symbol and execution day.
-  dataGranularityDescription: One row per symbol and execution date.
+  description: Splits rolled up to one row per symbol and the bar each first shows in.
+  dataGranularityDescription: One row per symbol and trading day with a bar.
   properties:
   - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The ticker that split.}
   - name: day
@@ -27,9 +35,9 @@ schema:
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: The first day the stock trades at the new share count.
+    description: The first day with a bar at the new share count, on or after the execution date.
     customProperties:
-    - {property: expression, value: execution_date}
+    - {property: from, value: int_daily_bars.day}
   - name: split_ratio
     physicalType: DOUBLE
     logicalType: number

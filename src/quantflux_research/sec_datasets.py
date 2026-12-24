@@ -9,7 +9,8 @@ import hashlib
 import io
 import re
 import zipfile
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -121,7 +122,8 @@ def member_name(names: list[str], member: str) -> str:
 
 
 def check_archive(raw: bytes, required: dict[str, list[str]]) -> dict[str, int]:
-    """Member sizes, after checking each contracted member's header row."""
+    """Member sizes, after checking each contracted member's header row and that
+    rows follow it."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
@@ -132,9 +134,12 @@ def check_archive(raw: bytes, required: dict[str, list[str]]) -> dict[str, int]:
             name = member_name(list(sizes), member)
             with archive.open(name) as handle:
                 header = handle.readline().decode("utf-8").rstrip("\r\n").split("\t")
+                empty = not handle.readline().strip()
             missing = [field for field in fields if field not in header]
             if missing:
                 raise ValueError(f"{member} lacks contracted fields: {missing}")
+            if empty:
+                raise ValueError(f"{member} has a header and no rows")
     return sizes
 
 
@@ -164,6 +169,43 @@ def newest_per_period(root: Path, source_id: str) -> list[DatasetFile]:
     return store.newest_per_period(root, source_id, DatasetFile)
 
 
+_QUARTER_FILE = re.compile(r"([0-9]{4})q([1-4])_")
+_RANGE_FILE = re.compile(r"([0-9]{2}[a-z]{3}[0-9]{4})-([0-9]{2}[a-z]{3}[0-9]{4})_")
+# How long after a quarter ends its file may still be unpublished: another whole
+# quarter, and half of one more.
+PUBLISHED_WITHIN = timedelta(days=137)
+
+
+def covered(name: str) -> tuple[date, date] | None:
+    """The first and last day a file covers, from the SEC's own file name."""
+    if quarter := _QUARTER_FILE.match(name):
+        year, number = int(quarter[1]), int(quarter[2])
+        following = date(year + number // 4, number % 4 * 3 + 1, 1)
+        return date(year, number * 3 - 2, 1), following - timedelta(days=1)
+    if span := _RANGE_FILE.match(name):
+        first, last = (datetime.strptime(day, "%d%b%Y").date() for day in span.groups())
+        return first, last
+    return None
+
+
+def _missing(source: Source, root: Path, until: date) -> list[str]:
+    """The stretches no file covers between the first held and the last one the SEC
+    must have published by `until`."""
+    held = sorted(filter(None, map(covered, _periods(root, source.id))))
+    gaps = [
+        f"{before[1] + timedelta(days=1)} to {after[0] - timedelta(days=1)}"
+        for before, after in pairwise(held)
+        if after[0] - before[1] > timedelta(days=1)
+    ]
+    if held and until - held[-1][1] > PUBLISHED_WITHIN:
+        gaps.append(f"after {held[-1][1]}")
+    return gaps
+
+
+def _periods(root: Path, source_id: str) -> list[str]:
+    return [entry.period for entry in newest_per_period(root, source_id)]
+
+
 register(
     AdapterType(
         name="sec_dataset",
@@ -174,6 +216,7 @@ register(
         pages=_pages,
         accept=_accept,
         expected=lambda _source: 2,
+        missing=_missing,
         listing=_listing,
     )
 )

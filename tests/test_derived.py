@@ -167,6 +167,8 @@ def _bars(lake: Path) -> None:
                 "l": _close(s, index) * 0.99,
                 "c": _close(s, index),
                 "v": 1000,
+                "vw": _close(s, index),
+                "n": 10,
                 "t": int(start.timestamp() * 1000),
             }
             for s in symbols
@@ -186,7 +188,7 @@ def _filings(lake: Path) -> None:
     for n, (symbol, role, shares) in enumerate(plan):
         accession = f"0000000009-26-{n:06}"
         subs.append([accession, filed, filed, "4", f"{n:010}", "Co", symbol, "0"])
-        owners.append([accession, f"{9000 + n:010}", "Owner", role, ""])
+        owners.append([accession, f"{9000 + n:010}", "Owner", role, "Title"])
         lines.append(
             [accession, str(n), "Common Stock", filed, "4", "P", str(shares)]
             + ["11", "A", str(shares), "D"]

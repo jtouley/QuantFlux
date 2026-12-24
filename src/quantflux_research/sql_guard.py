@@ -47,6 +47,13 @@ FUNCTIONS = frozenset(
     # operators, which DuckDB parses as functions
     "+ - * / // % || ~~ !~~ ~~* !~~*".split()
 )
+# In a model these would give another table from the same rows on another day, or in
+# another row order. A quality rule may still ask how old the data is.
+UNSTABLE = frozenset("current_date any_value first last arg_max arg_min mode".split())
+# DuckDB reads these, written with no brackets, as columns and only then as the clock.
+CLOCK = frozenset(
+    "current_date current_time current_timestamp localtime localtimestamp".split()
+)
 CLASSES = frozenset(
     "CONSTANT COLUMN_REF FUNCTION WINDOW SUBQUERY COMPARISON CONJUNCTION OPERATOR "
     "CASE CAST BETWEEN STAR TYPE".split()
@@ -147,6 +154,13 @@ def _expression(connection: duckdb.DuckDBPyConnection, text: str) -> None:
         raise ContractSqlRefused("it is not one expression")
     sql = f"select ({text}) from {ROWS} as src"
     _check(connection, sql, {ROWS})
+    for node in _nodes(_tree(connection, sql)):
+        name = str(node.get("function_name", "")).lower()
+        column = [part.lower() for part in node.get("column_names") or []]
+        if len(column) == 1 and column[0] in CLOCK:
+            name = column[0]
+        if name in UNSTABLE | CLOCK:
+            raise ContractSqlRefused(f"{name} can differ between two builds")
     _run(connection, sql)
 
 

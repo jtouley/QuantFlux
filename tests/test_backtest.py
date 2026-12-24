@@ -1,5 +1,7 @@
 """The backtester on synthetic bars: costs, taxes, timing, splits and trials."""
 
+import hashlib
+import json
 import math
 import random
 from datetime import date, timedelta
@@ -268,6 +270,119 @@ def test_sealed_is_frozen_then_scored_once(tmp_path: Path) -> None:
     ).exists()
     with pytest.raises(ValueError, match="already scored"):
         make_tester(tmp_path).sealed()
+
+
+# Three short splits, so a test can score several strategies. LATER's sealed
+# window starts the day after SPENT's ends; EARLIER shares no day with either.
+SPENT = {
+    "train": {"start": "2021-01-04", "end": "2021-06-30"},
+    "validation": {"start": "2021-07-01", "end": "2021-12-31"},
+    "sealed": {"start": "2022-01-03", "end": "2022-06-30"},
+}
+LATER = {**SPENT, "sealed": {"start": "2022-07-01", "end": "2022-12-30"}}
+EARLIER = {
+    "train": {"start": "2018-01-02", "end": "2018-06-29"},
+    "validation": {"start": "2018-07-02", "end": "2018-12-31"},
+    "sealed": {"start": "2019-01-02", "end": "2019-06-28"},
+}
+
+
+def named(tmp_path: Path, name: str, split: dict = SPENT, **fields) -> Backtester:
+    """The same strategy under another name: STRATEGY's three variants, frozen."""
+    research = {**STRATEGY["research"], "split": split}
+    runner = make_tester(
+        tmp_path, {**STRATEGY, "id": name, **fields} | {"research": research}
+    )
+    freeze(runner.lake, runner.strategy.id, runner.sha)
+    return runner
+
+
+def recorded(runner: Backtester) -> list[Path]:
+    return sorted(p for p in runner.eval.rglob("*") if p.is_file())
+
+
+def test_a_new_name_does_not_unseal_scored_data(tmp_path: Path) -> None:
+    first = named(tmp_path, "first")
+    first.sealed()
+    one_day = {**SPENT, "sealed": {"start": "2022-06-30", "end": "2022-12-30"}}
+    for runner in (
+        named(tmp_path, "renamed"),
+        named(tmp_path, "one-shared-symbol", universe=["AAA", "SPY"]),
+        named(tmp_path, "one-shared-day", one_day),
+    ):
+        before = recorded(runner)
+        with pytest.raises(ValueError, match="already scored") as refusal:
+            runner.sealed()
+        # It names the earlier score and what to do instead.
+        assert "first (2022-01-03..2022-06-30)" in str(refusal.value)
+        assert "wait for data after 2022-06-30" in str(refusal.value)
+        assert "does not overlap" in str(refusal.value)
+        assert recorded(runner) == before  # refused before anything ran
+    scores = first.eval / "sealed" / "scores"
+    record = json.loads((scores / "first.json").read_text())
+    assert (record["start"], record["end"]) == ("2022-01-03", "2022-06-30")
+    assert record["universe"] == ["AAA", "BBB", "CCC", "DDD", "EEE"]
+
+
+def test_sealed_data_nobody_scored_is_allowed(tmp_path: Path) -> None:
+    named(tmp_path, "first", universe=["AAA", "BBB", "CCC"]).sealed()
+    # The day after the scored window, on the same symbols.
+    later = named(tmp_path, "later", LATER, universe=["AAA", "BBB", "CCC"]).sealed()
+    assert later.start == date(2022, 7, 1)
+    # The scored window, on symbols that were not in it.
+    others = named(tmp_path, "others", universe=["DDD", "EEE"]).sealed()
+    assert others.start == date(2022, 1, 3)
+    # Both chose their variant on dates the first had already searched.
+    assert (later.scores.trials, others.scores.trials) == (6, 9)
+    # The one-score rule still holds for a strategy whose window moves on.
+    with pytest.raises(ValueError, match="failed strategy is retired"):
+        named(tmp_path, "first", EARLIER).sealed()
+
+
+def test_trials_add_up_across_strategies(tmp_path: Path) -> None:
+    first = named(tmp_path, "first").train()
+    renamed = named(tmp_path, "renamed").train()
+    assert (first.scores.trials, renamed.scores.trials) == (3, 6)
+    # The same returns, deflated for the tries the old name had already made.
+    assert renamed.scores.sharpe == first.scores.sharpe
+    assert renamed.scores.deflated_sharpe < first.scores.deflated_sharpe
+    # Each variant is counted once, whichever window it runs on.
+    assert named(tmp_path, "first").validation().scores.trials == 6
+    # Trials on dates that share no day are not counted, either way.
+    assert named(tmp_path, "earlier", EARLIER).train().scores.trials == 3
+    assert named(tmp_path, "renamed").train().scores.trials == 6
+
+
+def test_records_from_the_older_layout_still_count(tmp_path: Path) -> None:
+    # A trial was a file named by its key and holding only the signal; a sealed
+    # score was the report without its universe.
+    runner = named(tmp_path, "older")
+    trials = runner.eval / "trials" / "older"
+    trials.mkdir(parents=True)
+    for signal in runner.research.variants():
+        body = signal.model_dump_json()
+        key = hashlib.sha256((runner.sha + body).encode()).hexdigest()
+        (trials / key).write_text(body)
+    older = {path: path.read_bytes() for path in trials.iterdir()}
+
+    # Without dates they count for every window, and the report says so.
+    report = named(tmp_path, "earlier", EARLIER).train()
+    assert report.scores.trials == 6
+    assert [n for n in report.notes if "whatever dates they ran on: 3" in n]
+    # The same file run again is the same three trials, not three more.
+    report = runner.sealed()
+    assert report.scores.trials == 3
+    assert not [n for n in report.notes if "whatever dates" in n]
+
+    # A score that names no universe is taken to cover every symbol.
+    score = runner.eval / "sealed" / "scores" / "older.json"
+    record = json.loads(score.read_text())
+    del record["universe"]
+    score.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="names no universe"):
+        named(tmp_path, "other-symbols", universe=["SPY"]).sealed()
+    assert named(tmp_path, "later", LATER).sealed().scores.trials == 6
+    assert {path: path.read_bytes() for path in older} == older  # never rewritten
 
 
 @pytest.mark.parametrize(

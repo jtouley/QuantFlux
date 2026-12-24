@@ -9,12 +9,15 @@ records and build folders are made by hand, and every row is synthetic.
 import json
 from pathlib import Path
 
+import duckdb
 import pytest
 from release_fixtures import BUILD, EXPECTED, GOOD, NEW, OLD, old_build, target
 
-from quantflux_research import release
+from quantflux_research import release, row_changes
 from quantflux_research.build import (
+    BuildFailed,
     BuildHeld,
+    _one_at_a_time,
     _promote,
     build_diff,
     latest_build,
@@ -288,3 +291,75 @@ def test_a_build_that_grew_is_served_and_serving_it_again_logs_nothing(
     _promote(tmp_path, grown, None)
     assert release.latest_id(builds) == NEW
     assert [e["action"] for e in serving_log(builds)] == ["serve", "serve"]
+
+
+def test_a_build_that_was_rolled_back_is_not_served_again(tmp_path: Path) -> None:
+    builds = tmp_path / "builds"
+    _promote(tmp_path, old_build(tmp_path, OLD, 100), None)
+    newer = old_build(tmp_path, NEW, 100)
+    _promote(tmp_path, newer, None)
+    rollback(tmp_path, OLD, "the new bars look wrong")
+    # The same inputs give the same build, so the next run would undo the rollback.
+    with pytest.raises(BuildHeld, match="rolled back: the new bars look wrong"):
+        _promote(tmp_path, newer, None)
+    assert release.latest_id(builds) == OLD
+    rollback(tmp_path, NEW, "they were right")
+    _promote(tmp_path, newer, None)
+    assert release.latest_id(builds) == NEW
+
+
+def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:
+    with _one_at_a_time(tmp_path):
+        with (
+            pytest.raises(BuildFailed, match="another build"),
+            _one_at_a_time(tmp_path),
+        ):
+            pass
+    with _one_at_a_time(tmp_path):  # let go once the first is done
+        pass
+
+
+# Past rows, matched by key ------------------------------------------------------
+
+BARS = "marts.fct_daily_bars"
+
+
+def _bars(path: Path, closes: dict[int, float]) -> Path:
+    """A warehouse whose daily bars are one symbol's, by day of January."""
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE SCHEMA marts")
+        con.execute(f"CREATE TABLE {BARS} (symbol TEXT, day DATE, close DOUBLE)")
+        con.executemany(
+            f"INSERT INTO {BARS} VALUES ('SYNA', DATE '2026-01-01' + ?::INT, ?)",
+            [[day, close] for day, close in closes.items()],
+        )
+    return path
+
+
+def _changes(old: int, new: int) -> dict:
+    return {
+        "contracts": {"added": {}, "removed": {}, "changed": {}},
+        "tables": {BARS: {"rows": {"old": old, "new": new}, "same": False}},
+    }
+
+
+def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
+    tmp_path: Path,
+) -> None:
+    before = {day: 10.0 for day in range(200)}
+    after = before | {day: 10.0 for day in range(200, 260)}
+    del after[0], after[1], after[2]
+    after |= {5: 11.0, 6: 11.0, 7: 11.0, 8: 10.0 * (1 + 1e-15)}
+    old, new = _bars(tmp_path / "old.db", before), _bars(tmp_path / "new.db", after)
+    changes = _changes(200, 257)
+    row_changes.add(changes, old, new)
+    past = changes["tables"][BARS]["past"]
+    # A last digit that moved with the order of a sum is not a change.
+    assert past == {"gone": 3, "changed": 3, "pooled": False}
+    assert release.shrunk(changes) == [
+        f"{BARS} lost 3 of 200 rows (1.5%)",
+        f"{BARS} changed 3 of 200 rows (1.5%)",
+    ]
+    # A changed contract explains changed values, never missing rows.
+    changes["contracts"]["changed"] = {"fct_daily_bars": {"old": "1", "new": "2"}}
+    assert release.shrunk(changes) == [f"{BARS} lost 3 of 200 rows (1.5%)"]

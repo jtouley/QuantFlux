@@ -6,6 +6,7 @@ host: api.massive.com
 adapter: massive
 source:
   period: day
+  complete_at: "20:00"  # New York time on the day itself; a file fetched sooner is refused
 access: private
 raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service

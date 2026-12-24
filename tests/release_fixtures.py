@@ -15,6 +15,7 @@ import duckdb
 
 from quantflux_research.build import BuildManifest
 from quantflux_research.build_manifest import output_digest, sha256_file
+from quantflux_research.contracts import load_contracts
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 BUILD = "build-" + "a" * 64
@@ -116,7 +117,7 @@ def old_build(
     manifest = BuildManifest(
         build_id=build_id,
         built_at=datetime(2026, 11, 1, tzinfo=UTC),
-        contracts={"fct_toy": "1.0.0"},
+        contracts={c.id: c.version for c in load_contracts().values()},
         inputs={},
         warehouse_sha256=sha256_file(db),
         outputs=output_digest(db, build_id=build_id) if digest else None,

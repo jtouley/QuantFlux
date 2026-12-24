@@ -4,7 +4,8 @@ Every adapter sends its requests through `get`. It refuses any URL that is not
 https on the source's own catalog host, follows no redirect, caps the size and
 time of a response, and paces requests per site across every local worker that
 shares the lake (a lock file per site, so data.sec.gov and www.sec.gov share
-the SEC's one limit). A 429 pauses and tries again a few times.
+the SEC's one limit). A 429 pauses, for as long as the publisher asks within
+MAX_RETRY_AFTER, and tries again a few times.
 
 A credential in a URL never leaves this module: the URL requested and recorded
 is `redact_url(url)`, and an adapter's own key (FRED's api_key) is added to the
@@ -30,6 +31,7 @@ from quantflux_research.store import RawFetch
 
 RETRIES_ON_429 = 3
 RATE_LIMIT_PAUSE = 61.0
+MAX_RETRY_AFTER = 300.0  # a longer wait asked for ends the load; it can go on later
 MAX_REQUESTS_PER_SECOND = 10  # whatever a catalog entry says
 
 # Query parameters that carry a credential. Names are compared folded (lower
@@ -45,11 +47,29 @@ SECRET_PREFIXES: Final = ("xamz", "xgoog", "xms", "awsaccesskey")
 
 
 class FetchRefused(ValueError):
-    """A request was refused or failed. `retry` says a later try may succeed."""
+    """A request was refused or failed. `retry` says a later try may succeed;
+    `status` is the publisher's answer, where there was one."""
 
-    def __init__(self, message: str, *, retry: bool = False) -> None:
+    def __init__(
+        self, message: str, *, retry: bool = False, status: int | None = None
+    ) -> None:
         super().__init__(message)
-        self.retry = retry
+        self.retry, self.status = retry, status
+
+
+class _RateLimited(Exception):
+    """A 429, and how long to wait before asking again."""
+
+    def __init__(self, wait: float) -> None:
+        super().__init__(wait)
+        self.wait = wait
+
+
+def _asked_wait(retry_after: str | None) -> float:
+    """The publisher's Retry-After in seconds, never under our own pause. One
+    given as a date, or not at all, is our own pause."""
+    asked = float(retry_after) if (retry_after or "").strip().isdigit() else 0.0
+    return max(asked, RATE_LIMIT_PAUSE)
 
 
 def _secret(name: str) -> bool:
@@ -108,6 +128,10 @@ def get(
             started = time.monotonic()
             try:
                 raw = _send(source, url, client, request, started)
+                digest = hashlib.sha256(raw).hexdigest()
+                return RawFetch(url, raw, digest, datetime.now(UTC))
+            except _RateLimited as limited:
+                wait = limited.wait
             except httpx.HTTPError as exc:
                 # httpx messages include the request URL, and with it any key.
                 raise FetchRefused(
@@ -116,17 +140,20 @@ def get(
             finally:
                 # Failed requests count against the pace too.
                 _wait(source, started)
-            if raw is not None:
-                digest = hashlib.sha256(raw).hexdigest()
-                return RawFetch(url, raw, digest, datetime.now(UTC))
-            time.sleep(RATE_LIMIT_PAUSE)
-    raise FetchRefused(f"{source.host} kept refusing: rate limited", retry=True)
+            if wait > MAX_RETRY_AFTER:
+                raise FetchRefused(
+                    f"{source.host} asked for a wait of {wait:.0f} s", retry=True
+                )
+            time.sleep(wait)
+    raise FetchRefused(
+        f"{source.host} kept refusing: rate limited", retry=True, status=429
+    )
 
 
 def _send(
     source: Source, url: str, client: httpx.Client, request: Request, started: float
-) -> bytes | None:
-    """The body, or None on 429."""
+) -> bytes:
+    """The body of a 200."""
     # Passing params= to httpx would replace the catalog's query string.
     target = httpx.URL(url)
     for name, value in request.secret.items():
@@ -135,11 +162,12 @@ def _send(
         "GET", target, headers=request.headers, follow_redirects=False
     ) as res:
         if res.status_code == 429:
-            return None
+            raise _RateLimited(_asked_wait(res.headers.get("Retry-After")))
         if res.status_code != 200:
             raise FetchRefused(
                 f"{source.host} answered {res.status_code} for {urlsplit(url).path}",
                 retry=res.status_code >= 500,
+                status=res.status_code,
             )
         if res.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise FetchRefused(f"{source.host} sent an unexpected content encoding")

@@ -42,6 +42,8 @@ class Ingestion(Strict):
     """control_plane/ingestion.yaml."""
 
     crawl: Crawling
+    # The least share of the accepted copy's rows a new load of its period may hold.
+    row_drop_refuse_fraction: float = Field(gt=0, lt=1)
 
 
 def ingestion() -> Ingestion:

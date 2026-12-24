@@ -133,13 +133,23 @@ class Resolver:
 def _asof_pairs(
     contract: Contract, source: Contract, target: Contract
 ) -> list[tuple[str, str]]:
-    """Equal-column pairs, plus (after, key) last, for the declared ASOF join."""
+    """Equal-column pairs, plus (date, key) last, for the declared ASOF join."""
     asof = contract.custom("asofJoin")
-    for name in [*asof["equal"], asof["after"]]:
+    date = asof.get("after") or asof["on_or_after"]
+    for name in [*asof["equal"], date]:
         source.column(name)
     for name in [*asof["equal"], asof["key"]]:
         target.column(name)
-    return [*((c, c) for c in asof["equal"]), (asof["after"], asof["key"])]
+    return [*((c, c) for c in asof["equal"]), (date, asof["key"])]
+
+
+def _asof_kind(asof: dict) -> tuple[str, str]:
+    """The join, and how the source's date compares with the target's key.
+
+    after: the first later row, or nulls. on_or_after: the first row that day or
+    later; a source row with none is left out, so it moves to where it counts.
+    """
+    return ("asof left join", " < ") if "after" in asof else ("asof join", " <= ")
 
 
 def model_sql(contract: Contract, resolver: Resolver) -> str:
@@ -190,9 +200,8 @@ def model_sql(contract: Contract, resolver: Resolver) -> str:
         ]
         kind = "left join"
         if model == asof.get("model"):
-            # The first row whose key is after the source date, per equal columns.
-            kind = "asof left join"
-            conditions[-1] = conditions[-1].replace(" = ", " < ")
+            kind, comparison = _asof_kind(asof)
+            conditions[-1] = conditions[-1].replace(" = ", comparison)
         lines.append(
             f"{kind} (select {keys}, {hidden} "
             f"from {{{{ ref('{model}') }}}}) AS {alias} on {' and '.join(conditions)}"

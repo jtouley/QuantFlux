@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_insider_transactions
-    contract_version: 1.2.0
+    contract_version: 1.3.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -97,9 +97,11 @@ models:
   - odcs_check:
       name: odcs__fct_insider_transactions__fresh_filings
       description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
-        With no filings yet there is none to judge.
+        A filing dated in the future is left out, so one wrong date cannot hide a stale mart. With no
+        filings yet there is none to judge.
       arguments:
-        measure_sql: select coalesce(date_diff('day', max(filing_date), current_date), 0) from {object}
+        measure_sql: select coalesce(date_diff('day', max(filing_date) filter (where filing_date <= current_date),
+          current_date), 0) from {object}
         condition: value <= 150.0
         nothing_to_judge: false
       config:

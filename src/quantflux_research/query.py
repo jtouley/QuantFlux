@@ -21,7 +21,7 @@ import csv
 import io
 import re
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cache
 from importlib.resources import files
@@ -33,7 +33,8 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from quantflux_research.build import BuildManifest, file_sha256, latest_build
-from quantflux_research.contracts import Contract, load_contracts
+from quantflux_research.calendar import EXCHANGE
+from quantflux_research.contracts import Contract, load_contracts, stale_contracts
 from quantflux_research.quality import QualityResult
 from quantflux_research.registry import load_catalog
 from quantflux_research.sec_datasets import DatasetFile
@@ -119,10 +120,12 @@ class Entity(Strict):
 class Window(Strict):
     """days: rows available in the trailing days. periods: the latest periods.
     dates: rows between two dates the caller gives, where the size is the most
-    rows one answer holds."""
+    rows one answer holds. spacing_days: the longest time from one period to the
+    next, so a change is never read across a missing one."""
 
     kind: Literal["days", "periods", "dates"]
     column: str | None = None
+    spacing_days: int | None = Field(default=None, gt=0)
     default: int = Field(gt=0)
     maximum: int = Field(gt=0)
 
@@ -231,6 +234,10 @@ class Metric(Strict):
         unknown = set(self.compare_previous) - set(self.measures)
         if unknown or (self.compare_previous and self.window.kind != "periods"):
             raise ValueError(f"{self.id}: compare_previous needs period measures")
+        if bool(self.compare_previous) != (self.window.spacing_days is not None):
+            raise ValueError(
+                f"{self.id}: compare_previous and spacing_days go together"
+            )
 
 
 def unpinned_non_additive(metric: Metric) -> list[str]:
@@ -393,6 +400,18 @@ def _compile_dates(
     return sql, [*args, *dates]
 
 
+def _unvalued(metric: Metric) -> dict[str, str]:
+    """Per column a measure adds up that may be empty, the count of lines the
+    sum leaves out. A total that says nothing about them reads as complete."""
+    contract = load_contracts()[metric.model]
+    added = {m.column for m in metric.measures.values() if m.agg == "sum" and m.column}
+    return {
+        f"lines_without_{column}": f"count(*) - count({_q(column)})"
+        for column in sorted(added)
+        if not contract.column(column).required
+    }
+
+
 def compile_metric(
     metric: Metric,
     schema: str,
@@ -432,6 +451,7 @@ def compile_metric(
         f"{_measure(m, measure_args, metric.time_column)} AS {_q(name)}"
         for name, m in metric.measures.items()
     ]
+    measures += [f"{sql} AS {_q(name)}" for name, sql in _unvalued(metric).items()]
     select = [*(_q(k) for k in keys), *measures]
     sql = f"SELECT {', '.join(select)} FROM {source} WHERE {' AND '.join(where)}"  # noqa: S608
     if keys:
@@ -481,6 +501,17 @@ class MetricResult(Strict):
     metric: str
     parameters: dict[str, Any]
     as_of: AwareDatetime
+    data_from: AwareDatetime | None = Field(
+        description="When the oldest row this tool can read became available."
+    )
+    data_through: AwareDatetime | None = Field(
+        description="When the newest row known at as_of became available, for any "
+        "entity. Null: there are no rows at all."
+    )
+    not_covered: list[str] = Field(
+        description="What was asked about and the data does not hold. Say it with "
+        "the answer: a zero or a low count there is missing data, not no activity."
+    )
     columns: list[str]
     csv: str
     row_count: int
@@ -539,15 +570,72 @@ def _check_single(
         )
 
 
+# The newest row may be this old before an answer says so: a long weekend, and the
+# day a filing waits before it counts as available.
+FRESH_DAYS = 5
+
+
+class Coverage(Strict):
+    """The span of rows a mart holds, and what a question asks beyond it."""
+
+    oldest: AwareDatetime | None
+    newest: AwareDatetime | None
+
+    def missing(self, start: datetime | None, end: datetime) -> list[str]:
+        if self.oldest is None or self.newest is None:
+            return ["The warehouse holds no rows for this question."]
+        notes = []
+        if start is not None and self.oldest - start > timedelta(days=FRESH_DAYS):
+            notes.append(
+                f"The data starts on {self.oldest:%Y-%m-%d}; nothing between "
+                f"{start:%Y-%m-%d} and then is in this answer."
+            )
+        behind = end - self.newest
+        if behind > timedelta(days=FRESH_DAYS):
+            notes.append(
+                f"The newest data became available on {self.newest:%Y-%m-%d}, "
+                f"{behind.days} days before {end:%Y-%m-%d}; nothing later is in this "
+                "answer."
+            )
+        return notes
+
+
+def _coverage(
+    connection: duckdb.DuckDBPyConnection, metric: Metric, as_of: datetime
+) -> Coverage:
+    """Judged when asked, not when built: an old build is stale only later."""
+    known = _q(metric.time_column)
+    row = connection.execute(
+        f"SELECT min({known}), max({known}) FROM marts.{_q(metric.model)} "  # noqa: S608
+        f"WHERE {known} <= ?",
+        [as_of],
+    ).fetchall()[0]
+    return Coverage(oldest=row[0], newest=row[1])
+
+
+def _asked_span(
+    metric: Metric, as_of: datetime, size: int, dates: tuple[date, date] | None
+) -> tuple[datetime | None, datetime]:
+    """The time a question covers. A periods window has no start of its own."""
+    if dates is not None:
+        first, last = (datetime.combine(day, time(23, 59), EXCHANGE) for day in dates)
+        return first, min(last, as_of)
+    start = as_of - timedelta(days=size) if metric.window.kind == "days" else None
+    return start, as_of
+
+
 def _with_changes(
     metric: Metric, columns: list[str], rows: list[tuple[Any, ...]]
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """Each period beside its change from the one before, blank when that one is
+    not in the data: a change over two quarters is not a quarter's change."""
     if not metric.compare_previous:
         return columns, rows
     index = [columns.index(name) for name in metric.compare_previous]
+    apart = timedelta(days=metric.window.spacing_days or 0)
     out = []
     for i, row in enumerate(rows):
-        previous = rows[i - 1] if i else None
+        previous = rows[i - 1] if i and row[0] - rows[i - 1][0] <= apart else None
         changes = tuple(
             None
             if previous is None or row[j] is None or previous[j] is None
@@ -629,13 +717,21 @@ def check_licence(model: str) -> None:
 
 
 def _open(root: Path, metrics: list[Metric]) -> tuple[BuildManifest, Path]:
-    """The current build, once every metric's sources allow a model to read it."""
+    """The current build, once every metric's sources allow a model to read it and
+    its rows are what the contracts now say they are."""
     for metric in metrics:
         check_licence(metric.model)
     found = latest_build(root)
     if found is None:
         raise ValueError("No warehouse has been built; run quantflux-build")
     _check_warehouse(*found)
+    needed = [c for metric in metrics for c in upstream_contracts(metric.model)]
+    stale = stale_contracts(found[0].contracts, needed)
+    if stale:
+        raise ValueError(
+            f"The warehouse was built under other contracts ({stale[0]}), so its rows "
+            "may not mean what this tool says; run quantflux-build"
+        )
     return found
 
 
@@ -645,7 +741,7 @@ def _provenance(manifest: BuildManifest, model: str) -> BuildProvenance:
         built_at=manifest.built_at,
         warehouse_sha256=manifest.warehouse_sha256,
         model=model,
-        model_contract_version=load_contracts()[model].version,
+        model_contract_version=manifest.contracts[model],
         sources={s: manifest.inputs.get(s, []) for s in upstream_sources(model)},
         quality_warnings=manifest.quality_for(
             {c.id for c in upstream_contracts(model)}
@@ -694,6 +790,7 @@ def run_metric(
     sql, args = compile_metric(metric, "marts", entity, as_of, size, group_by, dates)
     with duckdb.connect(str(path), read_only=True) as connection:
         _check_single(connection, metric, entity, as_of, size)
+        coverage = _coverage(connection, metric, as_of)
         cursor = connection.execute(sql, args)
         columns = [d[0] for d in cursor.description]
         rows = cursor.fetchall()
@@ -715,6 +812,9 @@ def run_metric(
         metric=metric.id,
         parameters=parameters,
         as_of=as_of,
+        data_from=coverage.oldest,
+        data_through=coverage.newest,
+        not_covered=coverage.missing(*_asked_span(metric, as_of, size, dates)),
         columns=columns,
         csv=_csv(columns, rows),
         row_count=len(rows),
@@ -767,6 +867,10 @@ class ScreenResult(Strict):
     newest_row: dict[str, AwareDatetime | None] = Field(
         description="When the newest row each metric read became available. Much "
         "earlier than as_of means the window is mostly empty; null, no rows."
+    )
+    not_covered: dict[str, list[str]] = Field(
+        description="Per metric and window, what was asked about and the data does "
+        "not hold. Say it with the answer."
     )
     columns: list[str]
     csv: str
@@ -919,6 +1023,12 @@ def run_screen(
     manifest, path = _open(root, metrics)
     with duckdb.connect(str(path), read_only=True) as connection:
         rows = connection.execute(sql, args).fetchall()
+        gaps = {
+            f"{metric.id}_{days}d": _coverage(connection, metric, as_of).missing(
+                *_asked_span(metric, as_of, days, None)
+            )
+            for metric, days in read
+        }
     outcomes = Counter(row[-1] for row in rows)
     unknown = [row for row in rows if row[-1] == "missing_value"]
     passed = [row[: 1 + len(labels)] for row in rows if row[-1] == "passed"]
@@ -948,6 +1058,7 @@ def run_screen(
             for i, label in enumerate(labels)
         },
         newest_row=newest,
+        not_covered={window: notes for window, notes in gaps.items() if notes},
         columns=columns,
         csv=_csv(columns, shown),
         row_count=len(shown),

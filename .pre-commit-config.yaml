@@ -1,4 +1,27 @@
+# Install once: uv run pre-commit install. `make check`, and so CI, runs every hook on every file.
+# Copied unchanged from odcs-skills and from Bitol, so they stay byte for byte.
+exclude: ^(\.claude/skills|standards)/
 repos:
+  # This repository is public. A key, a data file or a private config that reaches it stays in its history.
+  # Ported from health-data-registry and coffee-data-tracker.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: detect-private-key
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+  - repo: local
+    hooks:
+      - id: forbid-private-files
+        name: no market data, order ledger, strategies or owner limits in git
+        entry: market data, the ledger, strategies and owner limits stay out of git (CLAUDE.md, rule 11)
+        language: fail
+        files: (^|/)lake/|^strategies/|^config/risk\.yaml$|(^|/)\.env$|\.(parquet|duckdb|db|sqlite3?)$
   # Cognitive complexity gate ([tool.complexipy] in pyproject.toml): complexipy --diff fails any new or worsened
   # function, compared with the merge base of HEAD and the base branch, that scores over the limit. It matches
   # functions by path and name, so a moved file or a renamed function counts as new. The base branch is

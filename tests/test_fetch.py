@@ -94,6 +94,42 @@ def test_only_a_failure_that_may_pass_is_tried_again(
         assert caught.value.retry is retry, status
 
 
+@pytest.mark.parametrize(
+    ("asked", "waits"),
+    [
+        (None, 61.0),
+        ("5", 61.0),  # never under our own pause
+        ("120", 120.0),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 61.0),
+        ("3600", None),  # too long to sit through: the load ends and can go on
+    ],
+)
+def test_a_429_waits_as_long_as_the_publisher_asks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str | None,
+    waits: float | None,
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
+    monkeypatch.setattr(fetch.time, "sleep", slept.append)
+    source = load_catalog()["massive-splits"]
+    headers = {} if asked is None else {"Retry-After": asked}
+    body = httpx.ByteStream(b"x")
+    answers = [
+        httpx.Response(429, headers=headers, stream=body),
+        httpx.Response(200, stream=body),
+    ]
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: answers.pop(0)))
+    if waits is None:
+        with pytest.raises(FetchRefused, match="asked for a wait of 3600 s") as caught:
+            fetch.get(tmp_path, source, source.endpoint_template, client, PLAIN)
+        assert caught.value.retry and slept == []
+        return
+    got = fetch.get(tmp_path, source, source.endpoint_template, client, PLAIN)
+    assert got.content == b"x" and slept == [waits]
+
+
 def test_a_secret_in_a_url_never_lands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:

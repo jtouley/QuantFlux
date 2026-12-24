@@ -27,7 +27,7 @@ measures:
   shares_bought: {agg: sum, non_additive: false, column: signed_shares, when: {column: signed_shares, op: ">", value: 0}, description: Shares bought.}
   shares_sold: {agg: sum, non_additive: false, column: signed_shares, when: {column: signed_shares, op: "<", value: 0}, description: "Shares sold, negative."}
   net_shares: {agg: sum, non_additive: false, column: signed_shares, description: Shares bought minus shares sold.}
-  net_value: {agg: sum, non_additive: false, column: signed_value, description: "Dollar value bought minus sold at reported prices; lines without a price add nothing."}
+  net_value: {agg: sum, non_additive: false, column: signed_value, description: "Dollar value bought minus sold at reported prices; lines without a price add nothing and are counted in lines_without_signed_value."}
 method: >-
   Open-market purchases (P) and sales (S) reported on Forms 4 and 5 for the issuer's self-reported
   symbol, counted when the filing became available (midnight New York time after the filing date)

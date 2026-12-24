@@ -108,6 +108,47 @@ def test_one_refused_load_does_not_stop_the_others_but_fails_the_run(
     assert len(manifests(tmp_path, source(daily))) == 1
 
 
+def test_a_missing_file_stops_only_itself_but_a_refused_key_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    daily, days = "massive-stocks-daily", ("--start", "2026-03-05", "--end")
+    pages = {"/v2/aggs/grouped/locale/us/market/stocks/2026-03-06": FULL}
+    with pytest.raises(SystemExit):
+        run(monkeypatch, tmp_path, respond(pages), daily, *days, "2026-03-06")
+    assert "answered 404" in capsys.readouterr().err
+    assert periods(tmp_path, daily) == {"2026-03-06": 1}  # the 5th had no file
+
+    asked = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(403)
+
+    client = httpx.Client(transport=httpx.MockTransport(refuse))
+    with pytest.raises(SystemExit):
+        run(monkeypatch, tmp_path / "b", client, daily, *days, "2026-03-06")
+    assert len(asked) == 1
+
+
+def test_the_command_sets_a_file_aside_and_takes_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    daily = "massive-stocks-daily"
+    days = ("--start", "2026-03-05", "--end", "2026-03-05")
+    run(monkeypatch, tmp_path, respond({"/v2/": FULL}), daily, *days)
+    (path,) = manifests(tmp_path, source(daily))
+    client = respond({})
+    with pytest.raises(SystemExit):  # no reason given
+        run(monkeypatch, tmp_path, client, daily, "--reject", path.stem)
+    assert "--reason" in capsys.readouterr().err
+    why = ("--reason", "the vendor withdrew it")
+    run(monkeypatch, tmp_path, client, daily, "--reject", path.stem, *why)
+    assert json.loads(capsys.readouterr().out)["reason"] == why[1]
+    assert periods(tmp_path, daily) == {}
+    run(monkeypatch, tmp_path, client, daily, "--restore", path.stem, *why)
+    assert periods(tmp_path, daily) == {"2026-03-05": 1}
+
+
 def source(source_id: str) -> Source:
     return load_catalog()[source_id]
 

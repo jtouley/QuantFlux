@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -25,7 +25,8 @@ from urllib.parse import urlencode
 from pydantic import Field, HttpUrl, model_validator
 
 from quantflux_research import store
-from quantflux_research.calendar import sessions
+from quantflux_research.calendar import EXCHANGE, sessions
+from quantflux_research.landing import ingestion
 from quantflux_research.registry import (
     AdapterType,
     Get,
@@ -109,9 +110,28 @@ def save(
     return save_manifest(root, source.id, entry)
 
 
+def _check_drop(root: Path, source_id: str, period: str, records: int) -> None:
+    """Refuse a load that lost most of what the accepted copy of its period holds."""
+    held = {e.period: e.records for e in newest_per_period(root, source_id)}
+    before = held.get(period, 0)
+    if records < before * ingestion().row_drop_refuse_fraction:
+        raise ValueError(
+            f"{period} holds {records:,} rows and the accepted copy {before:,}; "
+            "rows may be missing. If the drop is right, take it with "
+            "--reparse and --accept-drop WHY"
+        )
+
+
 def _accept(
-    root: Path, source: Source, period: str, fetches: list[RawFetch], records: int
+    root: Path,
+    source: Source,
+    scope: Scope,
+    period: str,
+    fetches: list[RawFetch],
+    records: int,
 ) -> JsonFile:
+    if "accept_drop" not in scope:
+        _check_drop(root, source.id, period, records)
     pages = [(f.url, f.content, f.retrieved_at) for f in fetches]
     return save(root, source, period, pages, records)
 
@@ -121,7 +141,13 @@ def newest_per_period(root: Path, source_id: str) -> list[JsonFile]:
 
 
 def _results(body: dict, key: str) -> list:
-    rows = body.get(key) or []
+    """The page's rows. A page without the field is an error message, not an
+    empty answer: read as empty, it would replace a good file with nothing."""
+    if key not in body:
+        raise ValueError(f"The page has no {key}; it says {body.get('status')!r}")
+    rows = body[key]
+    if rows is None:  # Alpaca's answer for a symbol with no bars
+        return []
     if not isinstance(rows, list):
         raise ValueError(f"Page field {key} is not a list")
     return rows
@@ -135,16 +161,24 @@ class MassiveConfig(Strict):
 
     day: one trading date's whole-market file ({day}). month: a reference list
     by month ({start}, {end}), from `since`. snapshot: a reference list whole.
+    complete_at: the New York time by which a day's own file is whole.
     """
 
     period: Literal["day", "month", "snapshot"]
     since: date | None = None
+    complete_at: time | None = None
 
     @model_validator(mode="after")
-    def month_has_a_start(self) -> "MassiveConfig":
+    def period_has_its_settings(self) -> "MassiveConfig":
         if (self.period == "month") != (self.since is not None):
             raise ValueError("A monthly source, and only one, declares `since`")
+        if (self.period == "day") != (self.complete_at is not None):
+            raise ValueError("A daily source, and only one, declares `complete_at`")
         return self
+
+    def complete(self, day: date, retrieved_at: datetime) -> bool:
+        """Whether a file of `day` retrieved then can hold the whole day."""
+        return retrieved_at >= datetime.combine(day, self.complete_at, EXCHANGE)
 
 
 def _massive_request(source: Source, env: Mapping[str, str]) -> Request:
@@ -158,13 +192,23 @@ def _massive_next(body: dict) -> str | None:
     return link if isinstance(link, str) else None
 
 
+def _bars_held(root: Path, source: Source) -> dict[str, int]:
+    """How many bars the newest accepted file of each day holds. A file from
+    before its day was whole counts as holding none."""
+    return {
+        e.period: e.records
+        if source.source.complete(date.fromisoformat(e.period), e.retrieved_at)
+        else 0
+        for e in newest_per_period(root, source.id)
+    }
+
+
 def days_due(start: date, end: date, records: Mapping[str, int]) -> list[date]:
     """The trading sessions from `start` to `end` still to fetch.
 
-    `records` is how many bars the newest accepted file of each day holds. A
-    session with no file is due, and so is one whose file is empty: it was
-    fetched before the vendor had the day. A day the exchange was closed is
-    never due.
+    `records` is how many bars each day's file holds (_bars_held). A session
+    with no file is due, and so is one whose file is empty: it was fetched
+    before the vendor had the day. A day the exchange was closed is never due.
     """
     return [day for day in sessions(start, end) if not records.get(day.isoformat())]
 
@@ -175,9 +219,11 @@ def month_bounds(day: date) -> tuple[date, date]:
     return first, following - timedelta(days=1)
 
 
-def months_due(
-    root: Path, source_id: str, since: date, until: date, now: datetime
-) -> list[date]:
+# How long after a month ends its dividend file still changes.
+SETTLES = timedelta(days=7)
+
+
+def months_due(root: Path, source_id: str, since: date, until: date) -> list[date]:
     """Months from `since` to `until` with no file retrieved a week after they ended.
 
     Current and future months are always due: dividends are declared ahead.
@@ -186,7 +232,7 @@ def months_due(
         e.period
         for e in newest_per_period(root, source_id)
         if e.retrieved_at.date()
-        > month_bounds(date.fromisoformat(e.period + "-01"))[1] + timedelta(days=7)
+        > month_bounds(date.fromisoformat(e.period + "-01"))[1] + SETTLES
     }
     due = []
     month = since.replace(day=1)
@@ -206,22 +252,35 @@ def _massive_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
         now = datetime.now(UTC)
         ahead = month_bounds(now.date())[1] + timedelta(days=62)
         since = asked.since or config.since
-        months = months_due(root, source.id, since, ahead, now)
+        months = months_due(root, source.id, since, ahead)
         return [{"period": f"{month:%Y-%m}"} for month in months]
     if asked.start is None or asked.end is None:
         raise ValueError(f"{source.id} needs --start and --end")
-    have = {e.period: e.records for e in newest_per_period(root, source.id)}
-    due = days_due(asked.start, asked.end, have)
-    return [{"period": day.isoformat()} for day in due]
+    now = datetime.now(UTC)
+    return [
+        {"period": day.isoformat()}
+        for day in days_due(asked.start, asked.end, _bars_held(root, source))
+        if config.complete(day, now)
+    ]
 
 
 def _massive_missing(source: Source, root: Path, until: date) -> list[str]:
-    """The sessions since the first day held that have no file, or an empty one."""
-    if source.source.period != "day":
+    """What the lake lacks between the first period held and `until`: each session
+    with no whole file, or each month past its last week with no settled one."""
+    held = [e.period for e in newest_per_period(root, source.id)]
+    if source.source.period == "snapshot" or not held:
         return []
-    have = {e.period: e.records for e in newest_per_period(root, source.id)}
-    first = date.fromisoformat(min(have, default=until.isoformat()))
-    return [day.isoformat() for day in days_due(first, until, have)]
+    if source.source.period == "day":
+        first = date.fromisoformat(min(held))
+        due = days_due(first, until, _bars_held(root, source))
+        return [day.isoformat() for day in due]
+    first = date.fromisoformat(min(held) + "-01")
+    ended = until - SETTLES
+    return [
+        f"{month:%Y-%m}"
+        for month in months_due(root, source.id, first, ended)
+        if month_bounds(month)[1] < ended
+    ]
 
 
 def _massive_url(source: Source, period: str) -> str:
@@ -254,14 +313,27 @@ def _unadjusted(body: dict) -> None:
         )
 
 
+def _whole_day(config: MassiveConfig, period: str, fetch: RawFetch, body: dict) -> None:
+    """The file is of a finished day, and holds every row it says it does."""
+    if not config.complete(date.fromisoformat(period), fetch.retrieved_at):
+        raise ValueError(
+            f"The {period} file was fetched before {config.complete_at:%H:%M} New York "
+            "time that day, so it may not hold the whole session; fetch it again"
+        )
+    said, got = body.get("resultsCount"), len(_results(body, "results"))
+    if said is not None and said != got:
+        raise ValueError(f"Massive says {period} has {said} bars and sent {got}")
+
+
 def _massive_accept(
     root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
 ) -> JsonFile:
     bodies = [_body(source, f.content) for f in fetches]
     if source.source.period == "day":
         _unadjusted(bodies[0])
+        _whole_day(source.source, scope["period"], fetches[0], bodies[0])
     count = sum(len(_results(body, "results")) for body in bodies)
-    return _accept(root, source, scope["period"], fetches, count)
+    return _accept(root, source, scope, scope["period"], fetches, count)
 
 
 register(
@@ -353,7 +425,7 @@ def _alpaca_accept(
             raise ValueError("Alpaca answered for another symbol")
         count += len(_results(body, "bars"))
     period = f"{scope['symbol']}-{scope['adjustment']}"
-    return _accept(root, source, period, fetches, count)
+    return _accept(root, source, scope, period, fetches, count)
 
 
 register(

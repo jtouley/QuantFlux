@@ -104,6 +104,10 @@ def _with_expression(expression: str, key: str = "expression") -> dict[str, Cont
         ("true) or (true", "not one SELECT or expression"),
         ("true -- and nothing after", "not one SELECT or expression"),
         ("true, false", "not one expression"),
+        ("trans_date < current_date", "current_date can differ between two builds"),
+        ("trans_date < current_date()", "current_date can differ between two builds"),
+        ("trans_date < current_timestamp", "current_timestamp can differ"),
+        ("first(trans_code) = 'P'", "first can differ between two builds"),
         ("true; drop table x", "not one SELECT or expression"),
     ],
 )

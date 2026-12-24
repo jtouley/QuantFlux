@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
 name: 'Daily bars for backtests: total-return index and estimated half-spread'
-version: 1.2.0
+version: 1.3.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
@@ -65,6 +65,13 @@ schema:
     customProperties:
     - {property: expression, value: "timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)"}
   quality:
+  - name: returns_present
+    description: Every bar but a symbol's first has a return (0 of 5,950,318 lacked one when calibrated). The rules on the size of returns pass when there are none. Counts the bars without one.
+    type: sql
+    query: select count(*) - count(distinct symbol) - count(total_return) from {object}
+    mustBe: 0
+    dimension: completeness
+    severity: error
   - name: market_wide_move
     description: No day's median return across all symbols reaches 15% (the largest was 2.8% when calibrated); a bigger one is a bad file or a missed split, not a market move.
     type: sql

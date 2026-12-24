@@ -11,8 +11,9 @@ Two kinds live in contracts/:
   taken from a model the source links to by a declared foreign key (`from`),
   or derived (`expression`). A declared `grain` rolls rows up; a `filter`
   keeps some. An `asofJoin` takes `from` columns of the first row of another
-  model after a source date (the first trading day after a filing). The
-  model's SQL is generated from it.
+  model after a source date (the first trading day after a filing), or on or
+  after it, leaving out a source row with none (a split and the first bar it
+  shows in). The model's SQL is generated from it.
 - A mart may declare `derivedOutput`: an aggregate that holds no vendor data
   and cannot be used to recalculate it (Alpaca's "Customer Output"). Every row
   pools at least `minimumRows` source rows, every value column is an
@@ -25,6 +26,7 @@ typo cannot silently drop a rule.
 
 import json
 import re
+from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -376,12 +378,14 @@ class Contract(Strict):
             return
         if (
             not isinstance(asof, dict)
-            or set(asof) != {"model", "equal", "after", "key"}
+            or set(asof) - {"after", "on_or_after"} != {"model", "equal", "key"}
+            or len(set(asof) & {"after", "on_or_after"}) != 1
             or not isinstance(asof["equal"], list)
             or not asof["equal"]
         ):
             raise ValueError(
-                f"{self.id}: asofJoin names model, equal (columns), after and key"
+                f"{self.id}: asofJoin names model, equal (columns), key, and one of "
+                "after and on_or_after"
             )
 
     def _check_derived(self, grain: list[str]) -> None:
@@ -572,6 +576,20 @@ def scaffold_from_csvw(
             }
         ],
     }
+
+
+def stale_contracts(built: Mapping[str, str], needed: Iterable[Contract]) -> list[str]:
+    """Each contract a build read in a version that no longer describes its rows.
+
+    Only metadata changes take a patch bump (contracts/_change_classes.yaml, held
+    by quantflux-contract-versions), so a build made under another major or minor
+    version, or before the contract existed, has to be made again.
+    """
+    return [
+        f"{c.id} {built.get(c.id, 'none')} is now {c.version}"
+        for c in needed
+        if built.get(c.id, "").split(".")[:2] != c.version.split(".")[:2]
+    ]
 
 
 def dump_json(value: Any) -> str:

@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: massive_dividends
 name: 'Massive cash dividends: one row per declared dividend'
-version: 1.2.0
+version: 1.3.0
 status: active
 description:
   purpose: Add cash paid to holders into total returns, on the day the stock starts trading without
@@ -57,7 +57,7 @@ schema:
   - name: currency
     physicalType: VARCHAR
     logicalType: string
-    required: false
+    required: true
     description: ISO currency code of the amount.
     customProperties:
     - {property: sourceField, value: currency}

@@ -214,6 +214,42 @@ def _none(
     )
 
 
+# A file this small says nothing by a column it leaves empty.
+EMPTY_COLUMN_ROWS = 20
+
+
+def _empty_columns(contract: Contract) -> Check | None:
+    """A column a file sends wholly empty: its other rules pass on no values, and a
+    mart that keeps rows by it silently loses the file. Ported from
+    health-data-registry's fill_rate_rules, and asked of each file."""
+    optional = [
+        f"count({quote(prop.name)})"
+        for prop in contract.table.properties
+        if not prop.required and not prop.custom("mayBeAbsent")
+    ]
+    if not optional:
+        return None
+    files = (
+        f"select count(*) as n, [{', '.join(optional)}] as filled from {TABLE} "
+        "group by _period"
+    )
+    columns = (
+        "select n, unnest(filled) as filled, generate_subscripts(filled, 1) as col "
+        f"from ({files})"
+    )
+    usual = "sum(filled) over (partition by col) / sum(n) over (partition by col)"
+    return _none(
+        contract,
+        "columns_have_values",
+        f"select count(*) from (select n, filled, {usual} as usual from ({columns})) "
+        f"where filled = 0 and n >= {EMPTY_COLUMN_ROWS} "
+        "and (usual = 0 or usual * n >= 10)",
+        "completeness",
+        "No file leaves a column wholly empty that other files fill often enough for "
+        "ten values to be expected, and no column is empty in every file.",
+    )
+
+
 def _load_checks(contract: Contract) -> list[Check]:
     """What every raw contract is asked: rows arrived, were all kept and all read."""
     source = sql_value(contract.custom("catalogSource"))
@@ -236,6 +272,8 @@ def _load_checks(contract: Contract) -> list[Check]:
             "Staging has exactly as many rows as the publisher's files it types.",
         ),
     ]
+    empty = _empty_columns(contract)
+    found += [empty] if empty else []
     for tolerated, name, severity in (
         (False, "values_are_read", "error"),
         (True, "values_are_read_tolerated", "warning"),
