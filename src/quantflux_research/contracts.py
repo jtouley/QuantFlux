@@ -19,7 +19,7 @@ Two kinds live in contracts/:
   aggregate, and the owner's reason and review date are recorded. The licence
   check (query.check_licence) does not look past such a model.
 
-Only this subset of ODCS v3.1.0 is accepted, and unknown keys are refused, so a
+Only this subset of ODCS v3.2.0 is accepted, and unknown keys are refused, so a
 typo cannot silently drop a rule.
 """
 
@@ -63,16 +63,17 @@ OPERATORS = {
     "mustBeGreaterOrEqualTo": ">=",
     "mustBeLessThan": "<",
     "mustBeLessOrEqualTo": "<=",
-    "mustBeBetween": "BETWEEN",
-    "mustNotBeBetween": "NOT BETWEEN",
+    # Both ends are left out, as the standard defines it: quality.py writes these.
+    "mustBeBetween": "",
+    "mustNotBeBetween": "",
 }
 
 
 class Quality(Strict):
-    """An ODCS v3.1.0 data quality rule, generated into a dbt test.
+    """An ODCS v3.2.0 data quality rule, generated into a dbt test.
 
     `library` rules use the standard metrics; `sql` rules give a query that
-    returns one number, with ${table} for the model (and ${column} for a
+    returns one number, with {object} for the model (and {property} for a
     column rule). Severity error fails the build, so LATEST keeps the last good
     warehouse; warning passes and is recorded in the build manifest and in the
     provenance of every result that reads the model.
@@ -123,8 +124,8 @@ class Quality(Strict):
             (self.type == "sql") != (self.query is not None)
         ):
             raise ValueError(f"{self.name}: a library rule names a metric, sql a query")
-        if self.type == "sql" and "${table}" not in (self.query or ""):
-            raise ValueError(f"{self.name}: the query reads ${{table}}")
+        if self.type == "sql" and "{object}" not in (self.query or ""):
+            raise ValueError(f"{self.name}: the query reads {{object}}")
         args = self.arguments or {}
         needed = {"missingValues": "missingValues"}.get(self.metric or "")
         if needed and needed not in args:
@@ -135,6 +136,13 @@ class Quality(Strict):
             raise ValueError(f"{self.name}: invalidValues takes validValues or pattern")
         if self.unit == "percent" and self.metric == "rowCount":
             raise ValueError(f"{self.name}: a row count is in rows")
+        return self
+
+    @model_validator(mode="after")
+    def bounds_in_order(self) -> "Quality":
+        between = self.mustBeBetween or self.mustNotBeBetween
+        if between and between[0] >= between[1]:
+            raise ValueError(f"{self.name}: between takes [low, high], low first")
         return self
 
     @property
@@ -254,13 +262,12 @@ class SchemaObject(Strict):
 
 
 class Contract(Strict):
-    apiVersion: Literal["v3.1.0"]
+    apiVersion: Literal["v3.2.0"]
     kind: Literal["DataContract"]
     id: str = Field(pattern=NAME)
     name: str = Field(min_length=1)
     version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     status: Literal["draft", "active"]
-    dataProduct: str | None = None
     description: Description
     schema_: tuple[SchemaObject, ...] = Field(
         alias="schema", min_length=1, max_length=1
@@ -489,7 +496,7 @@ def scaffold_from_csvw(
         prop["customProperties"] = custom
         properties.append(prop)
     return {
-        "apiVersion": "v3.1.0",
+        "apiVersion": "v3.2.0",
         "kind": "DataContract",
         "id": contract_id,
         "name": f"{catalog_source} {member}",

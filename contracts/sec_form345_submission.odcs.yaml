@@ -1,5 +1,5 @@
 # Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: sec_form345_submission
 name: 'SEC insider filings (Forms 3, 4, 5): one row per filing'
@@ -120,7 +120,7 @@ schema:
     description: No quarterly data set holds fewer than a third of the median submissions per data set (the smallest held 67% when calibrated on 2006-2026).
     type: sql
     query: >-
-      with files as (select _period, count(*) as row_count from ${table} group by _period)
+      with files as (select _period, count(*) as row_count from {object} group by _period)
       select count(*) from files where row_count < (select median(row_count) from files) / 3
     mustBe: 0
     dimension: completeness

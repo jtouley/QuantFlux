@@ -104,7 +104,7 @@ to cite.
 Form 3/4/5 and Form 13F come from the SEC's quarterly bulk data sets. Nothing
 between the raw zip and an answer is hand-written SQL:
 
-- `contracts/*.odcs.yaml` (ODCS v3.1.0) describe each publisher table: every
+- `contracts/*.odcs.yaml` (ODCS v3.2.0) describe each publisher table: every
   column's type, the publisher field it reads, date formats, flag values, keys
   and foreign keys. `contracts/models/*.odcs.yaml` describe the intermediate
   models and marts: each column is passed through, taken from a linked model
@@ -202,7 +202,7 @@ small.
 A contract carries its own quality rules in the ODCS `quality` block, on the
 table or on a column: `library` rules use the standard metrics (`nullValues`,
 `missingValues`, `invalidValues` with `validValues` or `pattern`,
-`duplicateValues`, `rowCount`), and `sql` rules give a query over `${table}`
+`duplicateValues`, `rowCount`), and `sql` rules give a query over `{object}`
 that returns one number. Each takes one operator (`mustBe`,
 `mustBeLessThan`, `mustBeBetween`, ...), a `dimension` and a `severity`.
 `quantflux-contracts` generates every rule into an `odcs_quality` dbt test.
@@ -227,12 +227,12 @@ every tool result's provenance lists `quality_warnings`: the rules on its
 mart or any contract upstream of it that did not pass in that build.
 
 Contracts and data products are checked against the official Bitol JSON
-schemas in `standards/` (ODCS v3.1.0, ODPS v1.0.0, Apache 2.0) before
+schemas in `standards/` (ODCS v3.2.0, ODPS v1.0.0, Apache 2.0) before
 QuantFlux's own checks. `products/*.odps.yaml` group contracts into data
 products (insider activity, institutional holdings, daily prices, insider
-event returns). Each port's version must match its contract's, each output
-contract names its product in `dataProduct`, and each output may read only
-the product's inputs.
+event returns). Each port's version must match its contract's, every mart is
+the output of exactly one product, and each output may read only the
+product's inputs.
 
 ## Backtest a strategy
 

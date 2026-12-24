@@ -1,5 +1,5 @@
 # Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: sec_form345_nonderiv_trans
 name: 'SEC insider filings: non-derivative transactions'
@@ -127,7 +127,7 @@ schema:
     description: No quarterly data set holds fewer than a third of the median transactions per data set (the smallest held 71% when calibrated on 2006-2026).
     type: sql
     query: >-
-      with files as (select _period, count(*) as row_count from ${table} group by _period)
+      with files as (select _period, count(*) as row_count from {object} group by _period)
       select count(*) from files where row_count < (select median(row_count) from files) / 3
     mustBe: 0
     dimension: completeness
@@ -137,7 +137,7 @@ schema:
     type: sql
     query: >-
       select coalesce(100.0 * count(*) filter (where trans_pricepershare > 100000)
-      / nullif(count(*), 0), 0) from ${table}
+      / nullif(count(*), 0), 0) from {object}
     unit: percent
     mustBeLessOrEqualTo: 0.1
     dimension: accuracy

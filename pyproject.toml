@@ -55,7 +55,11 @@ testpaths = ["tests"]
 [tool.complexipy]
 paths = ["."]
 max-complexity-allowed = 15
-exclude = [".venv/**"]
+exclude = [".venv/**", ".claude/skills/**"]
+
+# .claude/skills holds files copied unchanged from jtouley/odcs-skills.
+[tool.ruff]
+extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
@@ -66,7 +70,7 @@ cache-keys = [
     { file = "README.md" },
     { file = "src/**/*.py" },
     { file = "catalog/*.yaml" },
-    { file = "semantic/*.yaml" },
+    { file = "semantic/**/*.yaml" },
     { file = "contracts/**/*.yaml" },
     { file = "transform/**/*" },
     { file = "products/*.yaml" },

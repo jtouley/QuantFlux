@@ -1,4 +1,4 @@
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bars
 name: 'Daily bars by symbol and New York trading day'

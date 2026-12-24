@@ -1,4 +1,4 @@
-"""Data products (ODPS v1.0.0) over the contracts (ODCS v3.1.0).
+"""Data products (ODPS v1.0.0) over the contracts (ODCS v3.2.0).
 
 products/<id>.odps.yaml groups contracts into a data product: its input ports
 name the contracts it reads, its output ports the marts it serves. Each file
@@ -6,8 +6,8 @@ must validate against the official ODPS schema (standards.py), and then:
 
 - every port's contractId names a contract, and its version is that contract's
   version, so a contract change shows up as a product change;
-- an output contract names this product in its ODCS dataProduct, and every
-  contract that names a product is one of its outputs;
+- every mart is the output of exactly one product. The link is made here, by
+  the output port: ODCS v3.2.0 deprecates a contract's own dataProduct field;
 - each output is built only from the product's inputs (following each model's
   source and from columns until an input is reached), and every input is used.
 """
@@ -68,6 +68,7 @@ def load_products(
     root = directory or checkout_or_packaged("products")
     by_model = {c.model_name: c for c in contracts.values()}
     found: dict[str, Product] = {}
+    served: dict[str, str] = {}
     for path in sorted(root.glob("*.odps.yaml")):
         document = yaml.safe_load(path.read_text())
         conform("odps", document, path.name)
@@ -92,12 +93,13 @@ def load_products(
             raise ValueError(f"{path.name}: a product serves at least one output")
         used: set[str] = set()
         for output_id in outputs:
-            output = contracts[output_id]
-            if output.dataProduct != document["id"]:
+            if output_id in served:
                 raise ValueError(
-                    f"{output_id}: its contract must name dataProduct {document['id']}"
+                    f"{path.name}: {output_id} is already an output of "
+                    f"{served[output_id]}"
                 )
-            used |= _lineage(output, set(inputs), by_model)
+            served[output_id] = document["id"]
+            used |= _lineage(contracts[output_id], set(inputs), by_model)
         if set(inputs) - used:
             raise ValueError(
                 f"{path.name}: inputs no output reads: "
@@ -106,13 +108,13 @@ def load_products(
         found[document["id"]] = Product(
             document["id"], document.get("version", ""), inputs, outputs, document
         )
-    for contract in contracts.values():
-        product = found.get(contract.dataProduct or "")
-        if contract.dataProduct and (
-            product is None or contract.id not in product.outputs
-        ):
-            raise ValueError(
-                f"{contract.id}: dataProduct {contract.dataProduct} does not list it "
-                "as an output"
-            )
+    unserved = {
+        c.id
+        for c in contracts.values()
+        if c.kind_ == "model" and c.custom("layer") == "marts"
+    } - set(served)
+    if unserved:
+        raise ValueError(
+            "marts no product lists as an output: " + ", ".join(sorted(unserved))
+        )
     return found

@@ -1,5 +1,5 @@
 # Reviewed from Massive's dividends docs and real responses (2026-12).
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: massive_dividends
 name: 'Massive cash dividends: one row per declared dividend'
@@ -80,7 +80,7 @@ schema:
   - name: positive_cash
     description: Every dividend pays more than zero.
     type: sql
-    query: select count(*) from ${table} where cash_amount <= 0
+    query: select count(*) from {object} where cash_amount <= 0
     mustBe: 0
     dimension: accuracy
     severity: error
@@ -89,7 +89,7 @@ schema:
     type: sql
     query: >-
       select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
-      / nullif(count(*), 0), 0) from ${table}
+      / nullif(count(*), 0), 0) from {object}
     unit: percent
     mustBeLessOrEqualTo: 0.5
     dimension: accuracy

@@ -1,5 +1,5 @@
 # Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_submission
 name: 'SEC Form 13F: one row per filing'

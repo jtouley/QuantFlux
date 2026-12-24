@@ -1,4 +1,4 @@
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'

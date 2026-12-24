@@ -1,4 +1,4 @@
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: int_insider_events
 name: 'Insider open-market buys and sells, one per filing and direction'

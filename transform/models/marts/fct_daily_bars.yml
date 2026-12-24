@@ -68,7 +68,7 @@ models:
         a bigger one is a bad file or a missed split, not a market move.
       arguments:
         query: select coalesce(max(abs(median_return)), 0) from (select day, median(total_return) as median_return
-          from ${table} group by day)
+          from {object} group by day)
         condition: value < 0.15
       config:
         severity: error
@@ -83,7 +83,7 @@ models:
         or bad prints are leaking into returns.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
-          0), 0) from ${table}
+          0), 0) from {object}
         condition: value < 1.0
       config:
         severity: error
@@ -98,7 +98,7 @@ models:
         it becomes an error.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
-          0), 0) from ${table}
+          0), 0) from {object}
         condition: value <= 0.25
       config:
         severity: warn
@@ -113,7 +113,7 @@ models:
         weekend), so a missed file shows.
       arguments:
         query: select coalesce(max(gap), 0) from (select date_diff('day', lag(day) over (order by day),
-          day) as gap from (select distinct day from ${table}))
+          day) as gap from (select distinct day from {object}))
         condition: value <= 5.0
       config:
         severity: error
@@ -126,7 +126,7 @@ models:
       name: odcs__fct_daily_bars__fresh_bars
       description: The newest bar is at most five days old.
       arguments:
-        query: select date_diff('day', max(day), current_date) from ${table}
+        query: select date_diff('day', max(day), current_date) from {object}
         condition: value <= 5.0
       config:
         severity: warn

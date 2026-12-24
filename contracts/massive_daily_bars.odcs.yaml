@@ -1,5 +1,5 @@
 # Reviewed from Massive's grouped daily docs and real responses (2026-12-09).
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: massive_daily_bars
 name: 'Massive grouped daily: one unadjusted bar per US stock per trading day'
@@ -109,7 +109,7 @@ schema:
     description: Every bar's high is at least its open, low and close, and its low at most its open and close.
     type: sql
     query: >-
-      select count(*) from ${table}
+      select count(*) from {object}
       where low > high or open > high or open < low or close > high or close < low
     mustBe: 0
     dimension: consistency
@@ -118,7 +118,7 @@ schema:
   - name: positive_prices
     description: Open, low and close are above zero; a zero price is a missing value sent as a number.
     type: sql
-    query: select count(*) from ${table} where open <= 0 or low <= 0 or close <= 0
+    query: select count(*) from {object} where open <= 0 or low <= 0 or close <= 0
     mustBe: 0
     dimension: accuracy
     severity: error
@@ -126,7 +126,7 @@ schema:
     description: No daily file holds fewer than half the median number of bars per file, so a day fetched before it was complete never lands.
     type: sql
     query: >-
-      with files as (select _period, count(*) as bars from ${table} group by _period)
+      with files as (select _period, count(*) as bars from {object} group by _period)
       select count(*) from files where bars < 0.5 * (select median(bars) from files)
     mustBe: 0
     dimension: completeness

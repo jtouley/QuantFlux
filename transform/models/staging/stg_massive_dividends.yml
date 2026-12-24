@@ -58,7 +58,7 @@ models:
       name: odcs__massive_dividends__positive_cash
       description: Every dividend pays more than zero.
       arguments:
-        query: select count(*) from ${table} where cash_amount <= 0
+        query: select count(*) from {object} where cash_amount <= 0
         condition: value = 0.0
       config:
         severity: error
@@ -73,7 +73,7 @@ models:
         more points at a unit or decimal error.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
-          / nullif(count(*), 0), 0) from ${table}
+          / nullif(count(*), 0), 0) from {object}
         condition: value <= 0.5
       config:
         severity: warn
@@ -87,7 +87,7 @@ models:
       description: The currency is a three-letter upper-case code.
       arguments:
         query: select count(*) FILTER (WHERE "currency" IS NOT NULL AND NOT regexp_full_match(CAST("currency"
-          AS VARCHAR), '[A-Z]{3}')) from ${table}
+          AS VARCHAR), '[A-Z]{3}')) from {object}
         condition: value = 0.0
       config:
         severity: error

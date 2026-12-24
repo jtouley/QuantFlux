@@ -79,7 +79,7 @@ models:
         points at a value left in thousands.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where shares > 0 and value_usd / shares > 100000)
-          / nullif(count(*), 0), 0) from ${table}
+          / nullif(count(*), 0), 0) from {object}
         condition: value <= 1.0
       config:
         severity: warn
@@ -92,7 +92,7 @@ models:
       name: odcs__fct_13f_holdings__fresh_filings
       description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
       arguments:
-        query: select date_diff('day', max(filing_date), current_date) from ${table}
+        query: select date_diff('day', max(filing_date), current_date) from {object}
         condition: value <= 150.0
       config:
         severity: warn
@@ -106,7 +106,7 @@ models:
       description: Few CUSIPs break the nine-character form (0.14% when calibrated, as filed).
       arguments:
         query: select coalesce(100.0 * (count(*) FILTER (WHERE "cusip" IS NOT NULL AND NOT regexp_full_match(CAST("cusip"
-          AS VARCHAR), '[0-9A-Z]{9}'))) / nullif(count(*), 0), 0) from ${table}
+          AS VARCHAR), '[0-9A-Z]{9}'))) / nullif(count(*), 0), 0) from {object}
         condition: value <= 0.5
       config:
         severity: warn

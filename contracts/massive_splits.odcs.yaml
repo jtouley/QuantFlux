@@ -1,5 +1,5 @@
 # Reviewed from Massive's splits docs and real responses (2026-12).
-apiVersion: v3.1.0
+apiVersion: v3.2.0
 kind: DataContract
 id: massive_splits
 name: 'Massive stock splits: one row per split'
@@ -66,7 +66,7 @@ schema:
   - name: positive_ratio
     description: Both sides of every split ratio are above zero. int_split_events drops a split with a zero side, so one is recorded as a warning, not applied.
     type: sql
-    query: select count(*) from ${table} where split_from <= 0 or split_to <= 0
+    query: select count(*) from {object} where split_from <= 0 or split_to <= 0
     mustBe: 0
     dimension: accuracy
     severity: warning

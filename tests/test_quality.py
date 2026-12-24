@@ -5,6 +5,8 @@ Every row here is synthetic (hard rule 11).
 
 import json
 import shutil
+import subprocess
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -20,7 +22,7 @@ from quantflux_research.products import load_products
 from quantflux_research.quality import QualityResult, checks, query, relation
 from quantflux_research.query import upstream_contracts
 from quantflux_research.registry import load_catalog
-from quantflux_research.standards import conform
+from quantflux_research.standards import SCHEMAS, conform, load_schema
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 RULE = {
@@ -58,6 +60,37 @@ def test_documents_outside_the_standards_are_refused() -> None:
         conform("odps", {"apiVersion": "v1.0.0", "kind": "DataProduct", "id": "x"}, "x")
 
 
+def test_a_wrong_value_is_reported_without_its_neighbours() -> None:
+    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
+    document = yaml.safe_load(path.read_text())
+    document["schema"][0]["quality"][0]["severity"] = 7
+    with pytest.raises(ValueError) as error:
+        conform("odcs", document, "x")
+    assert "schema/0/quality/0/severity: 7 is not of type" in str(error.value)
+    assert "nevaluated" not in str(error.value)
+
+
+def test_a_changed_standard_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / SCHEMAS["odcs"]
+    with pytest.raises(ValueError, match="missing or is not the text Bitol published"):
+        load_schema("odcs", path)
+    path.write_text("{}")
+    with pytest.raises(ValueError, match="is not the text Bitol published"):
+        load_schema("odcs", path)
+
+
+def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
+    skill = CHECKOUT / ".claude" / "skills" / "odcs-data-contracts"
+    paths = sorted(map(str, (CHECKOUT / "contracts").rglob("*.odcs.yaml")))
+    schema = str(CHECKOUT / "standards" / SCHEMAS["odcs"])
+    command = [sys.executable, str(skill / "scripts" / "validate_contract.py")]
+    result = subprocess.run(
+        [*command, "--json", "--schema", schema, *paths], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [r["file"] for r in json.loads(result.stdout) if r["warnings"]] == []
+
+
 # Rules -----------------------------------------------------------------------
 
 
@@ -66,6 +99,7 @@ def test_documents_outside_the_standards_are_refused() -> None:
     [
         ({"metric": "rowCount", "mustBe": 1, "mustNotBe": 2}, "exactly one operator"),
         ({"metric": "rowCount"}, "exactly one operator"),
+        ({"metric": "rowCount", "mustBeBetween": [2, 2]}, "low first"),
         ({"type": "sql", "mustBe": 0}, "names a metric"),
         ({"type": "sql", "query": "select 1", "mustBe": 0}, "reads"),
         ({"metric": "missingValues", "mustBe": 0}, "takes missingValues"),
@@ -125,7 +159,7 @@ def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float:
         connection.execute("create table t (symbol varchar, ratio double)")
         if rows:
             connection.executemany("insert into t values (?, ?)", rows)
-        return connection.execute(q.replace("${table}", "t")).fetchone()[0]
+        return connection.execute(q.replace("{object}", "t")).fetchone()[0]
 
 
 ROWS = [("A", 1.0), ("A", 2.0), ("b", None), ("C", 0.0), (None, 5.0)]
@@ -178,7 +212,7 @@ ROWS = [("A", 1.0), ("A", 2.0), ("b", None), ("C", 0.0), (None, 5.0)]
         (
             {
                 "type": "sql",
-                "query": "select max(${column}) from ${table}",
+                "query": "select max({property}) from {object}",
                 "mustBe": 0,
             },
             "ratio",
@@ -204,9 +238,11 @@ def test_conditions_fail_closed() -> None:
         )
     )
     found = {c.name: c for c in checks(contract)}
-    assert found["between"].condition == "value BETWEEN 1.0 AND 3.0"
-    assert found["between"].passes(2) and not found["between"].passes(4)
-    assert found["outside"].passes(4) and not found["outside"].passes(2)
+    assert found["between"].condition == "value > 1.0 AND value < 3.0"
+    assert found["outside"].condition == "NOT (value > 1.0 AND value < 3.0)"
+    # Both ends are outside "between", as ODCS defines it.
+    assert found["between"].passes(2) and not found["between"].passes(3)
+    assert found["outside"].passes(3) and not found["outside"].passes(2)
     assert found["under"].passes(2) and not found["under"].passes(3)
     assert not found["under"].passes(None)
     assert found["under"].test_name == "odcs__massive_splits__under"
@@ -226,7 +262,7 @@ def test_rules_become_dbt_tests() -> None:
     move = by_name["odcs__fct_daily_bars__market_wide_move"]
     assert move["config"]["severity"] == "error"
     assert move["arguments"]["condition"] == "value < 0.15"
-    assert "${table}" in move["arguments"]["query"]
+    assert "{object}" in move["arguments"]["query"]
     assert by_name["odcs__fct_daily_bars__fresh_bars"]["config"]["severity"] == "warn"
 
 
@@ -265,13 +301,18 @@ def test_products_are_checked(tmp_path: Path, edit, message: str) -> None:
         load_products(contracts, _products(tmp_path, edit))
 
 
-def test_a_product_lists_the_contracts_that_name_it(tmp_path: Path) -> None:
+def test_a_mart_has_exactly_one_product(tmp_path: Path) -> None:
     contracts = load_contracts(CHECKOUT / "contracts")
-    directory = tmp_path / "products"
-    shutil.copytree(CHECKOUT / "products", directory)
-    (directory / "daily-prices.odps.yaml").unlink()
-    (directory / "insider-event-returns.odps.yaml").unlink()
-    with pytest.raises(ValueError, match="does not list it"):
+    directory = _products(tmp_path, lambda d: None)
+    path = directory / "daily-prices.odps.yaml"
+    text = path.read_text()
+    path.unlink()
+    with pytest.raises(ValueError, match="no product lists.*fct_daily_bars"):
+        load_products(contracts, directory)
+    for name in ("daily-prices", "z-prices"):
+        copy = text.replace("id: daily-prices", f"id: {name}")
+        (directory / f"{name}.odps.yaml").write_text(copy)
+    with pytest.raises(ValueError, match="already an output of daily-prices"):
         load_products(contracts, directory)
 
 

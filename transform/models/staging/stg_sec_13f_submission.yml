@@ -55,7 +55,7 @@ models:
       description: Every accession number reads as ten digits, two digits and six digits.
       arguments:
         query: select count(*) FILTER (WHERE "accession_number" IS NOT NULL AND NOT regexp_full_match(CAST("accession_number"
-          AS VARCHAR), '[0-9]{10}-[0-9]{2}-[0-9]{6}')) from ${table}
+          AS VARCHAR), '[0-9]{10}-[0-9]{2}-[0-9]{6}')) from {object}
         condition: value = 0.0
       config:
         severity: error

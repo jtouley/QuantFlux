@@ -84,7 +84,7 @@ models:
         at swapped dates.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where filing_date < trans_date) / nullif(count(*),
-          0), 0) from ${table}
+          0), 0) from {object}
         condition: value <= 0.1
       config:
         severity: warn
@@ -97,7 +97,7 @@ models:
       name: odcs__fct_insider_transactions__fresh_filings
       description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
       arguments:
-        query: select date_diff('day', max(filing_date), current_date) from ${table}
+        query: select date_diff('day', max(filing_date), current_date) from {object}
         condition: value <= 150.0
       config:
         severity: warn

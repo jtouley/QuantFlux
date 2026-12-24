@@ -74,7 +74,7 @@ models:
       description: No quarterly data set holds fewer than a third of the median transactions per data
         set (the smallest held 71% when calibrated on 2006-2026).
       arguments:
-        query: with files as (select _period, count(*) as row_count from ${table} group by _period) select
+        query: with files as (select _period, count(*) as row_count from {object} group by _period) select
           count(*) from files where row_count < (select median(row_count) from files) / 3
         condition: value = 0.0
       config:
@@ -90,7 +90,7 @@ models:
         points at a misplaced decimal.
       arguments:
         query: select coalesce(100.0 * count(*) filter (where trans_pricepershare > 100000) / nullif(count(*),
-          0), 0) from ${table}
+          0), 0) from {object}
         condition: value <= 0.1
       config:
         severity: warn

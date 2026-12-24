@@ -8,8 +8,8 @@ warning passes. build.py then measures every check again on the finished
 warehouse and records value and status in the build manifest, so each result
 can say which warnings its inputs carry.
 
-${table} in a query stands for the model; the dbt macro and build.py each put
-in the relation. ${column} is filled in here.
+{object} in a query stands for the model; the dbt macro and build.py each put
+in the relation. {property} is filled in here.
 """
 
 import json
@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from quantflux_research.contracts import OPERATORS, Contract, Quality
 
-TABLE = "${table}"
+TABLE = "{object}"
 LAYER_SCHEMA = {"intermediate": "intermediate", "marts": "marts"}
 
 
@@ -52,9 +52,9 @@ class Check:
     @property
     def condition(self) -> str:
         if len(self.threshold) == 2:
-            word = "BETWEEN" if self.operator == "mustBeBetween" else "NOT BETWEEN"
             low, high = self.threshold
-            return f"value {word} {low!r} AND {high!r}"
+            inside = f"value > {low!r} AND value < {high!r}"
+            return inside if self.operator == "mustBeBetween" else f"NOT ({inside})"
         return f"value {OPERATORS[self.operator]} {self.threshold[0]!r}"
 
     def passes(self, value: float | None) -> bool:
@@ -63,7 +63,7 @@ class Check:
             return False
         if len(self.threshold) == 2:
             low, high = self.threshold
-            inside = low <= value <= high
+            inside = low < value < high
             return inside if self.operator == "mustBeBetween" else not inside
         limit = self.threshold[0]
         return {
@@ -92,7 +92,7 @@ def relation(contract: Contract) -> str:
 
 
 def _count(rule: Quality, column: str | None) -> str:
-    """The number of offending rows (or the row count) as an aggregate over ${table}."""
+    """The number of offending rows (or the row count) as an aggregate over {object}."""
     args = rule.arguments or {}
     col = quote(column) if column else None
     if rule.metric == "rowCount":
@@ -122,10 +122,10 @@ def _count(rule: Quality, column: str | None) -> str:
 def query(rule: Quality, column: str | None) -> str:
     if rule.type == "sql":
         text = (rule.query or "").strip().rstrip(";")
-        if "${column}" in text:
+        if "{property}" in text:
             if column is None:
-                raise ValueError(f"{rule.name}: ${{column}} in a table rule")
-            text = text.replace("${column}", quote(column))
+                raise ValueError(f"{rule.name}: {{property}} in a table rule")
+            text = text.replace("{property}", quote(column))
         return text
     count = _count(rule, column)
     if rule.unit == "percent":

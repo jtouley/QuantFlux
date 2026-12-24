@@ -62,7 +62,7 @@ models:
       description: Both sides of every split ratio are above zero. int_split_events drops a split with
         a zero side, so one is recorded as a warning, not applied.
       arguments:
-        query: select count(*) from ${table} where split_from <= 0 or split_to <= 0
+        query: select count(*) from {object} where split_from <= 0 or split_to <= 0
         condition: value = 0.0
       config:
         severity: warn
