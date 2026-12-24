@@ -1,4 +1,9 @@
-"""Append-only audit ledger: one immutable JSON file per event."""
+"""Append-only audit ledger: one immutable JSON file per event.
+
+A namespace keeps one run's events apart from another's. The kill switch is the
+exception: it belongs to the account, so every run reads and writes the same
+one, and a restart cannot turn it off.
+"""
 
 import json
 import os
@@ -24,8 +29,11 @@ KINDS = frozenset(
         "cancel",
         "kill_switch",
         "equity_mark",
+        "reconciliation",
+        "reconciliation_ack",
     }
 )
+SHARED_KINDS = frozenset({"kill_switch"})
 _EVENT_ID = re.compile(r"^[0-9]{20}-[0-9a-f]{32}$")
 
 
@@ -39,12 +47,16 @@ class Ledger:
         *,
         namespace: str | None = None,
     ) -> None:
-        self.root = root / "ledger"
+        self._shared_root = root / "ledger"
+        self.root = self._shared_root
         if namespace is not None:
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", namespace):
                 raise ValueError("Invalid ledger namespace")
             self.root = self.root / namespace
         self._aliases = dict(aliases or {})
+
+    def _directory(self, kind: str) -> Path:
+        return (self._shared_root if kind in SHARED_KINDS else self.root) / kind
 
     def append(
         self,
@@ -71,7 +83,7 @@ class Ledger:
             "payload": redact(payload, self._aliases),
         }
         data = json.dumps(event, sort_keys=True, allow_nan=False).encode()
-        directory = self.root / kind
+        directory = self._directory(kind)
         directory.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=directory, prefix=".tmp-") as temporary:
             temporary.write(data)
@@ -86,7 +98,7 @@ class Ledger:
     def read(self, kind: str, event_id: str) -> dict[str, Any] | None:
         if kind not in KINDS or not _EVENT_ID.fullmatch(event_id):
             raise ValueError("Invalid ledger reference")
-        path = self.root / kind / f"{event_id}.json"
+        path = self._directory(kind) / f"{event_id}.json"
         if not path.is_file():
             return None
         return json.loads(path.read_bytes())
@@ -95,7 +107,7 @@ class Ledger:
         """Events of one kind, oldest first."""
         if kind not in KINDS:
             raise ValueError(f"Unknown ledger event kind: {kind}")
-        for path in sorted((self.root / kind).glob("[0-9]*.json")):
+        for path in sorted(self._directory(kind).glob("[0-9]*.json")):
             yield json.loads(path.read_bytes())
 
     def kill_switch_on(self) -> bool:

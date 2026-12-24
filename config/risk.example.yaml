@@ -26,6 +26,15 @@ order:
 loss:
   max_daily_loss_pct: 2
   max_drawdown_pct: 10
+cooldown:
+  minutes_after_exit: 1440  # no new entry in an underlying for this long after any exit in it, options included
+stoploss_guard:             # locks new entries after a run of losing stop-outs
+  stop_outs: 3              # this many losing stop-outs within the lookback set the lock
+  lookback_minutes: 10080   # 7 days
+  lock_minutes: 1440        # the lock lasts this long after the latest of them
+  only_per_symbol: false    # false counts and locks the whole account; true, each underlying on its own
+reconciliation:
+  max_age_hours: 30         # entries stop when the last quantflux-exec-admin reconcile is older: daily, plus slack
 day_trades:
   max_per_5_days: 3
   exempt_brokers: []        # add a broker once it confirms the old rule is gone

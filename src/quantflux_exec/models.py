@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -12,12 +13,15 @@ BrokerName = Literal["alpaca", "robinhood"]
 AssetClass = Literal["stock", "option", "crypto"]
 Mode = Literal["paper", "live"]
 OPTION_MULTIPLIER = Decimal(100)
+EXCHANGE_TIME = ZoneInfo("America/New_York")
 
 Symbol = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9./-]{0,14}$")]
 Alias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{1,31}$")]
 Positive = Annotated[Decimal, Field(gt=0, allow_inf_nan=False)]
 Finite = Annotated[Decimal, Field(allow_inf_nan=False)]
 Percent = Annotated[Decimal, Field(ge=0, le=1000, allow_inf_nan=False)]
+YEAR_MINUTES = 366 * 24 * 60
+Minutes = Annotated[int, Field(gt=0, le=YEAR_MINUTES)]
 
 
 class Frozen(BaseModel):
@@ -73,32 +77,48 @@ class Order(Frozen):
 
     @model_validator(mode="after")
     def coherent(self) -> "Order":
+        self._check_prices()
+        if len(self.legs) == 1:
+            self._check_single_leg()
+        else:
+            self._check_spread()
+        if self.attached_stop is not None:
+            self._check_attached_stop()
+        effect = "open" if self.purpose == "entry" else "close"
+        if any(leg.effect != effect for leg in self.legs):
+            raise ValueError("Entries open every leg; exits and flattens close them")
+        return self
+
+    def _check_prices(self) -> None:
         needs_limit = self.order_type in ("limit", "stop_limit")
         needs_stop = self.order_type in ("stop", "stop_limit")
         if needs_limit != (self.limit_price is not None):
             raise ValueError("limit_price is required for, and only for, limit orders")
         if needs_stop != (self.stop_price is not None):
             raise ValueError("stop_price is required for, and only for, stop orders")
-        if len(self.legs) == 1 and self.limit_price is not None:
-            if self.limit_price <= 0:
-                raise ValueError("A single-leg limit price must be positive")
-        if len(self.legs) > 1:
-            if any(leg.asset_class != "option" for leg in self.legs):
-                raise ValueError("Multi-leg orders hold option legs only")
-            if len({(leg.option, leg.side) for leg in self.legs}) != len(self.legs):
-                raise ValueError("Duplicate legs")
-        if self.attached_stop is not None:
-            if self.purpose != "entry" or len(self.legs) != 1:
-                raise ValueError("Only a single-leg entry carries an attached stop")
-            if self.order_type != "limit":
-                raise ValueError("An attached stop needs a limit entry")
-            buying = self.legs[0].side == "buy"
-            if (self.attached_stop < self.limit_price) != buying:
-                raise ValueError("An attached stop sits below a buy and above a sell")
-        effect = "open" if self.purpose == "entry" else "close"
-        if any(leg.effect != effect for leg in self.legs):
-            raise ValueError("Entries open every leg; exits and flattens close them")
-        return self
+
+    def _check_single_leg(self) -> None:
+        if self.limit_price is not None and self.limit_price <= 0:
+            raise ValueError("A single-leg limit price must be positive")
+        # Its limit is a price per share, so a ratio would put quantity and price
+        # on different scales, and a cap that multiplies them would come out wrong.
+        if self.legs[0].ratio != 1:
+            raise ValueError("A single leg has ratio 1: quantity sets its size")
+
+    def _check_spread(self) -> None:
+        if any(leg.asset_class != "option" for leg in self.legs):
+            raise ValueError("Multi-leg orders hold option legs only")
+        if len({(leg.option, leg.side) for leg in self.legs}) != len(self.legs):
+            raise ValueError("Duplicate legs")
+
+    def _check_attached_stop(self) -> None:
+        if self.purpose != "entry" or len(self.legs) != 1:
+            raise ValueError("Only a single-leg entry carries an attached stop")
+        if self.order_type != "limit":
+            raise ValueError("An attached stop needs a limit entry")
+        buying = self.legs[0].side == "buy"
+        if (self.attached_stop < self.limit_price) != buying:
+            raise ValueError("An attached stop sits below a buy and above a sell")
 
 
 def instrument_key(underlying: str, option: OptionContract | None) -> str:
@@ -108,6 +128,26 @@ def instrument_key(underlying: str, option: OptionContract | None) -> str:
     right = option.right[0].upper()
     strike = f"{option.strike.normalize():f}"
     return f"{underlying}:{option.expiry.isoformat()}:{right}:{strike}"
+
+
+def order_quantities(order: Order) -> dict[str, Decimal]:
+    """Signed quantity per instrument: positive buys, negative sells."""
+    quantities: dict[str, Decimal] = {}
+    for leg in order.legs:
+        key = instrument_key(order.underlying, leg.option)
+        signed = leg.sign * leg.ratio * order.quantity
+        quantities[key] = quantities.get(key, Decimal(0)) + signed
+    return quantities
+
+
+def key_underlying(key: str) -> str:
+    """The underlying of an instrument key. A symbol never holds a colon."""
+    return key.partition(":")[0]
+
+
+def key_multiplier(key: str) -> Decimal:
+    """What one unit of an instrument key is worth: only option keys have a colon."""
+    return OPTION_MULTIPLIER if ":" in key else Decimal(1)
 
 
 class Quote(Frozen):
@@ -129,6 +169,40 @@ class Regime(Frozen):
 class LossSale(Frozen):
     underlying: Symbol
     sold_on: date
+
+
+class OpenOrder(Frozen):
+    """An order resting at a broker, whoever placed it."""
+
+    broker: BrokerName
+    broker_order_id: str
+    # Signed quantity left to fill, by instrument key.
+    remaining: dict[str, Finite]
+    # The stop an entry carried. The broker shrinks it with the position it guards
+    # and retires it when that position closes.
+    attached: bool
+
+
+class StopOut(Frozen):
+    """One protective stop that filled, with its profit or loss.
+
+    `realised` is None when the ledger does not hold the price the position was
+    opened at. The gate counts that as a loss.
+    """
+
+    underlying: Symbol
+    at: AwareDatetime
+    realised: Finite | None
+
+
+class ReconciliationState(Frozen):
+    """What the ledger says about reconciliation, for the gate to judge."""
+
+    # Reconciliations with a finding the owner has not acknowledged, oldest first.
+    unacknowledged: tuple[str, ...]
+    last_run_at: AwareDatetime | None
+    # The first order or fill in the ledger. None while it holds neither.
+    first_activity_at: AwareDatetime | None
 
 
 class Position(Frozen):
@@ -222,6 +296,21 @@ class WashSaleLimits(Frozen):
     advisory: bool
 
 
+class CooldownLimits(Frozen):
+    minutes_after_exit: int = Field(ge=0, le=YEAR_MINUTES)
+
+
+class StoplossGuardLimits(Frozen):
+    stop_outs: int = Field(gt=0)
+    lookback_minutes: Minutes
+    lock_minutes: Minutes
+    only_per_symbol: bool
+
+
+class ReconciliationLimits(Frozen):
+    max_age_hours: int = Field(gt=0, le=YEAR_MINUTES // 60)
+
+
 class RiskLimits(Frozen):
     """Owner limits. Every field is required, so a partial file fails closed."""
 
@@ -234,6 +323,9 @@ class RiskLimits(Frozen):
     position_max_per_underlying_pct: Percent
     order: OrderLimits
     loss: LossLimits
+    cooldown: CooldownLimits
+    stoploss_guard: StoplossGuardLimits
+    reconciliation: ReconciliationLimits
     day_trades: DayTradeLimits
     freshness: FreshnessLimits
     wash_sale: WashSaleLimits

@@ -1,21 +1,34 @@
-"""Synthetic limits, quotes and orders shared by the gateway tests."""
+"""Synthetic limits, quotes, orders and gateways shared by the gateway tests."""
 
+import asyncio
+import hashlib
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import ElicitResult
+
+from quantflux_exec.admin import main as admin_main
+from quantflux_exec.broker import SimBroker
 from quantflux_exec.gate import GateContext
+from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
+    Borrow,
     Leg,
     OptionContract,
     Order,
     Portfolio,
     Position,
     Quote,
+    ReconciliationState,
     Regime,
     RiskLimits,
     Strategy,
     instrument_key,
 )
+from quantflux_exec.server import Gateway, Placement, create_server
 
 NOW = datetime(2026, 3, 4, 15, 0, tzinfo=UTC)
 TODAY = date(2026, 3, 4)
@@ -45,6 +58,14 @@ LIMITS = RiskLimits.model_validate(
             "proposal_ttl_seconds": 900,
         },
         "loss": {"max_daily_loss_pct": 2, "max_drawdown_pct": 10},
+        "cooldown": {"minutes_after_exit": 10},
+        "stoploss_guard": {
+            "stop_outs": 3,
+            "lookback_minutes": 60,
+            "lock_minutes": 90,
+            "only_per_symbol": False,
+        },
+        "reconciliation": {"max_age_hours": 30},
         "day_trades": {"max_per_5_days": 3},
         "freshness": {
             "llm_quote_seconds": 900,
@@ -181,5 +202,138 @@ def context(*positions: Position, **fields) -> GateContext:
         "day_trades_5d": {},
         "loss_sales": (),
         "kill_switch": False,
+        "open_orders": (),
+        "last_exits": {},
+        "stop_outs": (),
+        "reconciliation": ReconciliationState(
+            unacknowledged=(), last_run_at=None, first_activity_at=None
+        ),
     }
     return GateContext(**(defaults | fields))
+
+
+THESIS = "Synthetic thesis for a test order"
+EXIT_PLAN = "Sell at 90 or after 20 days"
+YES = ElicitResult(action="accept", content={"place_it": True})
+
+
+class Clock:
+    """A clock that moves a millisecond at each reading, and by hand."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(milliseconds=1)
+        return self.now
+
+
+def result_file(root: Path, tool: str, result: dict) -> str:
+    body = json.dumps({"tool": tool, "result": result}, sort_keys=True).encode()
+    result_id = hashlib.sha256(body).hexdigest()
+    (root / "results").mkdir(exist_ok=True)
+    (root / "results" / f"{result_id}.json").write_bytes(body)
+    return result_id
+
+
+def make_gateway(root: Path, broker: SimBroker, clock: Clock, **fields) -> Gateway:
+    """A gateway over the ledger at root. Making a second one is a restart."""
+    defaults = {
+        "limits": LIMITS,
+        "limits_sha256": "0" * 64,
+        "strategies": {STRATEGY.id: STRATEGY},
+        "brokers": {"alpaca": broker},
+        "ledger": Ledger(root),
+        "results_dir": root / "results",
+        "clock": clock,
+    }
+    return Gateway(**(defaults | fields))
+
+
+def build_world(root: Path) -> tuple[Gateway, SimBroker, Clock, str, Path]:
+    """A gateway on a simulated broker, with a calm regime result to cite."""
+    clock = Clock()
+    broker = SimBroker(
+        Decimal(100_000),
+        dict(QUOTES),
+        {"ACME": Borrow(shortable=True, easy_to_borrow=True)},
+        clock=clock,
+    )
+    regime = result_file(
+        root,
+        "get_regime",
+        {"state": "calm", "as_of": (NOW - timedelta(hours=1)).isoformat()},
+    )
+    return make_gateway(root, broker, clock), broker, clock, regime, root
+
+
+def run(gateway: Gateway, journey, answer: ElicitResult | None = None) -> None:
+    asked: list[str] = []
+
+    async def on_elicit(context, params) -> ElicitResult:
+        asked.append(params.message)
+        return answer
+
+    async def main() -> None:
+        async with create_connected_server_and_client_session(
+            create_server(gateway),
+            elicitation_callback=None if answer is None else on_elicit,
+        ) as session:
+            await journey(session, asked)
+
+    asyncio.run(main())
+
+
+def arguments(an_order: Order, regime: str) -> dict:
+    return {
+        "order": an_order.model_dump(mode="json"),
+        "thesis": THESIS,
+        "research_result_ids": [regime],
+        "exit_plan": EXIT_PLAN,
+    }
+
+
+def place(gateway: Gateway, regime: str, an_order: Order) -> Placement:
+    report = gateway.check(gateway.propose(an_order, THESIS, [regime], EXIT_PLAN))
+    assert report.passed, [c for c in report.checks if c.status == "fail"]
+    return gateway.execute(report, gateway.confirmation_text(report), "elicitation")
+
+
+def refusals(gateway: Gateway, regime: str, an_order: Order) -> set[str]:
+    """The checks a proposal of this order fails now."""
+    report = gateway.check(gateway.propose(an_order, THESIS, [regime], EXIT_PLAN))
+    return {check.name for check in report.checks if check.status == "fail"}
+
+
+def move_price(broker: SimBroker, price: str, name: str = "ACME") -> None:
+    broker.set_quote(name, quote(price), TODAY)
+
+
+def environment(root: Path, monkeypatch) -> str:
+    """Files and variables `gateway_from_environment` reads, on the real clock.
+
+    Returns a calm regime result to cite.
+    """
+    now = datetime.now(UTC).isoformat()
+    (root / "risk.yaml").write_text(LIMITS.model_dump_json())
+    (root / "strategies").mkdir()
+    (root / "strategies" / "swing.yaml").write_text(STRATEGY.model_dump_json())
+    state = {"cash": "100000", "quotes": {"ACME": {"price": "100", "as_of": now}}}
+    (root / "sim.json").write_text(json.dumps(state))
+    lake = root / "lake"
+    lake.mkdir()
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(lake))
+    monkeypatch.setenv("QUANTFLUX_RISK_CONFIG", str(root / "risk.yaml"))
+    monkeypatch.setenv("QUANTFLUX_STRATEGIES", str(root / "strategies"))
+    monkeypatch.setenv("QUANTFLUX_SIM_STATE", str(root / "sim.json"))
+    return result_file(lake, "get_regime", {"state": "calm", "as_of": now})
+
+
+def admin(monkeypatch, *arguments: str) -> int:
+    """Run the owner's command as the shell does and return its exit code."""
+    monkeypatch.setattr("sys.argv", ["quantflux-exec-admin", *arguments])
+    try:
+        admin_main()
+    except SystemExit as stopped:
+        return int(stopped.code or 0)
+    return 0

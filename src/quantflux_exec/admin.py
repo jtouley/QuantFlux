@@ -1,11 +1,19 @@
 """Owner commands that no MCP tool can reach."""
 
 import argparse
+import json
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from quantflux_exec.broker import SIM_HISTORY, SimHistory
 from quantflux_exec.ledger import Ledger
+from quantflux_exec.reconcile import (
+    acknowledge,
+    reconciliation_state,
+    run_reconciliation,
+)
 
 
 def clear_kill_switch(ledger: Ledger, reason: str, now: datetime) -> str:
@@ -16,15 +24,87 @@ def clear_kill_switch(ledger: Ledger, reason: str, now: datetime) -> str:
     return ledger.append("kill_switch", {"on": False, "reason": reason}, now)
 
 
-def main() -> None:
+def sim_run(lake: Path, run_id: str | None) -> tuple[Ledger, SimHistory]:
+    """A simulator run's ledger and the broker's own history of it.
+
+    Without a run ID, the run that started last.
+    """
+    runs = [SimHistory.read(path) for path in (lake / SIM_HISTORY).glob("sim-*.json")]
+    if run_id is not None:
+        runs = [run for run in runs if run.run_id == run_id]
+    if not runs:
+        raise ValueError("No simulator run has an order history here")
+    run = max(runs, key=lambda item: item.started_at)
+    return Ledger(lake, namespace=f"sim-{run.run_id}"), run
+
+
+def reconcile_run(
+    ledger: Ledger, history: SimHistory, as_of: datetime, clock: Callable[[], datetime]
+) -> tuple[bool, str]:
+    """Reconcile one run and record it. Returns whether entries may go on, and a report.
+
+    `as_of` is a time before the history was read.
+
+    Findings are printed as JSON, which escapes control characters: broker text
+    is data, and must not reach a terminal as anything else.
+    """
+    brokers = {history.name: history}
+    event_id, result = run_reconciliation(ledger, brokers, as_of, clock)
+    lines = [
+        f"Reconciliation {event_id} of simulator run {history.run_id}",
+        f"matched: {len(result.matched)}, findings: {len(result.findings)}",
+    ]
+    lines += [json.dumps(finding.model_dump()) for finding in result.findings]
+    waiting = reconciliation_state(ledger).unacknowledged
+    if waiting:
+        lines.append(
+            "New entries are refused until you review and acknowledge: "
+            + ", ".join(waiting)
+        )
+    elif result.findings:
+        lines.append("You have acknowledged every finding before.")
+    return not waiting, "\n".join(lines)
+
+
+def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
+    now = datetime.now(UTC)  # read before the broker's history is
+    if args.command == "clear-kill-switch":
+        event_id = clear_kill_switch(Ledger(lake), args.reason, now)
+        return True, f"Kill switch cleared: {event_id}"
+    ledger, history = sim_run(lake, args.run)
+    if args.command == "reconcile":
+        return reconcile_run(ledger, history, now, lambda: datetime.now(UTC))
+    event_id = acknowledge(ledger, args.id, args.reason, now)
+    return True, f"Reconciliation acknowledged: {event_id}"
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     clear = commands.add_parser("clear-kill-switch", help="Allow new risk again")
     clear.add_argument("--reason", required=True)
+    compare = commands.add_parser(
+        "reconcile", help="Compare the order log with the broker's order history"
+    )
+    review = commands.add_parser(
+        "acknowledge-reconciliation", help="Accept a reconciliation's findings"
+    )
+    review.add_argument("--id", required=True, help="The reconciliation you reviewed")
+    review.add_argument("--reason", required=True)
+    for command in (compare, review):
+        command.add_argument("--run", help="Simulator run ID (default: the latest)")
+    return parser
+
+
+def main() -> None:
+    """Exit 0 when done, 1 on an error or while a reconciliation blocks entries."""
+    parser = _parser()
     args = parser.parse_args()
     lake = Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
     try:
-        event_id = clear_kill_switch(Ledger(lake), args.reason, datetime.now(UTC))
+        ok, text = _run(args, lake)
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
-    print(f"Kill switch cleared: {event_id}")
+    print(text)
+    if not ok:
+        parser.exit(1)

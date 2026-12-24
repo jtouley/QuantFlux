@@ -5,32 +5,35 @@ and the same order with the same context always gets the same verdicts. Checks
 fail closed: a missing quote, delta, regime or strategy is a failure.
 """
 
-from collections.abc import Callable
-from datetime import date
+from collections.abc import Callable, Iterable
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime
 
 from quantflux_exec.models import (
+    EXCHANGE_TIME,
     Borrow,
     BrokerName,
     Frozen,
     Leg,
     LossSale,
+    OpenOrder,
     OptionContract,
     Order,
     Portfolio,
     Position,
     Quote,
+    ReconciliationState,
     Regime,
     RiskLimits,
+    StoplossGuardLimits,
+    StopOut,
     Strategy,
     instrument_key,
 )
 
-EXCHANGE_TIME = ZoneInfo("America/New_York")
 CLOCK_SKEW_SECONDS = 5
 HUNDRED = Decimal(100)
 
@@ -53,6 +56,12 @@ class GateContext(Frozen):
     day_trades_5d: dict[BrokerName, int]
     loss_sales: tuple[LossSale, ...]
     kill_switch: bool
+    # None means the brokers' open orders are not known, which fails every close.
+    open_orders: tuple[OpenOrder, ...] | None
+    # The ledger's history. None means it could not be read, which fails entries.
+    last_exits: dict[str, AwareDatetime] | None
+    stop_outs: tuple[StopOut, ...] | None
+    reconciliation: ReconciliationState | None
 
 
 def _pass(name: str, detail: str = "Within limits") -> Check:
@@ -182,16 +191,16 @@ def premium_at_risk(order: Order) -> Decimal | None:
     if calls < 0:
         return None
     worst = min(
-        sum(leg.sign * leg.ratio * _intrinsic(leg, spot) for leg in legs)
+        sum(leg.sign * leg.ratio * _intrinsic(leg.option, spot) for leg in legs)
         for spot in [Decimal(0), *(leg.option.strike for leg in legs)]
     )
     loss = order.limit_price - worst
     return max(Decimal(0), loss) * HUNDRED * order.quantity
 
 
-def _intrinsic(leg: Leg, spot: Decimal) -> Decimal:
-    strike = leg.option.strike
-    gain = spot - strike if leg.option.right == "call" else strike - spot
+def _intrinsic(option: OptionContract, spot: Decimal) -> Decimal:
+    strike = option.strike
+    gain = spot - strike if option.right == "call" else strike - spot
     return max(Decimal(0), gain)
 
 
@@ -213,6 +222,40 @@ def check_kill_switch(order: Order, ctx: GateContext) -> Check:
     return _pass(name, "Kill switch is off or the order reduces risk")
 
 
+def check_reconciliation(order: Order, ctx: GateContext) -> Check:
+    """Entries wait while our order log and the broker's disagree, or may.
+
+    The age runs from the last reconciliation. Before the first one it runs from
+    the ledger's first order or fill, so a new ledger can trade for one full
+    period, and a ledger with neither has nothing to reconcile.
+    """
+    name = "reconciliation"
+    if order.purpose != "entry":
+        return _pass(name, "Closing orders do not wait for reconciliation")
+    state = ctx.reconciliation
+    if state is None:
+        return _fail(name, "The ledger's reconciliation records cannot be read")
+    if state.unacknowledged:
+        return _fail(
+            name,
+            f"Reconciliation {state.unacknowledged[0]} found differences with the "
+            "broker. The owner must review and acknowledge them.",
+        )
+    since = state.last_run_at or state.first_activity_at
+    if since is None:
+        return _pass(name, "The ledger holds no order to reconcile")
+    limit = Decimal(ctx.limits.reconciliation.max_age_hours)
+    seconds = Decimal((ctx.now - since).total_seconds())
+    age = seconds / 3600
+    start = "Last reconciled" if state.last_run_at else "Never reconciled; first order"
+    detail = f"{start} {age:.1f} hours ago against {limit} hours"
+    if not -CLOCK_SKEW_SECONDS <= seconds <= limit * 3600:
+        return _fail(name, detail)
+    if age >= limit * ctx.limits.near_limit_fraction:
+        return Check(name=name, status="warn", detail=detail)
+    return _pass(name, detail)
+
+
 def check_account(order: Order, ctx: GateContext) -> Check:
     name = "account"
     broker = route(order, ctx)
@@ -223,15 +266,58 @@ def check_account(order: Order, ctx: GateContext) -> Check:
     return _pass(name, f"Routes to {broker} as {order.account_alias}")
 
 
+def _open_quantity(resting: OpenOrder, order: Order, leg: Leg) -> Decimal:
+    """What a resting order would still trade on this leg's instrument and side."""
+    key = instrument_key(order.underlying, leg.option)
+    return max(Decimal(0), resting.remaining.get(key, Decimal(0)) * leg.sign)
+
+
+def rivals(order: Order, ctx: GateContext) -> tuple[OpenOrder, ...]:
+    """Resting orders that would close the same position as this closing order.
+
+    Any order that trades against the position counts, one placed by hand
+    included. The stop an entry carried does not: the broker keeps it within the
+    position.
+    """
+    if order.purpose == "entry" or ctx.open_orders is None:
+        return ()
+    holders = {held.broker for leg in order.legs for held in _held(order, leg, ctx)}
+    return tuple(
+        resting
+        for resting in ctx.open_orders
+        if not resting.attached
+        and resting.broker in holders
+        and any(_open_quantity(resting, order, leg) for leg in order.legs)
+    )
+
+
 def check_closes_position(order: Order, ctx: GateContext) -> Check:
-    """An exit or flatten may only shrink a position that exists."""
+    """An exit or flatten may only shrink a position that exists.
+
+    Exits that rest already have a claim on the position, so an exit must fit in
+    what they leave. A flatten may take the whole of it: the gateway cancels its
+    rivals before it sends one.
+    """
     name = "closes_position"
     if order.purpose == "entry":
         return _pass(name, "Not a closing order")
+    if ctx.open_orders is None:
+        return _fail(name, "Open orders are not known, so a close could go past flat")
+    resting = rivals(order, ctx)
+    ids = ", ".join(item.broker_order_id for item in resting)
     for leg in order.legs:
         held = sum(position.quantity for position in _held(order, leg, ctx))
         if held * leg.sign >= 0 or abs(held) < units(order, leg):
             return _fail(name, "A closing leg exceeds or opposes no held position")
+        claimed = sum(_open_quantity(item, order, leg) for item in resting)
+        if order.purpose == "exit" and abs(held) < units(order, leg) + claimed:
+            return _fail(
+                name,
+                f"Resting orders would close {claimed} of the {abs(held)} held: "
+                f"cancel {ids} first",
+            )
+    if order.purpose == "flatten" and resting:
+        return _pass(name, f"Reduces a held position; cancels {ids} first")
     return _pass(name, "Every leg reduces a held position")
 
 
@@ -273,16 +359,27 @@ def _projected(order: Order, ctx: GateContext) -> list[Holding]:
     ]
 
 
-def _uncovered(holdings: list[Holding], underlying: str, right: str) -> list:
-    """Short options of one right left without a long option to cap them.
-
-    A long option caps a short one when it expires no earlier. Returns the
-    uncovered (contract, contracts) pairs.
-    """
+def _net(
+    holdings: list[Holding], underlying: str, right: str
+) -> dict[OptionContract, Decimal]:
     net: dict[OptionContract, Decimal] = {}
     for name, _, option, quantity in holdings:
         if name == underlying and option is not None and option.right == right:
             net[option] = net.get(option, Decimal(0)) + quantity
+    return net
+
+
+Cap = tuple[OptionContract, OptionContract, Decimal]
+
+
+def _capped(
+    net: dict[OptionContract, Decimal],
+) -> tuple[list[Cap], list[tuple[OptionContract, Decimal]]]:
+    """Which long option caps which short one, among options of one right.
+
+    A long option caps a short one when it expires no earlier. Returns the
+    (short, long, contracts) pairs, then the (short, contracts) left uncapped.
+    """
     longs = sorted(
         ([option, quantity] for option, quantity in net.items() if quantity > 0),
         key=lambda item: item[0].expiry,
@@ -292,16 +389,22 @@ def _uncovered(holdings: list[Holding], underlying: str, right: str) -> list:
         key=lambda item: item[0].expiry,
         reverse=True,
     )
-    left = []
+    caps, left = [], []
     for option, short in shorts:
         for long in longs:
-            if long[0].expiry >= option.expiry and long[1] > 0:
-                used = min(long[1], short)
+            used = min(long[1], short)
+            if long[0].expiry >= option.expiry and used > 0:
+                caps.append((option, long[0], used))
                 long[1] -= used
                 short -= used
         if short > 0:
             left.append((option, short))
-    return left
+    return caps, left
+
+
+def _uncovered(holdings: list[Holding], underlying: str, right: str) -> list:
+    """The (contract, contracts) of one right with no long option to cap them."""
+    return _capped(_net(holdings, underlying, right))[1]
 
 
 def _call_shortfall(holdings: list[Holding], underlying: str) -> Decimal:
@@ -387,6 +490,68 @@ def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
     return _pass(name, "Every short option stays covered after the order")
 
 
+Group = dict[OptionContract, Decimal]
+
+
+def _option_groups(holdings: list[Holding], underlying: str) -> list[Group]:
+    """Held long options and the shorts they cap, by what settles together.
+
+    A short whose cap expires later settles before it, so that pair is a group of
+    its own. Shorts that shares or cash cover are left out, as premium_at_risk
+    leaves them out: the cover and position checks measure those.
+    """
+    groups: dict[tuple[date, date], Group] = {}
+
+    def add(expiries: tuple[date, date], option: OptionContract, quantity: Decimal):
+        group = groups.setdefault(expiries, {})
+        group[option] = group.get(option, Decimal(0)) + quantity
+
+    for right in ("call", "put"):
+        net = _net(holdings, underlying, right)
+        for option, quantity in net.items():
+            if quantity > 0:
+                add((option.expiry, option.expiry), option, quantity)
+        for short, long, quantity in _capped(net)[0]:
+            settles = (short.expiry, long.expiry)
+            add(settles, short, -quantity)
+            # With one expiry the next two lines cancel out.
+            add((long.expiry, long.expiry), long, -quantity)
+            add(settles, long, quantity)
+    return list(groups.values())
+
+
+def _group_risk(group: Group, cost: dict[OptionContract, Decimal]) -> Decimal:
+    """The most a group can lose at expiry, and never less than its longs cost.
+
+    `cost` is what each contract was bought for, or sold for when it is short. A
+    long option that outlives its short is worth at least what exercise brings.
+    """
+    worst = min(
+        sum(quantity * _intrinsic(option, spot) for option, quantity in group.items())
+        for spot in [Decimal(0), *(option.strike for option in group)]
+    )
+    paid = sum(quantity * cost[option] for option, quantity in group.items())
+    longs = sum(max(Decimal(0), q) * cost[option] for option, q in group.items())
+    return max(longs, paid - worst * HUNDRED)
+
+
+def held_premium(ctx: GateContext) -> Decimal:
+    """Premium at risk in the options already held, spreads at their worst loss."""
+    holdings = _book(ctx)
+    total = Decimal(0)
+    for underlying in {name for name, _, option, _ in holdings if option}:
+        spent: dict[OptionContract, tuple[Decimal, Decimal]] = {}
+        for p in ctx.portfolio.positions:
+            if p.underlying == underlying and p.option is not None:
+                basis, held = spent.get(p.option, (Decimal(0), Decimal(0)))
+                spent[p.option] = (basis + p.cost_basis, held + p.quantity)
+        cost = {option: basis / held for option, (basis, held) in spent.items() if held}
+        total += sum(
+            _group_risk(group, cost) for group in _option_groups(holdings, underlying)
+        )
+    return total
+
+
 def check_options_size(order: Order, ctx: GateContext) -> Check:
     name = "options_size"
     if order.purpose != "entry" or not any(leg.option for leg in order.legs):
@@ -394,11 +559,6 @@ def check_options_size(order: Order, ctx: GateContext) -> Check:
     at_risk = premium_at_risk(order)
     if at_risk is None:
         return _fail(name, "Premium at risk cannot be bounded")
-    held = sum(
-        position.cost_basis
-        for position in ctx.portfolio.positions
-        if position.option is not None and position.quantity > 0
-    )
     options = ctx.limits.options
     return _worst(
         name,
@@ -406,7 +566,7 @@ def check_options_size(order: Order, ctx: GateContext) -> Check:
             _cap(name, at_risk, options.max_premium_per_trade_pct, ctx, "Premium"),
             _cap(
                 name,
-                held + at_risk,
+                held_premium(ctx) + at_risk,
                 options.max_premium_total_pct,
                 ctx,
                 "Total premium",
@@ -553,6 +713,82 @@ def check_drawdown(order: Order, ctx: GateContext) -> Check:
     return _decline("drawdown", order, book.equity, book.peak_equity, limit)
 
 
+def check_cooldown(order: Order, ctx: GateContext) -> Check:
+    """No new entry in an underlying for a while after any exit in it.
+
+    A partial exit counts. The wait is over exactly at its end time.
+    """
+    name = "cooldown"
+    if order.purpose != "entry":
+        return _pass(name, "Closing orders never wait")
+    if ctx.last_exits is None:
+        return _fail(name, "The ledger's exits cannot be read")
+    last = ctx.last_exits.get(order.underlying)
+    if last is None:
+        return _pass(name, f"No exit in {order.underlying} on record")
+    until = last + timedelta(minutes=ctx.limits.cooldown.minutes_after_exit)
+    if ctx.now < until:
+        return _fail(name, f"Exited {order.underlying}: no new entry before {until}")
+    return _pass(name, f"The wait after the last exit ended at {until}")
+
+
+def _lock_end(times: list[datetime], guard: StoplossGuardLimits) -> datetime | None:
+    """When the latest lock ends, from stop-out times in order. None without one.
+
+    A stop-out sets a lock when it is the Nth within the lookback, and the lock
+    lasts from that stop-out. So a lock outlives the window its stop-outs are
+    counted in, and each further stop-out in a run extends it.
+    """
+    lookback = timedelta(minutes=guard.lookback_minutes)
+    locking = [
+        last
+        for first, last in zip(times, times[guard.stop_outs - 1 :], strict=False)
+        if last - first < lookback
+    ]
+    if not locking:
+        return None
+    return locking[-1] + timedelta(minutes=guard.lock_minutes)
+
+
+def _losing_stops(
+    order: Order, stops: Iterable[StopOut], guard: StoplossGuardLimits
+) -> list[datetime]:
+    """Times of the stop-outs that count: losses, and results nobody knows."""
+    return sorted(
+        stop.at
+        for stop in stops
+        if (stop.realised is None or stop.realised < 0)
+        and (not guard.only_per_symbol or stop.underlying == order.underlying)
+    )
+
+
+def check_stoploss_guard(order: Order, ctx: GateContext) -> Check:
+    """No new entry for a while after a run of losing stop-outs.
+
+    Warns when one more losing stop-out would set the lock.
+    """
+    name = "stoploss_guard"
+    if order.purpose != "entry":
+        return _pass(name, "Closing orders are never locked")
+    if ctx.stop_outs is None:
+        return _fail(name, "The ledger's stop-outs cannot be read")
+    guard = ctx.limits.stoploss_guard
+    times = _losing_stops(order, ctx.stop_outs, guard)
+    lookback = timedelta(minutes=guard.lookback_minutes)
+    recent = sum(ctx.now - at < lookback for at in times)
+    scope = order.underlying if guard.only_per_symbol else "the account"
+    detail = (
+        f"{recent} losing stop-outs in {scope} within {lookback} "
+        f"against {guard.stop_outs}"
+    )
+    until = _lock_end(times, guard)
+    if until is not None and ctx.now < until:
+        return _fail(name, f"{detail}: no new entry before {until}")
+    if recent and recent + 1 >= guard.stop_outs:
+        return Check(name=name, status="warn", detail=detail + ". One more locks.")
+    return _pass(name, detail)
+
+
 def check_order_budget(order: Order, ctx: GateContext) -> Check:
     name = "order_budget"
     if order.purpose != "entry":
@@ -659,6 +895,7 @@ def check_regime(order: Order, ctx: GateContext) -> Check:
 
 CHECKS: tuple[Callable[[Order, GateContext], Check], ...] = (
     check_kill_switch,
+    check_reconciliation,
     check_account,
     check_closes_position,
     check_instrument,
@@ -671,6 +908,8 @@ CHECKS: tuple[Callable[[Order, GateContext], Check], ...] = (
     check_position_size,
     check_daily_loss,
     check_drawdown,
+    check_cooldown,
+    check_stoploss_guard,
     check_order_budget,
     check_day_trades,
     check_freshness,

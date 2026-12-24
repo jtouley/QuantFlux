@@ -1,98 +1,46 @@
 """The gateway end to end over MCP, on the simulated broker."""
 
-import asyncio
 import hashlib
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from exec_fixtures import ALIAS, LIMITS, LIVE, NOW, QUOTES, STRATEGY, leg, order
-from mcp.shared.memory import create_connected_server_and_client_session
+from exec_fixtures import (
+    ALIAS,
+    EXIT_PLAN,
+    LIMITS,
+    LIVE,
+    NOW,
+    QUOTES,
+    STRATEGY,
+    THESIS,
+    YES,
+    admin,
+    arguments,
+    build_world,
+    environment,
+    leg,
+    order,
+    place,
+    refusals,
+    result_file,
+    run,
+)
 from mcp.types import ElicitResult
 
 from quantflux_exec import server as exec_server
 from quantflux_exec.admin import clear_kill_switch
 from quantflux_exec.broker import SimBroker
-from quantflux_exec.ledger import Ledger
-from quantflux_exec.models import Borrow
+from quantflux_exec.ledger import KINDS, Ledger
 from quantflux_exec.redact import REDACTED, redact
-from quantflux_exec.server import Gateway, create_server
-
-THESIS = "Synthetic thesis for a test order"
-EXIT_PLAN = "Sell at 90 or after 20 days"
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = NOW
-
-    def __call__(self):
-        self.now += timedelta(milliseconds=1)
-        return self.now
-
-
-def result_file(root: Path, tool: str, result: dict) -> str:
-    body = json.dumps({"tool": tool, "result": result}, sort_keys=True).encode()
-    result_id = hashlib.sha256(body).hexdigest()
-    (root / "results").mkdir(exist_ok=True)
-    (root / "results" / f"{result_id}.json").write_bytes(body)
-    return result_id
+from quantflux_exec.server import Gateway
 
 
 @pytest.fixture
 def world(tmp_path: Path):
-    broker = SimBroker(
-        Decimal(100_000),
-        dict(QUOTES),
-        {"ACME": Borrow(shortable=True, easy_to_borrow=True)},
-    )
-    clock = Clock()
-    gateway = Gateway(
-        limits=LIMITS,
-        limits_sha256="0" * 64,
-        strategies={STRATEGY.id: STRATEGY},
-        brokers={"alpaca": broker},
-        ledger=Ledger(tmp_path),
-        results_dir=tmp_path / "results",
-        clock=clock,
-    )
-    regime = result_file(
-        tmp_path,
-        "get_regime",
-        {"state": "calm", "as_of": (NOW - timedelta(hours=1)).isoformat()},
-    )
-    return gateway, broker, clock, regime, tmp_path
-
-
-def run(gateway: Gateway, journey, answer: ElicitResult | None = None) -> None:
-    asked: list[str] = []
-
-    async def on_elicit(context, params) -> ElicitResult:
-        asked.append(params.message)
-        return answer
-
-    async def main() -> None:
-        async with create_connected_server_and_client_session(
-            create_server(gateway),
-            elicitation_callback=None if answer is None else on_elicit,
-        ) as session:
-            await journey(session, asked)
-
-    asyncio.run(main())
-
-
-def arguments(an_order, regime: str) -> dict:
-    return {
-        "order": an_order.model_dump(mode="json"),
-        "thesis": THESIS,
-        "research_result_ids": [regime],
-        "exit_plan": EXIT_PLAN,
-    }
-
-
-YES = ElicitResult(action="accept", content={"place_it": True})
+    return build_world(tmp_path)
 
 
 def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
@@ -344,6 +292,62 @@ def test_open_order_cancel_and_kill_switch(world) -> None:
     assert gateway.check(gateway.propose(order(), THESIS, [regime], EXIT_PLAN)).passed
 
 
+def test_the_owner_clears_a_switch_that_outlives_a_restart(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    regime = environment(tmp_path, monkeypatch)
+    clear = ("clear-kill-switch", "--reason")
+    exit_order = order(leg("sell"), purpose="exit")
+    flatten = order(leg("sell"), purpose="flatten", order_type="market")
+
+    def blocked_on_a_new_run() -> None:
+        restarted = exec_server.gateway_from_environment()
+        assert restarted.ledger.root != gateway.ledger.root
+        assert refusals(restarted, regime, order()) == {"kill_switch"}
+        # A position the account still holds can be closed.
+        restarted.brokers["alpaca"].submit(order(), "held", date(2026, 2, 2))
+        for closing in (exit_order, flatten):
+            assert refusals(restarted, regime, closing) == set()
+
+    # An operator turns it on.
+    gateway = exec_server.gateway_from_environment()
+    gateway.kill("operator")
+    blocked_on_a_new_run()
+    assert admin(monkeypatch, *clear, " ") == 1
+    assert refusals(gateway, regime, order()) == {"kill_switch"}
+    assert admin(monkeypatch, *clear, "reviewed") == 0
+    assert refusals(gateway, regime, order()) == set()
+    assert refusals(exec_server.gateway_from_environment(), regime, order()) == set()
+    capsys.readouterr()
+    assert admin(monkeypatch, *clear, "again") == 1
+    assert "The kill switch is not on" in capsys.readouterr().err
+
+    # The drawdown check turns it on.
+    gateway = exec_server.gateway_from_environment()
+    gateway.portfolio()
+    gateway.brokers["alpaca"].cash = Decimal(89_000)
+    assert "drawdown" in refusals(gateway, regime, order())
+    blocked_on_a_new_run()
+    assert admin(monkeypatch, *clear, "reviewed") == 0
+    assert refusals(exec_server.gateway_from_environment(), regime, order()) == set()
+
+
+def test_only_the_kill_switch_is_shared_between_runs(tmp_path: Path) -> None:
+    shared = Ledger(tmp_path)
+    first = Ledger(tmp_path, namespace="sim-a")
+    second = Ledger(tmp_path, namespace="sim-b")
+    for kind in KINDS:
+        event_id = first.append(kind, {"on": True}, NOW)
+        seen = kind == "kill_switch"
+        for other in (shared, second):
+            assert (other.read(kind, event_id) is not None) is seen
+            assert bool(list(other.events(kind))) is seen
+        root = tmp_path / "ledger"
+        folder = root / kind if seen else root / "sim-a" / kind
+        assert (folder / f"{event_id}.json").is_file()
+    assert second.kill_switch_on()
+
+
 def test_drawdown_trips_the_kill_switch(world) -> None:
     gateway, broker, _, regime, _ = world
     gateway.portfolio()
@@ -357,29 +361,23 @@ def test_drawdown_trips_the_kill_switch(world) -> None:
 
 
 def test_round_trip_counts_day_trade_and_loss_sale(world) -> None:
-    gateway, broker, _, regime, _ = world
+    gateway, broker, clock, regime, _ = world
 
-    def place(an_order):
-        report = gateway.check(gateway.propose(an_order, THESIS, [regime], EXIT_PLAN))
-        assert report.passed, [c for c in report.checks if c.status == "fail"]
-        return gateway.execute(report, gateway.confirmation_text(report), "elicitation")
-
-    place(order())
+    place(gateway, regime, order())
     broker.market["ACME"] = QUOTES["ACME"].model_copy(update={"price": Decimal(99)})
-    place(order(leg("sell"), purpose="exit", limit_price=99))
+    place(gateway, regime, order(leg("sell"), purpose="exit", limit_price=99))
     assert broker.holdings == {}
     assert broker.cash == 99_990
     today = NOW.date()
     assert broker.day_trades_5d(today) == 1
     assert [sale.underlying for sale in broker.loss_sales(today)] == ["ACME"]
-    rebuy = gateway.check(
-        gateway.propose(order(limit_price=99), THESIS, [regime], EXIT_PLAN)
-    )
-    failed = {check.name for check in rebuy.checks if check.status == "fail"}
-    assert failed == {"wash_sale"}
+    rebuy = order(limit_price=99)
+    assert refusals(gateway, regime, rebuy) == {"wash_sale", "cooldown"}
+    clock.now += timedelta(minutes=10)
+    assert refusals(gateway, regime, rebuy) == {"wash_sale"}
 
     short = order(leg("sell"), quantity=10, limit_price=99, attached_stop=104)
-    assert place(short).status == "filled"
+    assert place(gateway, regime, short).status == "filled"
     assert broker.book(ALIAS, today).maintenance_requirement == 297
     assert broker.submit(order(underlying="OTHER"), "x", today).status == "rejected"
 
@@ -519,12 +517,6 @@ def test_proposal_that_expires_during_confirmation_is_not_sent(world) -> None:
     assert broker.holdings == {}
     assert list(gateway.ledger.events("intent")) == []
     assert list(gateway.ledger.events("order")) == []
-
-
-def place(gateway, regime, an_order):
-    report = gateway.check(gateway.propose(an_order, THESIS, [regime], EXIT_PLAN))
-    assert report.passed, [c for c in report.checks if c.status == "fail"]
-    return gateway.execute(report, gateway.confirmation_text(report), "elicitation")
 
 
 def test_short_rests_a_protective_stop_that_triggers(world) -> None:

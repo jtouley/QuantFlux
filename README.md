@@ -348,32 +348,65 @@ Quotes keep the timestamps you give them, so the freshness check refuses old one
 | `cancel_order` | Cancels an open order this gateway placed |
 | `kill_switch` | Cancels open orders and blocks new risk |
 
-The gate runs 18 checks: kill switch, account, closing orders, instrument,
-option cover, option premium, shorts, margin, crypto, order type, position size,
-daily loss, drawdown, order budget, day trades, data freshness, wash sales and
-regime. A missing quote, delta, strategy or regime reading fails the check. An
+The gate runs 21 checks: kill switch, reconciliation, account, closing orders,
+instrument, option cover, option premium, shorts, margin, crypto, order type,
+position size, daily loss, drawdown, cooldown, stoploss guard, order budget, day
+trades, data freshness, wash sales and regime. A missing quote, delta, strategy or regime reading fails the check. An
 entry needs a cited `get_regime` result no older than the regime freshness limit.
 
 The option check runs on the book as it would be after the fill, for exits as
 well as entries, so closing the long leg of a spread or the shares under a
-covered call is refused while the short leg is open.
+covered call is refused while the short leg is open. The total premium cap counts
+a held spread at the larger of what its long legs cost and its worst loss at
+expiry.
+
+An exit must fit in what resting exits leave of the position, so two full-size
+exits cannot both rest; the refusal names the orders to cancel first. An entry's
+attached stop does not count, so it can sit beside a target. A flatten cancels the
+resting orders that would close the same position, hand-placed ones included,
+records each cancel and passes the gate again before it is sent. If a cancel is
+not confirmed, the flatten is refused. A single-leg order has ratio 1; its
+quantity sets its size.
+
+Two protections hold back entries, after freqtrade. `cooldown` refuses an
+underlying for `minutes_after_exit` after any exit in it. `stoploss_guard` refuses
+entries for `lock_minutes` after the last of `stop_outs` losing stop-outs within
+`lookback_minutes`, across the account or, with `only_per_symbol`, per underlying.
+Exits are never held back.
 
 Orders proposed over MCP always use the LLM order budget. The cited research
 results are re-hashed on every check; an edited result file breaks its proposal.
 
 The simulator fills resting limit and stop orders when their price is reached.
-An entry's attached stop rests as a protective order once the entry fills. The
-kill switch and `cancel_order` leave protective stops in place; closing the
-position retires them. The simulator keeps no state across restarts, so each
-run writes to its own ledger under `lake/ledger/sim-<run id>/` and issues order
-IDs no other run uses.
+An entry's attached stop rests as a protective order once the entry fills, and
+shrinks with the position. The kill switch and `cancel_order` leave protective
+stops in place; closing the position retires them. The simulator cancels any other
+closing order that no longer fits its position. The daily-loss check measures from
+the equity at midnight in New York.
+
+The simulator keeps no positions across restarts, so each run writes to its own
+ledger under `lake/ledger/sim-<run id>/`, issues order IDs no other run uses and
+keeps the broker's own order history in `lake/sim-broker/sim-<run id>.json`. The
+kill switch belongs to the account, so it stays on after a restart.
 
 Every proposal, check, confirmation, order and fill is one immutable JSON file
 under the ledger. Each check records the SHA-256 of the limits file it used.
-Only the owner clears the kill switch, from a shell:
+Only the owner clears the kill switch, for every run, from a shell:
 
 ```sh
 uv run --locked --no-editable quantflux-exec-admin clear-kill-switch --reason "reviewed"
+```
+
+Run `reconcile` daily, when no order is being placed. It records fills the ledger
+missed, then compares the ledger with the broker's own history: orders only one
+side knows, quantity or price differences, and an attached stop that is not the
+size the recorded exits leave it. Entries are refused while a finding waits for
+you, or once the last run is older than `reconciliation.max_age_hours`. A later
+clean run does not clear a finding; you do:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> for an earlier run
+uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
 A client that cannot show an elicitation prompt is refused. For paper trading
