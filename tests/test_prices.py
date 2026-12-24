@@ -268,12 +268,10 @@ def test_an_empty_day_is_due_again_unless_the_exchange_was_closed() -> None:
     due = vendor_json.days_due(monday, sunday, have)
     # Tuesday and Thursday hold no bars, Wednesday and Friday no file.
     assert due == [monday + timedelta(days=n) for n in (1, 2, 3, 4)]
-    # Thursday was a holiday: its empty file is right, and it is never asked for.
-    closed = date(2026, 3, 5)
-    open_days = vendor_json.days_due(
-        monday, friday, have, lambda day: day.weekday() < 5 and day != closed
-    )
-    assert closed not in open_days and len(open_days) == 3
+    # Good Friday: the exchange was closed, so it is never asked for.
+    assert vendor_json.days_due(date(2026, 4, 2), date(2026, 4, 3), {}) == [
+        date(2026, 4, 2)
+    ]
     assert vendor_json.days_due(friday, monday, have) == []
 
 

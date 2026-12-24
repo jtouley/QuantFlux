@@ -13,15 +13,20 @@ from pathlib import Path
 import pytest
 from dataset_fixtures import form345, store, synthetic_lake
 
-from quantflux_research import release
+from quantflux_research import build_manifest, release
 from quantflux_research.build import BuildFailed, build, build_diff, latest_build
+from quantflux_research.contract_check import git as read_git
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
 
 
 def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The id includes the checkout's uncommitted changes; hold them, so that an edit
+    # made while this test runs does not give its later builds another id.
+    code = build_manifest.code_state(build_manifest.checkout(), git=read_git)
+    monkeypatch.setattr(build_manifest, "code_state", lambda root, git: code)
     lake = tmp_path / "lake"
     builds = lake / "builds"
     synthetic_lake(lake)

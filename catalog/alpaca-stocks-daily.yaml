@@ -14,7 +14,7 @@ max_bytes: 33554432
 max_seconds: 120
 rate_limit_scope: "Basic (free) plan: 200 historical requests a minute; SIP history must end at least 15 minutes ago."
 user_agent_required: false
-refresh: weekdays after the close
+refresh: weekdays
 row_grain: One daily bar per symbol and New York trading day, fetched twice, unadjusted (raw) and adjusted for splits, dividends and spin-offs (all).
 caveats:
   - "Licence (Master Market Data Services User Agreement, updated 2026-10-19): an individual may use Market Data only for personal, non-commercial purposes and may not redistribute it (s.7(b), s.9(a))."

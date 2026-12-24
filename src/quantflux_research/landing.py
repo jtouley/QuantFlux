@@ -16,6 +16,7 @@ Ported from health-data-registry's landing.py.
 
 import json
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
@@ -100,7 +101,7 @@ class Landing:
         atomic_write(self.path, json.dumps(self.doc, indent=2) + "\n")
 
 
-def latest_landed(lake: Path, source_id: str) -> dict[str, Any] | None:
-    """The newest load's landing file."""
-    found = sorted((lake / "landing" / source_id).glob("*.json"))
-    return json.loads(found[-1].read_text(encoding="utf-8")) if found else None
+def landings(lake: Path, source_id: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every load's name and landing file, oldest first."""
+    for path in sorted((lake / "landing" / source_id).glob("*.json")):
+        yield path.stem, json.loads(path.read_text(encoding="utf-8"))

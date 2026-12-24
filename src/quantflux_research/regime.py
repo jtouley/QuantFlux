@@ -10,14 +10,12 @@ from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
+from quantflux_research.calendar import EXCHANGE
 from quantflux_research.fred import latest_series, read_series
-
-EXCHANGE_TIME = ZoneInfo("America/New_York")
 
 
 class Component(BaseModel):
@@ -76,7 +74,7 @@ def query_regime(
         raise ValueError("as_of is in the future")
     if rule.stressed_when_at_least > len(rule.components):
         raise ValueError("The regime rule needs more stressed components than it has")
-    as_of_date = as_of.astimezone(EXCHANGE_TIME).date()
+    as_of_date = as_of.astimezone(EXCHANGE).date()
     readings = []
     for component in rule.components:
         snapshot = latest_series(root, component.source_id, as_of)

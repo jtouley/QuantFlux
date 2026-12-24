@@ -16,11 +16,11 @@ from datetime import date, datetime, time
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
-EXCHANGE = ZoneInfo("America/New_York")
+from quantflux_research.calendar import EXCHANGE
+
 CLOSE = time(16, 0)
 
 

@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 from pydantic import Field, HttpUrl, model_validator
 
 from quantflux_research import store
+from quantflux_research.calendar import sessions
 from quantflux_research.registry import (
     AdapterType,
     Get,
@@ -157,30 +158,15 @@ def _massive_next(body: dict) -> str | None:
     return link if isinstance(link, str) else None
 
 
-def is_weekday(day: date) -> bool:
-    return day.weekday() < 5
-
-
-def days_due(
-    start: date,
-    end: date,
-    records: Mapping[str, int],
-    is_session: Callable[[date], bool] = is_weekday,
-) -> list[date]:
-    """The trading days from `start` to `end` still to fetch.
+def days_due(start: date, end: date, records: Mapping[str, int]) -> list[date]:
+    """The trading sessions from `start` to `end` still to fetch.
 
     `records` is how many bars the newest accepted file of each day holds. A
     session with no file is due, and so is one whose file is empty: it was
     fetched before the vendor had the day. A day the exchange was closed is
     never due.
     """
-    due = []
-    day = start
-    while day <= end:
-        if is_session(day) and not records.get(day.isoformat()):
-            due.append(day)
-        day += timedelta(days=1)
-    return due
+    return [day for day in sessions(start, end) if not records.get(day.isoformat())]
 
 
 def month_bounds(day: date) -> tuple[date, date]:
@@ -227,6 +213,15 @@ def _massive_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
     have = {e.period: e.records for e in newest_per_period(root, source.id)}
     due = days_due(asked.start, asked.end, have)
     return [{"period": day.isoformat()} for day in due]
+
+
+def _massive_missing(source: Source, root: Path, until: date) -> list[str]:
+    """The sessions since the first day held that have no file, or an empty one."""
+    if source.source.period != "day":
+        return []
+    have = {e.period: e.records for e in newest_per_period(root, source.id)}
+    first = date.fromisoformat(min(have, default=until.isoformat()))
+    return [day.isoformat() for day in days_due(first, until, have)]
 
 
 def _massive_url(source: Source, period: str) -> str:
@@ -279,6 +274,7 @@ register(
         pages=_massive_pages,
         accept=_massive_accept,
         expected=lambda source: 1 if source.source.period == "day" else None,
+        missing=_massive_missing,
     )
 )
 

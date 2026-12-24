@@ -50,6 +50,13 @@ the entry's `source:` block. Requests are paced per site across every process
 that shares the lake. Other machines and tools that call the SEC share its
 10 requests a second separately.
 
+`quantflux-status` says what needs you, and exits 1 when something does: a source
+overdue for its catalog `refresh` (`weekdays` sources by the NYSE calendar, with
+each missing session of the daily files counted), a load that was refused or never
+finished, a warehouse that lacks newer files, or a held build. A source never
+loaded is not in use, so it is never overdue. `list_sources` and
+`describe_dataset` carry the same two facts per source.
+
 ## Load SEC company facts
 
 ```sh

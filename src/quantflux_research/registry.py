@@ -9,6 +9,7 @@ The registration is ported from health-data-registry's adapters/__init__.py.
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from importlib import import_module
 from importlib.resources import files
 from pathlib import Path
@@ -66,6 +67,9 @@ class AdapterType:
     accept: Callable[[Path, "Source", Scope, list[RawFetch]], RawPayload]
     # How many responses one load is, where that is known before the first.
     expected: Callable[["Source"], int | None] = lambda _source: None
+    # The periods up to a day that the lake should hold and does not, where the
+    # type can tell; a source's age says the rest (status.py).
+    missing: Callable[["Source", Path, date], list[str]] = lambda *_: []
     # File names the publisher's index lists (--list), where the type has one.
     listing: Callable[["Source", Get], list[str]] | None = None
 
@@ -108,7 +112,9 @@ class Source(Strict):
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)
     user_agent_required: bool
-    refresh: str = Field(min_length=1)
+    # How often the source is to be loaded again; quantflux-status judges it.
+    # weekdays: once each trading session has closed.
+    refresh: Literal["weekdays", "quarterly"]
     row_grain: str = Field(min_length=1)
     caveats: tuple[str, ...] = Field(min_length=1)
 

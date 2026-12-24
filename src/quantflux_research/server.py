@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import AwareDatetime, BaseModel, HttpUrl
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
 
 from quantflux_research.backtest import (
     Backtester,
@@ -36,6 +36,7 @@ from quantflux_research.query import (
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
 from quantflux_research.registry import Source, adapter_type, load_catalog
 from quantflux_research.results import record_result
+from quantflux_research.status import source_status
 from quantflux_research.store import lake_root, manifest_by_version, manifests
 
 SCREEN_STOCKS = """Find or rank tickers by point-in-time measures.
@@ -65,6 +66,15 @@ class DatasetDescription(BaseModel):
     snapshot_url: HttpUrl | None = None
     cik: str | None = None
     periods: list[str] | None = None
+    overdue: str | None = Field(
+        default=None,
+        description="Why this copy is older than the source's refresh allows. Say so "
+        "when you use it. It judges the copy, not the publisher.",
+    )
+    load_problems: list[str] = Field(
+        default_factory=list,
+        description="Loads that were refused or did not finish; none of them is used.",
+    )
 
 
 def _not_future(as_of: datetime | None) -> datetime:
@@ -101,6 +111,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         if not loads:
             return DatasetDescription(source=source)
         newest = loads[-1]
+        state = source_status(root, source, datetime.now(UTC))
         periods = {load.period for load in loads if hasattr(load, "period")}
         return DatasetDescription(
             source=source,
@@ -111,6 +122,8 @@ def create_server(root: Path | None = None) -> FastMCP:
             snapshot_url=newest.source_url,
             cik=getattr(newest, "cik", None),
             periods=sorted(periods) or None,
+            overdue=state.overdue,
+            load_problems=list(state.problems),
         )
 
     @server.tool(annotations=read_only)
