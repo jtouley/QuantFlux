@@ -27,27 +27,44 @@ The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
-## Refresh a local SEC snapshot
+## Get a source into the lake
 
-Run the refresh on a single machine for your SEC workload. Workers sharing the
-same lake are paced together. Other machines and tools accessing the SEC must
-share the SEC's overall 10 requests-per-second budget separately.
+`quantflux-ingest <source>` loads any catalogued source. The process is ported
+from health-data-registry: save first, check after.
+
+- Every response is saved as sent under `raw/<sha256>` and listed in
+  `landing/<source>/<load>.json` before anything reads it.
+- Only then is the load checked. One that passes gets a manifest under
+  `manifests/<source>/`, which is all that builds and tools ever read. One that
+  fails keeps its bytes, names its `problem` in the landing file and gets no
+  manifest, so no build can pin it.
+- An interrupted load goes on from `crawl_state/` on the next run and asks for
+  nothing twice. A checkpoint older than an hour is dropped, because a paged
+  list may have changed since (`control_plane/ingestion.yaml`).
+- `quantflux-ingest --reparse <source> <load>` checks a landed load again from
+  disk, for when the check was wrong and the data was not.
+
+A source is a catalog entry plus an adapter type; the type's own settings live in
+the entry's `source:` block. Requests are paced per site across every process
+that shares the lake. Other machines and tools that call the SEC share its
+10 requests a second separately.
+
+## Load SEC company facts
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_SEC_USER_AGENT="Your Name your-email@example.com"
-uv run --locked --no-editable quantflux-refresh-sec 320193
-uv run --locked --no-editable quantflux-refresh-sec --dataset submissions 320193
+uv run --locked --no-editable quantflux-ingest sec-companyfacts 320193
+uv run --locked --no-editable quantflux-ingest sec-submissions 320193
 ```
 
-The command saves the response bytes by SHA-256 and appends a manifest containing
-the CIK, endpoint, retrieval time, hash, and dataset version. The MCP server
-reports the latest manifest across CIKs from the same `QUANTFLUX_LAKE` directory.
-Its `loaded` flag indicates raw snapshot availability.
+The manifest holds the CIK, endpoint, retrieval time, hash and dataset version. The
+MCP server reports the latest manifest across CIKs from the same `QUANTFLUX_LAKE`
+directory. Its `loaded` flag says whether any load has been accepted.
 
 ## Query point-in-time fundamentals
 
-Refresh both datasets for the same CIK. Call `get_fundamentals` with a taxonomy,
+Load both datasets for the same CIK. Call `get_fundamentals` with a taxonomy,
 concept, unit, inclusive fiscal end-date range, and timezone-aware cutoff.
 
 ```json
@@ -69,14 +86,14 @@ Each result identifies both snapshots. Values are exact decimal strings.
 By default the tool reads the most recent snapshots for the requested CIK. To
 replay a query, pass the `companyfacts_version` and `submissions_version` values
 from its result manifests. Use `get_provenance` with a source ID and dataset
-version to inspect any retained manifest. Submissions refreshes fetch the
+version to inspect any retained manifest. Submissions loads fetch the
 issuer's listed historical archives and record each archive's URL, retrieval time,
-and SHA-256 in the parent manifest. Refresh older local Submissions snapshots to
+and SHA-256 in the parent manifest. Load older local Submissions snapshots again to
 include archives. The result counts facts excluded for missing acceptance timestamps.
 Each `get_fundamentals` result is recorded in the lake under `results/` and
 returns a `result_id`. Order proposals cite these IDs as evidence.
 
-## Refresh FRED and read the regime
+## Load FRED and read the regime
 
 `get_regime` says whether the market is calm or stressed. It ranks the latest
 VIX close, the Baa corporate spread over 10-year Treasuries, and the Chicago
@@ -91,7 +108,9 @@ private. Get a free key from FRED, then:
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
-uv run --locked --no-editable quantflux-refresh-fred
+for series in fred-vixcls fred-baa10y fred-nfci; do
+  uv run --locked --no-editable quantflux-ingest "$series"
+done
 ```
 
 A regime read fails, rather than guessing, when a snapshot is more than 48 hours
@@ -126,9 +145,9 @@ between the raw zip and an answer is hand-written SQL:
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_SEC_USER_AGENT="Your Name you@example.com"
-uv run --locked --no-editable quantflux-refresh-sec-dataset sec-insider-transactions   # lists files
-uv run --locked --no-editable quantflux-refresh-sec-dataset sec-insider-transactions 2026q3_form345.zip
-uv run --locked --no-editable quantflux-refresh-sec-dataset sec-form13f 01jun2026-31aug2026_form13f.zip
+uv run --locked --no-editable quantflux-ingest sec-insider-transactions --list
+uv run --locked --no-editable quantflux-ingest sec-insider-transactions 2026q3_form345.zip
+uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_form13f.zip
 uv run --locked --no-editable quantflux-build
 ```
 
@@ -147,8 +166,9 @@ universe built from the files has no survivorship bias over the period loaded.
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
-uv run --locked --no-editable quantflux-refresh-prices massive-daily 2026-01-02 2026-12-10
-uv run --locked --no-editable quantflux-refresh-prices massive-reference
+uv run --locked --no-editable quantflux-ingest massive-stocks-daily --start 2026-01-02 --end 2026-12-10
+uv run --locked --no-editable quantflux-ingest massive-splits
+uv run --locked --no-editable quantflux-ingest massive-dividends
 uv run --locked --no-editable quantflux-build
 ```
 
@@ -162,8 +182,7 @@ uv run --locked --no-editable quantflux-build
 - A bar is available from 4 pm New York time on its day.
 - The free Massive plan serves two years of history at 5 requests a minute, so
   a year of daily files takes about 50 minutes. Dividends come one ex-date
-  month per file (about five pages each), saved as each month arrives, so an
-  interrupted run resumes; `--since` limits how far back they go. The key goes in
+  month per file (about five pages each); `--since` limits how far back they go. The key goes in
   `QUANTFLUX_MASSIVE_API_KEY`, sent as a header, never in a URL or manifest.
 - Licences: Massive allows personal storage and use but no sharing and no AI
   training, so its entries allow tools to return its prices to your own model
@@ -172,7 +191,7 @@ uv run --locked --no-editable quantflux-build
   `raw_to_model: false`: no metric may read a model built on it
   (`query.check_licence`), and the server returns only results derived from it,
   such as backtest scores.
-- Alpaca (`quantflux-refresh-prices alpaca-bars SPY AAPL --start 2016-01-01`)
+- Alpaca (`quantflux-ingest alpaca-stocks-daily SPY AAPL --start 2016-01-01`)
   fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
   `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
   not yet built into a model.

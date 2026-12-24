@@ -4,7 +4,8 @@ source_url: https://www.sec.gov/data-research/sec-markets-data/insider-transacti
 endpoint_template: https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets
 host: www.sec.gov
 adapter: sec_dataset
-file_pattern: ^[0-9]{4}q[1-4]_form345\.zip$
+source:
+  file_pattern: ^[0-9]{4}q[1-4]_form345\.zip$
 max_bytes: 104857600
 max_seconds: 300
 access: public

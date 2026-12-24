@@ -33,6 +33,10 @@ A change that breaks one of these is wrong, whatever its evidence.
 
 ## Data rules
 
+- Ingestion saves first and checks after. Only `ingest.load` and
+  `ingest.reparse` accept a load, by writing its manifest. A source's settings
+  live in its catalog entry's `source:` block; a new adapter is a registered
+  `AdapterType`, never a branch on the adapter's name.
 - Every table's shape lives in its ODCS contract under `contracts/`. Never edit
   `transform/models/`: change the contract and run `quantflux-contracts`.
 - Quality rules live in each contract's ODCS `quality` block, never in hand-written

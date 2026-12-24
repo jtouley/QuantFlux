@@ -1,8 +1,14 @@
-"""Append-only local storage for SEC API responses."""
+"""Append-only local storage: raw responses under their SHA-256, and manifests.
+
+RawFetch, raw_problem, verify_raw, write_raw and atomic_write are ported from
+health-data-registry's store.py and access.py.
+"""
 
 import hashlib
 import os
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -29,6 +35,20 @@ class Snapshot(RawPayload):
     archives: tuple[RawPayload, ...] = ()
 
 
+@dataclass(frozen=True)
+class RawFetch:
+    """One response, as fetched. `url` never holds a credential (fetch.redact_url)."""
+
+    url: str
+    content: bytes
+    sha256: str
+    retrieved_at: datetime
+
+
+class RawObjectCorrupt(ValueError):
+    """A stored raw object is missing or does not hash to its name."""
+
+
 def lake_root() -> Path:
     return Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
 
@@ -49,6 +69,104 @@ def publish(path: Path, data: bytes) -> None:
                 ) from None
 
 
+def atomic_write(path: Path, text: str) -> None:
+    """Write `text` whole or not at all: temporary file, fsync, rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def raw_problem(lake: Path, sha256: str) -> str | None:
+    """Why raw/<sha256> cannot be trusted, or None when its bytes hash to its name.
+
+    The file is hashed every time: a name is never taken on trust.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        return f"{sha256[:80]!r} is not a sha256"
+    path = lake / "raw" / sha256
+    if not path.is_file():
+        return f"raw/{sha256} is missing from the lake"
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        return f"raw/{sha256} cannot be read ({exc.strerror or 'a read error'})"
+    if digest != sha256:
+        return f"raw/{sha256} holds other bytes than its name says"
+    return None
+
+
+def verify_raw(lake: Path, sha256s: list[str]) -> None:
+    problems = [
+        why for sha in dict.fromkeys(sha256s) if (why := raw_problem(lake, sha))
+    ]
+    if problems:
+        raise RawObjectCorrupt("; ".join(problems))
+
+
+def write_raw(lake: Path, fetch: RawFetch) -> None:
+    """Keep one response's bytes at raw/<sha256>; a stored one must still match."""
+    if hashlib.sha256(fetch.content).hexdigest() != fetch.sha256:
+        raise ValueError(f"sha256 mismatch for {fetch.url}")
+    if (lake / "raw" / fetch.sha256).exists():
+        verify_raw(lake, [fetch.sha256])
+        return
+    publish(lake / "raw" / fetch.sha256, fetch.content)
+
+
+def new_version(retrieved_at: datetime) -> str:
+    return f"{retrieved_at.astimezone(UTC):%Y%m%d%H%M%S%f}-{uuid4().hex}"
+
+
+def save_manifest[M: RawPayload](root: Path, source_id: str, entry: M) -> M:
+    """Publish an accepted load's manifest. Only this makes a load readable."""
+    version = entry.dataset_version
+    path = root / "manifests" / source_id / f"{version}.json"
+    publish(path, entry.model_dump_json().encode())
+    return entry
+
+
+def _read_manifest[M: RawPayload](path: Path, model: type[M]) -> M:
+    entry = model.model_validate_json(path.read_bytes())
+    if entry.dataset_version != path.stem:
+        raise ValueError("Manifest version does not match its filename")
+    return entry
+
+
+def manifests[M: RawPayload](
+    root: Path, source_id: str, model: type[M], *, newest_first: bool = False
+) -> Iterator[M]:
+    """Every accepted manifest of a source, oldest first unless asked otherwise."""
+    paths = (root / "manifests" / source_id).glob("*.json")
+    for path in sorted(paths, reverse=newest_first):
+        yield _read_manifest(path, model)
+
+
+def newest_per_period[M: RawPayload](
+    root: Path, source_id: str, model: type[M]
+) -> list[M]:
+    """The newest accepted manifest of each period, in period order."""
+    newest = {entry.period: entry for entry in manifests(root, source_id, model)}
+    return [newest[period] for period in sorted(newest)]
+
+
+def manifest_by_version[M: RawPayload](
+    root: Path, source_id: str, dataset_version: str, model: type[M]
+) -> M:
+    if not re.fullmatch(VERSION_PATTERN, dataset_version):
+        raise ValueError("Not a dataset version")
+    path = root / "manifests" / source_id / f"{dataset_version}.json"
+    if not path.is_file():
+        raise ValueError(f"{source_id} has no dataset version {dataset_version}")
+    return _read_manifest(path, model)
+
+
 def save_snapshot(
     root: Path,
     cik: str,
@@ -62,7 +180,7 @@ def save_snapshot(
     if retrieved_at.utcoffset() is None:
         raise ValueError("Retrieval timestamp requires a timezone")
     retrieved_at = retrieved_at.astimezone(UTC)
-    version = f"{retrieved_at:%Y%m%d%H%M%S%f}-{uuid4().hex}"
+    version = new_version(retrieved_at)
     snapshot = Snapshot(
         cik=cik,
         source_url=url,
@@ -72,19 +190,13 @@ def save_snapshot(
         archives=archives,
     )
     publish(root / "raw" / snapshot.raw_sha256, raw)
-    publish(
-        root / "manifests" / source_id / f"{version}.json",
-        snapshot.model_dump_json().encode(),
-    )
-    return snapshot
+    return save_manifest(root, source_id, snapshot)
 
 
 def latest_snapshot(
     root: Path, source_id: str = SOURCE_ID, cik: str | None = None
 ) -> Snapshot | None:
-    manifests = root / "manifests" / source_id
-    for path in sorted(manifests.glob("*.json"), reverse=True):
-        snapshot = _read_manifest(path)
+    for snapshot in manifests(root, source_id, Snapshot, newest_first=True):
         if cik is None or snapshot.cik == cik:
             if not (root / "raw" / snapshot.raw_sha256).is_file():
                 raise ValueError("Snapshot manifest refers to a missing raw payload")
@@ -92,28 +204,12 @@ def latest_snapshot(
     return None
 
 
-def _read_manifest(path: Path) -> Snapshot:
-    snapshot = Snapshot.model_validate_json(path.read_bytes())
-    if snapshot.dataset_version != path.stem:
-        raise ValueError("Snapshot version does not match its manifest filename")
-    return snapshot
-
-
-def snapshot_by_version(root: Path, source_id: str, version: str) -> Snapshot:
-    if not re.fullmatch(VERSION_PATTERN, version):
-        raise ValueError("Invalid SEC dataset version")
-    path = root / "manifests" / source_id / f"{version}.json"
-    if not path.is_file():
-        raise ValueError("Requested SEC dataset version is unavailable")
-    return _read_manifest(path)
-
-
 def get_snapshot(
     root: Path, source_id: str, cik: str, version: str | None
 ) -> Snapshot | None:
     if version is None:
         return latest_snapshot(root, source_id, cik)
-    snapshot = snapshot_by_version(root, source_id, version)
+    snapshot = manifest_by_version(root, source_id, version, Snapshot)
     if snapshot.cik != cik:
         raise ValueError("Requested SEC dataset version belongs to another CIK")
     return snapshot
@@ -124,11 +220,3 @@ def read_payload(root: Path, snapshot: RawPayload) -> bytes:
     if hashlib.sha256(raw).hexdigest() != snapshot.raw_sha256:
         raise ValueError("Raw payload does not match its manifest SHA-256")
     return raw
-
-
-def save_archive(
-    root: Path, url: HttpUrl, retrieved_at: datetime, raw: bytes
-) -> RawPayload:
-    digest = hashlib.sha256(raw).hexdigest()
-    publish(root / "raw" / digest, raw)
-    return RawPayload(source_url=url, retrieved_at=retrieved_at, raw_sha256=digest)

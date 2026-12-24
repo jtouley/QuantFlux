@@ -18,8 +18,8 @@ field arrives as published text; typing happens in staging (hard rule 5). Every
 row carries its file's dataset version, raw SHA-256 and period, so every model
 built on it can name its source (hard rule 3).
 
-A vendor JSON source (adapters massive and alpaca, see vendor_json) is read the
-same way, page by page: each page's bytes are hash-checked, the contract's
+A source whose adapter type writes JsonFile manifests (see vendor_json) is read
+the same way, page by page: each page's bytes are hash-checked, the contract's
 `member` names the page's list of records, and each sourceField is a record key,
 or `page:<key>` for a field of the page itself (Alpaca's symbol). Numbers keep
 the exact text the vendor sent; the row's _raw_sha256 is its own page's.
@@ -44,12 +44,11 @@ import pyarrow
 from dbt.adapters.duckdb.plugins import BasePlugin
 from dbt.adapters.duckdb.utils import SourceConfig
 
-from quantflux_research import sec_datasets, vendor_json
-from quantflux_research.registry import load_catalog
+from quantflux_research import sec_datasets, store
+from quantflux_research.registry import adapter_type, load_catalog
 from quantflux_research.sec_datasets import DatasetFile
 from quantflux_research.vendor_json import JsonFile
 
-JSON_ADAPTERS = ("massive", "alpaca")
 PinnedFile = DatasetFile | JsonFile
 
 PROVENANCE = ("_snapshot_id", "_raw_sha256", "_period")
@@ -74,23 +73,22 @@ def empty_sql(names: Sequence[str]) -> str:
     return f"SELECT {columns} WHERE false"
 
 
-def _is_json(source: str) -> bool:
-    return load_catalog()[source].adapter in JSON_ADAPTERS
+def manifest_model(source: str) -> type[PinnedFile]:
+    """The manifest the source's adapter type writes; it must be one dbt reads."""
+    model = adapter_type(load_catalog()[source]).manifest
+    if not issubclass(model, (DatasetFile, JsonFile)):
+        raise PinnedLoadRefused(f"{source} has no files a build can read")
+    return model
 
 
 def newest_per_period(lake: Path, source: str) -> list[PinnedFile]:
-    if _is_json(source):
-        return list(vendor_json.newest_per_period(lake, source))
-    return list(sec_datasets.newest_per_period(lake, source))
+    return list(store.newest_per_period(lake, source, manifest_model(source)))
 
 
 def read_pin(path: Path) -> dict[str, list[PinnedFile]]:
     data = json.loads(path.read_text())
     return {
-        source: [
-            (JsonFile if _is_json(source) else DatasetFile).model_validate(entry)
-            for entry in entries
-        ]
+        source: [manifest_model(source).model_validate(entry) for entry in entries]
         for source, entries in data["inputs"].items()
     }
 
@@ -249,7 +247,7 @@ class Plugin(BasePlugin):
                 file=sys.stderr,
             )
             return self._read(empty_sql(fields))
-        if _is_json(source):
+        if isinstance(entries[0], JsonFile):
             return self._json(entries, member, fields)
         parts = [
             read_sql(

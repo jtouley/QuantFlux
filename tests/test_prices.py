@@ -12,9 +12,10 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from ingest_fixtures import landing_docs, manifests, no_pause, respond
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from quantflux_research import vendor_json
+from quantflux_research import ingest, store, vendor_json
 from quantflux_research.backtest import load_bars
 from quantflux_research.build import build
 from quantflux_research.dbt_raw import PinnedLoadRefused, json_rows
@@ -40,9 +41,16 @@ BARS = {
 
 
 @pytest.fixture(autouse=True)
-def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(vendor_json, "_wait", lambda source, started: None)
-    monkeypatch.setattr(vendor_json, "RATE_LIMIT_PAUSE", 0.0)
+def unpaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_pause(monkeypatch)
+
+
+def daily(root: Path, source, day: date, client: httpx.Client):
+    return ingest.load(root, source, {"period": day.isoformat()}, client, env={})
+
+
+def reference(root: Path, source, client: httpx.Client, period: str = "snapshot"):
+    return ingest.load(root, source, {"period": period}, client, env={})
 
 
 def bar_start_ms(day: date) -> int:
@@ -129,26 +137,11 @@ DIVIDENDS = {
 }
 
 
-def respond(pages: dict[str, bytes], seen: list[httpx.Request] | None = None):
-    def handler(request: httpx.Request) -> httpx.Response:
-        if seen is not None:
-            seen.append(request)
-        key = request.url.path + ("?" + request.url.query.decode())
-        for prefix, body in pages.items():
-            if key.startswith(prefix):
-                return httpx.Response(200, stream=httpx.ByteStream(body))
-        return httpx.Response(404, stream=httpx.ByteStream(b"{}"))
-
-    return httpx.Client(transport=httpx.MockTransport(handler))
-
-
 def price_lake(root: Path) -> None:
     catalog = load_catalog()
     for index in range(len(DAYS)):
         client = respond({"/v2/aggs/grouped/": grouped(index)})
-        vendor_json.ingest_massive_daily(
-            root, catalog["massive-stocks-daily"], DAYS[index], client
-        )
+        daily(root, catalog["massive-stocks-daily"], DAYS[index], client)
     client = respond(
         {
             "/v3/reference/splits?cursor=b": json.dumps(SPLITS[1]).encode(),
@@ -156,17 +149,15 @@ def price_lake(root: Path) -> None:
             "/v3/reference/dividends": json.dumps(DIVIDENDS).encode(),
         }
     )
-    vendor_json.ingest_massive_reference(root, catalog["massive-splits"], client)
-    vendor_json.ingest_massive_reference(
-        root, catalog["massive-dividends"], client, date(2026, 3, 1)
-    )
+    reference(root, catalog["massive-splits"], client)
+    reference(root, catalog["massive-dividends"], client, "2026-03")
 
 
 @pytest.fixture(scope="module")
 def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("prices")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(vendor_json, "_wait", lambda source, started: None)
+        no_pause(patch)
         price_lake(root)
     build(root, NOW)
     return root
@@ -186,31 +177,42 @@ def warehouse_rows(root: Path, sql: str) -> list[tuple]:
 # Fetching -------------------------------------------------------------------
 
 
-def test_daily_file_is_stored_as_sent(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("QUANTFLUX_MASSIVE_API_KEY", "test-key")
+def test_daily_file_is_stored_as_sent(tmp_path: Path) -> None:
     seen: list[httpx.Request] = []
     source = load_catalog()["massive-stocks-daily"]
-    entry = vendor_json.ingest_massive_daily(
-        tmp_path, source, DAYS[0], respond({"/v2/": grouped(0)}, seen)
+    entry = ingest.load(
+        tmp_path,
+        source,
+        {"period": DAYS[0].isoformat()},
+        respond({"/v2/": grouped(0)}, seen),
+        env={"QUANTFLUX_MASSIVE_API_KEY": "test-key"},
     )
     assert entry.records == 2
     assert entry.period == "2026-03-02"
     assert (tmp_path / "raw" / entry.raw_sha256).read_bytes() == grouped(0)
     assert seen[0].headers["Authorization"] == "Bearer test-key"
     assert "test-key" not in str(seen[0].url)
-    manifest = (tmp_path / "manifests" / source.id).glob("*.json")
-    assert "test-key" not in next(manifest).read_text()
+    stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert b"test-key" not in stored
     assert vendor_json.newest_per_period(tmp_path, source.id) == [entry]
-    assert vendor_json.file_by_version(tmp_path, source.id, entry.dataset_version)
+    assert store.manifest_by_version(
+        tmp_path, source.id, entry.dataset_version, vendor_json.JsonFile
+    )
+    (doc,) = landing_docs(tmp_path, source)
+    assert (doc["expected"], doc["got"], doc["fetched_all"]) == (1, 1, True)
+    assert (doc["problem"], doc["manifest"]) == (None, entry.dataset_version)
 
 
-def test_adjusted_bars_are_refused(tmp_path: Path) -> None:
-    body = json.loads(grouped(0)) | {"adjusted": True}
+def test_adjusted_bars_are_kept_but_never_listed(tmp_path: Path) -> None:
+    body = json.dumps(json.loads(grouped(0)) | {"adjusted": True}).encode()
     source = load_catalog()["massive-stocks-daily"]
-    with pytest.raises(ValueError, match="adjusted"):
-        vendor_json.ingest_massive_daily(
-            tmp_path, source, DAYS[0], respond({"/v2/": json.dumps(body).encode()})
-        )
+    with pytest.raises(ingest.Refused, match="adjusted"):
+        daily(tmp_path, source, DAYS[0], respond({"/v2/": body}))
+    (doc,) = landing_docs(tmp_path, source)
+    assert doc["fetched_all"] is True and "adjusted" in doc["problem"]
+    assert (tmp_path / "raw" / doc["fetches"][0]["sha256"]).read_bytes() == body
+    assert manifests(tmp_path, source) == []
+    assert vendor_json.newest_per_period(tmp_path, source.id) == []
 
 
 def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
@@ -227,7 +229,7 @@ def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
         },
         seen,
     )
-    entry = vendor_json.ingest_massive_reference(tmp_path, source, client)
+    entry = reference(tmp_path, source, client)
     assert len(entry.pages) == 2
     assert "apiKey" not in str(seen[1].url)
     assert "apiKey" not in str(entry.pages[1].source_url)
@@ -235,18 +237,17 @@ def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
     first["next_url"] = "https://elsewhere.example/v3/reference/splits?cursor=c"
     client = respond({"/v3/": json.dumps(first).encode()})
     with pytest.raises(ValueError, match="off the catalog host"):
-        vendor_json.ingest_massive_reference(tmp_path, source, client)
+        reference(tmp_path, source, client)
 
 
 def test_dividends_come_by_month(tmp_path: Path) -> None:
     source = load_catalog()["massive-dividends"]
     seen: list[httpx.Request] = []
     client = respond({"/v3/": json.dumps(DIVIDENDS).encode()}, seen)
-    with pytest.raises(ValueError, match="needs a month"):
-        vendor_json.ingest_massive_reference(tmp_path, source, client)
-    entry = vendor_json.ingest_massive_reference(
-        tmp_path, source, client, date(2024, 2, 14)
-    )
+    with pytest.raises(ValueError):
+        reference(tmp_path, source, client)  # a monthly source has no snapshot
+    assert seen == []
+    entry = reference(tmp_path, source, client, "2024-02")
     assert entry.period == "2024-02"
     assert "gte=2024-02-01&ex_dividend_date.lte=2024-02-29" in str(seen[0].url)
 
@@ -260,6 +261,22 @@ def test_dividends_come_by_month(tmp_path: Path) -> None:
     assert due(NOW) == ["2024-01", "2024-03", "2024-04"]
 
 
+def test_an_empty_day_is_due_again_unless_the_exchange_was_closed() -> None:
+    monday, friday = date(2026, 3, 2), date(2026, 3, 6)
+    sunday = date(2026, 3, 8)
+    have = {"2026-03-02": 2, "2026-03-03": 0, "2026-03-05": 0}
+    due = vendor_json.days_due(monday, sunday, have)
+    # Tuesday and Thursday hold no bars, Wednesday and Friday no file.
+    assert due == [monday + timedelta(days=n) for n in (1, 2, 3, 4)]
+    # Thursday was a holiday: its empty file is right, and it is never asked for.
+    closed = date(2026, 3, 5)
+    open_days = vendor_json.days_due(
+        monday, friday, have, lambda day: day.weekday() < 5 and day != closed
+    )
+    assert closed not in open_days and len(open_days) == 3
+    assert vendor_json.days_due(friday, monday, have) == []
+
+
 def test_rate_limits_are_retried_then_given_up(tmp_path: Path) -> None:
     source = load_catalog()["massive-stocks-daily"]
     answers = [429, 200]
@@ -269,29 +286,25 @@ def test_rate_limits_are_retried_then_given_up(tmp_path: Path) -> None:
         return httpx.Response(status, stream=httpx.ByteStream(grouped(0)))
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    assert vendor_json.ingest_massive_daily(tmp_path, source, DAYS[0], client)
+    assert daily(tmp_path, source, DAYS[0], client)
     with pytest.raises(ValueError, match="kept refusing"):
-        vendor_json.ingest_massive_daily(tmp_path, source, DAYS[1], client)
+        daily(tmp_path, source, DAYS[1], client)
 
 
 def test_errors_and_limits(tmp_path: Path) -> None:
     source = load_catalog()["massive-stocks-daily"]
     with pytest.raises(ValueError, match="answered 404 for /v2/aggs/grouped"):
-        vendor_json.ingest_massive_daily(tmp_path, source, DAYS[0], respond({}))
+        daily(tmp_path, source, DAYS[0], respond({}))
     with pytest.raises(ValueError, match="not JSON"):
-        vendor_json.ingest_massive_daily(
-            tmp_path, source, DAYS[0], respond({"/v2/": b"<html>"})
-        )
+        daily(tmp_path, source, DAYS[0], respond({"/v2/": b"<html>"}))
     small = source.model_copy(update={"max_bytes": 10})
     with pytest.raises(ValueError, match="size limit"):
-        vendor_json.ingest_massive_daily(
-            tmp_path, small, DAYS[0], respond({"/v2/": grouped(0)})
-        )
+        daily(tmp_path, small, DAYS[0], respond({"/v2/": grouped(0)}))
+    assert manifests(tmp_path, source) == []
 
 
-def test_alpaca_pages_and_checks(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("QUANTFLUX_ALPACA_KEY_ID", "id")
-    monkeypatch.setenv("QUANTFLUX_ALPACA_SECRET_KEY", "secret")
+def test_alpaca_pages_and_checks(tmp_path: Path) -> None:
+    env = {"QUANTFLUX_ALPACA_KEY_ID": "id", "QUANTFLUX_ALPACA_SECRET_KEY": "secret"}
     source = load_catalog()["alpaca-stocks-daily"]
     bar = {"t": "2026-03-02T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 5}
     first = {"bars": [bar], "symbol": "SYNA", "next_page_token": "tok"}
@@ -307,9 +320,17 @@ def test_alpaca_pages_and_checks(tmp_path: Path, monkeypatch) -> None:
         },
         seen,
     )
-    entry = vendor_json.ingest_alpaca_bars(
-        tmp_path, source, "SYNA", DAYS[0], DAYS[-1], "raw", client
-    )
+
+    def bars(symbol: str, adjustment: str, client: httpx.Client):
+        scope = {
+            "symbol": symbol,
+            "adjustment": adjustment,
+            "start": DAYS[0].isoformat(),
+            "end": DAYS[-1].isoformat(),
+        }
+        return ingest.load(tmp_path, source, scope, client, env=env)
+
+    entry = bars("SYNA", "raw", client)
     assert (entry.period, entry.records, len(entry.pages)) == ("SYNA-raw", 2, 2)
     assert seen[0].headers["APCA-API-KEY-ID"] == "id"
     assert seen[0].headers["APCA-API-SECRET-KEY"] == "secret"
@@ -317,14 +338,11 @@ def test_alpaca_pages_and_checks(tmp_path: Path, monkeypatch) -> None:
 
     other = respond({"/v2/": json.dumps(second | {"symbol": "X"}).encode()})
     with pytest.raises(ValueError, match="another symbol"):
-        vendor_json.ingest_alpaca_bars(
-            tmp_path, source, "SYNA", DAYS[0], DAYS[-1], "raw", other
-        )
+        bars("SYNA", "raw", other)
     for symbol, adjustment in (("syna;", "raw"), ("SYNA", "split")):
         with pytest.raises(ValueError):
-            vendor_json.ingest_alpaca_bars(
-                tmp_path, source, symbol, DAYS[0], DAYS[-1], adjustment, client
-            )
+            bars(symbol, adjustment, client)
+    assert len(manifests(tmp_path, source)) == 1
 
 
 # Loading --------------------------------------------------------------------

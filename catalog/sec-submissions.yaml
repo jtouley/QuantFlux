@@ -4,6 +4,8 @@ source_url: https://www.sec.gov/developer
 endpoint_template: https://data.sec.gov/submissions/CIK{cik}.json
 host: data.sec.gov
 adapter: https_json
+source:
+  document: submissions
 access: public
 license_url: https://www.sec.gov/privacy.htm
 requests_per_second: 10

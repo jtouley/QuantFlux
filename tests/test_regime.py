@@ -4,18 +4,20 @@ import asyncio
 import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 
 import httpx
 import pytest
 from exec_fixtures import LIMITS, STRATEGY, order
+from ingest_fixtures import landing_docs, no_pause
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import Quote
 from quantflux_exec.server import Gateway
-from quantflux_research import fred
+from quantflux_research import fred, ingest, store
 from quantflux_research.regime import RegimeRule, load_rule, query_regime
 from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
@@ -24,9 +26,16 @@ KEY = "0123456789abcdef0123456789abcdef"
 SERIES = ("fred-vixcls", "fred-baa10y", "fred-nfci")
 
 
+ENV = {"QUANTFLUX_FRED_API_KEY": KEY}
+
+
 @pytest.fixture(autouse=True)
 def no_pacing(monkeypatch) -> None:
-    monkeypatch.setattr(fred.time, "sleep", lambda seconds: None)
+    no_pause(monkeypatch)
+
+
+def fetch_series(root: Path, source_id: str, client: httpx.Client, env=ENV):
+    return ingest.load(root, load_catalog()[source_id], {}, client, env=env)
 
 
 def payload(last: date, values: list[str], step: int = 1) -> bytes:
@@ -41,7 +50,6 @@ def history(latest: str, count: int = 300) -> list[str]:
 
 
 def load(root: Path, bodies: dict[str, bytes]) -> dict:
-    catalog = load_catalog()
     seen = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -51,7 +59,7 @@ def load(root: Path, bodies: dict[str, bytes]) -> dict:
         return httpx.Response(200, stream=httpx.ByteStream(bodies[source]))
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        snaps = {sid: fred.ingest(root, catalog[sid], KEY, client) for sid in bodies}
+        snaps = {sid: fetch_series(root, sid, client) for sid in bodies}
     assert all(request.url.params["api_key"] == KEY for request in seen)
     return snaps
 
@@ -77,10 +85,11 @@ def test_api_key_never_lands_in_the_lake(tmp_path: Path) -> None:
     snapshot = fred.SeriesSnapshot.model_validate_json(manifest.read_bytes())
     assert "api_key" not in str(snapshot.source_url)
     assert snapshot.series_id == "NFCI"
-    assert fred.series_by_version(tmp_path, "fred-nfci", manifest.stem) == snapshot
+    by_version = partial(store.manifest_by_version, model=fred.SeriesSnapshot)
+    assert by_version(tmp_path, "fred-nfci", manifest.stem) == snapshot
     for version in ("bad", "20260304150000000000-" + "0" * 32):
         with pytest.raises(ValueError):
-            fred.series_by_version(tmp_path, "fred-nfci", version)
+            by_version(tmp_path, "fred-nfci", version)
 
 
 @pytest.mark.parametrize(
@@ -92,24 +101,36 @@ def test_api_key_never_lands_in_the_lake(tmp_path: Path) -> None:
             200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"{}")
         ),
         lambda request: (_ for _ in ()).throw(httpx.ConnectError(str(request.url))),
-        lambda request: httpx.Response(200, stream=httpx.ByteStream(b"[]")),
     ],
 )
 def test_fetch_failures_store_nothing_and_hide_the_key(tmp_path: Path, respond) -> None:
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         with pytest.raises(ValueError) as caught:
-            fred.ingest(tmp_path, load_catalog()["fred-vixcls"], KEY, client)
+            fetch_series(tmp_path, "fred-vixcls", client)
     assert KEY not in str(caught.value)
     assert not (tmp_path / "raw").exists()
+    stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert KEY.encode() not in stored
 
 
-def test_ingest_refuses_bad_keys_and_non_fred_sources(tmp_path: Path) -> None:
-    catalog = load_catalog()
+def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
+    tmp_path: Path,
+) -> None:
+    respond = lambda request: httpx.Response(200, stream=httpx.ByteStream(b"[]"))  # noqa: E731
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ingest.Refused, match="missing observations"):
+            fetch_series(tmp_path, "fred-vixcls", client)
+    (doc,) = landing_docs(tmp_path, load_catalog()["fred-vixcls"])
+    assert "missing observations" in doc["problem"] and doc["manifest"] is None
+    assert KEY not in doc["fetches"][0]["url"]
+    assert not (tmp_path / "manifests").exists()
+    assert fred.latest_series(tmp_path, "fred-vixcls", datetime.now(UTC)) is None
+
+
+def test_ingest_refuses_bad_keys(tmp_path: Path) -> None:
     with httpx.Client() as client:
         with pytest.raises(ValueError, match="FRED API key"):
-            fred.ingest(tmp_path, catalog["fred-vixcls"], "", client)
-        with pytest.raises(ValueError, match="Not a FRED source"):
-            fred.ingest(tmp_path, catalog["sec-companyfacts"], KEY, client)
+            fetch_series(tmp_path, "fred-vixcls", client, env={})
 
 
 @pytest.mark.parametrize(

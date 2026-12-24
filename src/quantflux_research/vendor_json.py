@@ -1,41 +1,50 @@
-"""Fetch paged JSON from price vendors (Massive, Alpaca) into the raw lake.
+"""Paged JSON from price vendors (Massive, Alpaca): the adapter types.
 
-Every page is stored as sent, under its SHA-256 (hard rule 5); a manifest
-lists one fetch's pages in order with the URL and time each was retrieved.
-Keys travel only in request headers and never reach a manifest, a log or an
-error message. In a cloud session the network proxy adds them; elsewhere they
-come from QUANTFLUX_MASSIVE_API_KEY, or QUANTFLUX_ALPACA_KEY_ID and
-QUANTFLUX_ALPACA_SECRET_KEY.
+Every page is stored as sent, under its SHA-256 (hard rule 5), before it is
+checked (ingest.py); a manifest lists one accepted load's pages in order with
+the URL and time each was retrieved. Keys travel only in request headers and
+never reach a manifest, a log or an error message. In a cloud session the
+network proxy adds them; elsewhere they come from QUANTFLUX_MASSIVE_API_KEY,
+or QUANTFLUX_ALPACA_KEY_ID and QUANTFLUX_ALPACA_SECRET_KEY.
 
 Each manifest has a `period`: a trading date for Massive's whole-market daily
-file, "snapshot" for a reference list fetched whole, or a symbol and
-adjustment for Alpaca's per-symbol bars. A build reads the newest manifest of
-each period.
+file, "snapshot" for a reference list fetched whole, a month for one fetched
+by month, or a symbol and adjustment for Alpaca's per-symbol bars. A build
+reads the newest manifest of each period.
 """
 
-import argparse
-import fcntl
 import hashlib
 import json
-import os
 import re
-import sys
-import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
-from uuid import uuid4
+from typing import Any, Literal
+from urllib.parse import urlencode
 
-import httpx
-from pydantic import Field, HttpUrl
+from pydantic import Field, HttpUrl, model_validator
 
-from quantflux_research.registry import Source, load_catalog
-from quantflux_research.store import VERSION_PATTERN, RawPayload, lake_root, publish
+from quantflux_research import store
+from quantflux_research.registry import (
+    AdapterType,
+    Get,
+    Request,
+    Scope,
+    Source,
+    Strict,
+    register,
+)
+from quantflux_research.store import (
+    VERSION_PATTERN,
+    RawFetch,
+    RawPayload,
+    new_version,
+    publish,
+    save_manifest,
+)
 
 MAX_PAGES = 500
-RETRIES_ON_429 = 3
-RATE_LIMIT_PAUSE = 61.0
+ACCEPT = {"Accept": "application/json", "Accept-Encoding": "identity"}
 
 
 class JsonFile(RawPayload):
@@ -47,100 +56,26 @@ class JsonFile(RawPayload):
     records: int = Field(ge=0)
 
 
-def _headers(source: Source) -> dict[str, str]:
-    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
-    if source.adapter == "massive":
-        key = os.environ.get("QUANTFLUX_MASSIVE_API_KEY")
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-    elif source.adapter == "alpaca":
-        key_id = os.environ.get("QUANTFLUX_ALPACA_KEY_ID")
-        secret = os.environ.get("QUANTFLUX_ALPACA_SECRET_KEY")
-        if key_id and secret:
-            headers["APCA-API-KEY-ID"] = key_id
-            headers["APCA-API-SECRET-KEY"] = secret
-    return headers
-
-
-def _wait(source: Source, started: float) -> None:
-    interval = max(1 / source.requests_per_second, source.min_interval_seconds)
-    time.sleep(max(0.0, interval - (time.monotonic() - started)))
-
-
-def fetch_page(
-    root: Path, source: Source, url: str, client: httpx.Client
-) -> tuple[bytes, datetime]:
-    """One page, size- and time-bounded, paced per host across local workers."""
-    parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname != source.host or parts.port:
-        raise ValueError("Refusing a URL off the catalog host")
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / f".{source.host}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        for _ in range(RETRIES_ON_429 + 1):
-            started = time.monotonic()
-            try:
-                raw = _get(source, url, client, started)
-            finally:
-                _wait(source, started)
-            if raw is not None:
-                return raw, datetime.now(UTC)
-            time.sleep(RATE_LIMIT_PAUSE)
-    raise ValueError(f"{source.host} kept refusing: rate limited")
-
-
-def _get(
-    source: Source, url: str, client: httpx.Client, started: float
-) -> bytes | None:
-    """The body, or None on 429."""
-    with client.stream(
-        "GET", url, headers=_headers(source), follow_redirects=False
-    ) as res:
-        if res.status_code == 429:
-            return None
-        if res.status_code != 200:
-            path = urlsplit(url).path
-            raise ValueError(f"{source.host} answered {res.status_code} for {path}")
-        raw = bytearray()
-        for chunk in res.iter_raw():
-            raw.extend(chunk)
-            if len(raw) > source.max_bytes:
-                raise ValueError("Response exceeded the size limit")
-            if time.monotonic() - started > source.max_seconds:
-                raise ValueError("Response exceeded the download deadline")
-        return bytes(raw)
-
-
-def _strip_key(url: str) -> str:
-    """Drop any apiKey a vendor echoes back in a next-page link."""
-    parts = urlsplit(url)
-    query = "&".join(
-        p for p in parts.query.split("&") if p and not p.lower().startswith("apikey=")
-    )
-    return parts._replace(query=query).geturl()
+def _body(source: Source, raw: bytes) -> dict:
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError:
+        raise ValueError(f"{source.host} sent a page that is not JSON") from None
+    if not isinstance(body, dict):
+        raise ValueError(f"{source.host} sent an unexpected page")
+    return body
 
 
 def fetch_all(
-    root: Path,
-    source: Source,
-    url: str,
-    client: httpx.Client,
-    next_link: Callable[[dict, str], str | None],
-) -> list[tuple[str, bytes, datetime]]:
-    pages = []
+    source: Source, url: str, get: Get, next_link: Callable[[dict], str | None]
+) -> list[RawFetch]:
+    """Every page from `url` on. Each is saved before it is read for its link."""
+    pages: list[RawFetch] = []
     while url:
         if len(pages) >= MAX_PAGES:
             raise ValueError("Too many pages; narrow the request")
-        raw, retrieved_at = fetch_page(root, source, url, client)
-        try:
-            body = json.loads(raw)
-        except json.JSONDecodeError:
-            raise ValueError(f"{source.host} sent a page that is not JSON") from None
-        if not isinstance(body, dict):
-            raise ValueError(f"{source.host} sent an unexpected page")
-        pages.append((url, raw, retrieved_at))
-        following = next_link(body, url)
-        url = _strip_key(following) if following else ""
+        pages.append(get(url))
+        url = next_link(_body(source, pages[-1].content)) or ""
     return pages
 
 
@@ -161,41 +96,27 @@ def save(
             )
         )
     first = payloads[0]
-    version = f"{first.retrieved_at:%Y%m%d%H%M%S%f}-{uuid4().hex}"
     entry = JsonFile(
         source_url=first.source_url,
         retrieved_at=first.retrieved_at,
         raw_sha256=first.raw_sha256,
         period=period,
-        dataset_version=version,
+        dataset_version=new_version(first.retrieved_at),
         pages=tuple(payloads),
         records=records,
     )
-    publish(
-        root / "manifests" / source.id / f"{version}.json",
-        entry.model_dump_json().encode(),
-    )
-    return entry
+    return save_manifest(root, source.id, entry)
+
+
+def _accept(
+    root: Path, source: Source, period: str, fetches: list[RawFetch], records: int
+) -> JsonFile:
+    pages = [(f.url, f.content, f.retrieved_at) for f in fetches]
+    return save(root, source, period, pages, records)
 
 
 def newest_per_period(root: Path, source_id: str) -> list[JsonFile]:
-    newest: dict[str, JsonFile] = {}
-    for path in sorted((root / "manifests" / source_id).glob("*.json")):
-        entry = JsonFile.model_validate_json(path.read_bytes())
-        if entry.dataset_version != path.stem:
-            raise ValueError("Manifest version does not match its filename")
-        newest[entry.period] = entry
-    return [newest[period] for period in sorted(newest)]
-
-
-def file_by_version(root: Path, source_id: str, dataset_version: str) -> JsonFile:
-    if not re.fullmatch(VERSION_PATTERN, dataset_version):
-        raise ValueError("Not a dataset version")
-    path = root / "manifests" / source_id / f"{dataset_version}.json"
-    entry = JsonFile.model_validate_json(path.read_bytes())
-    if entry.dataset_version != dataset_version:
-        raise ValueError("Manifest version does not match its filename")
-    return entry
+    return store.newest_per_period(root, source_id, JsonFile)
 
 
 def _results(body: dict, key: str) -> list:
@@ -208,45 +129,58 @@ def _results(body: dict, key: str) -> list:
 # Massive -----------------------------------------------------------------
 
 
-def _massive_next(body: dict, _: str) -> str | None:
+class MassiveConfig(Strict):
+    """What one load of a Massive source is, and how its endpoint is filled.
+
+    day: one trading date's whole-market file ({day}). month: a reference list
+    by month ({start}, {end}), from `since`. snapshot: a reference list whole.
+    """
+
+    period: Literal["day", "month", "snapshot"]
+    since: date | None = None
+
+    @model_validator(mode="after")
+    def month_has_a_start(self) -> "MassiveConfig":
+        if (self.period == "month") != (self.since is not None):
+            raise ValueError("A monthly source, and only one, declares `since`")
+        return self
+
+
+def _massive_request(source: Source, env: Mapping[str, str]) -> Request:
+    key = env.get("QUANTFLUX_MASSIVE_API_KEY")
+    auth = {"Authorization": f"Bearer {key}"} if key else {}
+    return Request(headers=ACCEPT | auth)
+
+
+def _massive_next(body: dict) -> str | None:
     link = body.get("next_url")
     return link if isinstance(link, str) else None
 
 
-def ingest_massive_daily(
-    root: Path, source: Source, day: date, client: httpx.Client
-) -> JsonFile:
-    """Every US stock's unadjusted bar for one trading day."""
-    url = source.endpoint_template.replace("{day}", day.isoformat())
-    pages = fetch_all(root, source, url, client, lambda body, u: None)
-    body = json.loads(pages[0][1])
-    if body.get("adjusted") is not False:
-        raise ValueError(
-            "Massive sent adjusted bars; the raw store keeps them unadjusted"
-        )
-    return save(root, source, day.isoformat(), pages, len(_results(body, "results")))
+def is_weekday(day: date) -> bool:
+    return day.weekday() < 5
 
 
-def ingest_massive_reference(
-    root: Path, source: Source, client: httpx.Client, month: date | None = None
-) -> JsonFile:
-    """A reference list, every page: whole as "snapshot", or one month's dates.
+def days_due(
+    start: date,
+    end: date,
+    records: Mapping[str, int],
+    is_session: Callable[[date], bool] = is_weekday,
+) -> list[date]:
+    """The trading days from `start` to `end` still to fetch.
 
-    A monthly endpoint has {start} and {end}; the file's period is YYYY-MM.
+    `records` is how many bars the newest accepted file of each day holds. A
+    session with no file is due, and so is one whose file is empty: it was
+    fetched before the vendor had the day. A day the exchange was closed is
+    never due.
     """
-    url = source.endpoint_template
-    period = "snapshot"
-    if month is not None:
-        first, last = month_bounds(month)
-        url = url.replace("{start}", first.isoformat()).replace(
-            "{end}", last.isoformat()
-        )
-        period = f"{first:%Y-%m}"
-    if "{" in url:
-        raise ValueError(f"{source.id} needs a month to fill its endpoint")
-    pages = fetch_all(root, source, url, client, _massive_next)
-    count = sum(len(_results(json.loads(raw), "results")) for _, raw, _ in pages)
-    return save(root, source, period, pages, count)
+    due = []
+    day = start
+    while day <= end:
+        if is_session(day) and not records.get(day.isoformat()):
+            due.append(day)
+        day += timedelta(days=1)
+    return due
 
 
 def month_bounds(day: date) -> tuple[date, date]:
@@ -277,109 +211,163 @@ def months_due(
     return due
 
 
+def _massive_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+    config = source.source
+    if config.period == "snapshot":
+        return [{"period": "snapshot"}]
+    if config.period == "month":
+        # Three months ahead, for dividends already declared.
+        now = datetime.now(UTC)
+        ahead = month_bounds(now.date())[1] + timedelta(days=62)
+        since = asked.since or config.since
+        months = months_due(root, source.id, since, ahead, now)
+        return [{"period": f"{month:%Y-%m}"} for month in months]
+    if asked.start is None or asked.end is None:
+        raise ValueError(f"{source.id} needs --start and --end")
+    have = {e.period: e.records for e in newest_per_period(root, source.id)}
+    due = days_due(asked.start, asked.end, have)
+    return [{"period": day.isoformat()} for day in due]
+
+
+def _massive_url(source: Source, period: str) -> str:
+    config = source.source
+    url = source.endpoint_template
+    if config.period == "day":
+        url = url.replace("{day}", date.fromisoformat(period).isoformat())
+    elif config.period == "month":
+        first, last = month_bounds(date.fromisoformat(period + "-01"))
+        url = url.replace("{start}", first.isoformat())
+        url = url.replace("{end}", last.isoformat())
+    elif period != "snapshot":
+        raise ValueError(f"{source.id} is fetched whole, as snapshot")
+    if "{" in url:
+        raise ValueError(f"{source.id} has an endpoint field its period cannot fill")
+    return url
+
+
+def _massive_pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+    url = _massive_url(source, scope["period"])
+    if source.source.period == "day":
+        return [get(url)]
+    return fetch_all(source, url, get, _massive_next)
+
+
+def _unadjusted(body: dict) -> None:
+    if body.get("adjusted") is not False:
+        raise ValueError(
+            "Massive sent adjusted bars; the raw store keeps them unadjusted"
+        )
+
+
+def _massive_accept(
+    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
+) -> JsonFile:
+    bodies = [_body(source, f.content) for f in fetches]
+    if source.source.period == "day":
+        _unadjusted(bodies[0])
+    count = sum(len(_results(body, "results")) for body in bodies)
+    return _accept(root, source, scope["period"], fetches, count)
+
+
+register(
+    AdapterType(
+        name="massive",
+        config_model=MassiveConfig,
+        manifest=JsonFile,
+        request=_massive_request,
+        jobs=_massive_jobs,
+        pages=_massive_pages,
+        accept=_massive_accept,
+        expected=lambda source: 1 if source.source.period == "day" else None,
+    )
+)
+
+
 # Alpaca ------------------------------------------------------------------
 
 
 SYMBOL = re.compile(r"^[A-Z][A-Z0-9.]{0,9}$")
 
 
-def ingest_alpaca_bars(
-    root: Path,
-    source: Source,
-    symbol: str,
-    start: date,
-    end: date,
-    adjustment: str,
-    client: httpx.Client,
-) -> JsonFile:
-    """One symbol's daily bars, every page, as one fetch."""
-    if not SYMBOL.fullmatch(symbol):
+class AlpacaConfig(Strict):
+    """Per-symbol daily bars; `since` is where the history starts."""
+
+    since: date
+
+
+def _alpaca_request(source: Source, env: Mapping[str, str]) -> Request:
+    key_id = env.get("QUANTFLUX_ALPACA_KEY_ID")
+    secret = env.get("QUANTFLUX_ALPACA_SECRET_KEY")
+    auth = {}
+    if key_id and secret:
+        auth = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
+    return Request(headers=ACCEPT | auth)
+
+
+def _alpaca_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+    """Each symbol twice: unadjusted (raw) and adjusted (all)."""
+    if not asked.items:
+        raise ValueError(f"{source.id} needs symbols")
+    start = asked.start or source.source.since
+    end = asked.end or date.today() - timedelta(days=1)
+    return [
+        {
+            "symbol": symbol.upper(),
+            "adjustment": adjustment,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+        }
+        for symbol in asked.items
+        for adjustment in ("raw", "all")
+    ]
+
+
+def _alpaca_pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+    """One symbol's daily bars, every page."""
+    if not SYMBOL.fullmatch(scope["symbol"]):
         raise ValueError("Not a symbol")
-    if adjustment not in ("raw", "all"):
+    if scope["adjustment"] not in ("raw", "all"):
         raise ValueError("adjustment is raw or all")
     query = {
         "timeframe": "1Day",
-        "start": start.isoformat(),
-        "end": end.isoformat(),
-        "adjustment": adjustment,
+        "start": date.fromisoformat(scope["start"]).isoformat(),
+        "end": date.fromisoformat(scope["end"]).isoformat(),
+        "adjustment": scope["adjustment"],
         "feed": "sip",
         "limit": "10000",
     }
-    base = source.endpoint_template.replace("{symbol}", symbol)
+    base = source.endpoint_template.replace("{symbol}", scope["symbol"])
 
-    def following(body: dict, url: str) -> str | None:
+    def following(body: dict) -> str | None:
         token = body.get("next_page_token")
         if not isinstance(token, str) or not token:
             return None
         return f"{base}?{urlencode({**query, 'page_token': token})}"
 
-    pages = fetch_all(root, source, f"{base}?{urlencode(query)}", client, following)
+    return fetch_all(source, f"{base}?{urlencode(query)}", get, following)
+
+
+def _alpaca_accept(
+    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
+) -> JsonFile:
     count = 0
-    for _, raw, _ in pages:
-        body = json.loads(raw)
-        if body.get("symbol") != symbol:
+    for fetch in fetches:
+        body = _body(source, fetch.content)
+        if body.get("symbol") != scope["symbol"]:
             raise ValueError("Alpaca answered for another symbol")
         count += len(_results(body, "bars"))
-    return save(root, source, f"{symbol}-{adjustment}", pages, count)
+    period = f"{scope['symbol']}-{scope['adjustment']}"
+    return _accept(root, source, period, fetches, count)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    daily = sub.add_parser("massive-daily", help="Whole-market daily files")
-    daily.add_argument("start", type=date.fromisoformat)
-    daily.add_argument("end", type=date.fromisoformat)
-    reference = sub.add_parser("massive-reference", help="Splits and dividends")
-    reference.add_argument("--since", type=date.fromisoformat, default=date(2024, 1, 1))
-    bars = sub.add_parser("alpaca-bars", help="Per-symbol daily bars")
-    bars.add_argument("symbols", nargs="+")
-    bars.add_argument("--start", type=date.fromisoformat, default=date(2016, 1, 1))
-    bars.add_argument("--end", type=date.fromisoformat)
-    args = parser.parse_args()
-    catalog = load_catalog()
-    root = lake_root()
-    try:
-        with httpx.Client(timeout=60) as client:
-            if args.command == "massive-daily":
-                have = {
-                    e.period for e in newest_per_period(root, "massive-stocks-daily")
-                }
-                day = args.start
-                while day <= args.end:
-                    if day.weekday() < 5 and day.isoformat() not in have:
-                        entry = ingest_massive_daily(
-                            root, catalog["massive-stocks-daily"], day, client
-                        )
-                        print(f"{day} {entry.records} bars")
-                    day += timedelta(days=1)
-            elif args.command == "massive-reference":
-                entry = ingest_massive_reference(
-                    root, catalog["massive-splits"], client
-                )
-                print(
-                    f"massive-splits: {entry.records} rows in {len(entry.pages)} pages"
-                )
-                # Dividends: one ex-date month per file, three months ahead for
-                # those already declared; each month is saved as it arrives.
-                now = datetime.now(UTC)
-                ahead = month_bounds(now.date())[1] + timedelta(days=62)
-                source = catalog["massive-dividends"]
-                for month in months_due(root, source.id, args.since, ahead, now):
-                    entry = ingest_massive_reference(root, source, client, month)
-                    print(f"massive-dividends {entry.period}: {entry.records} rows")
-            else:
-                end = args.end or date.today() - timedelta(days=1)
-                for symbol in args.symbols:
-                    for adjustment in ("raw", "all"):
-                        entry = ingest_alpaca_bars(
-                            root,
-                            catalog["alpaca-stocks-daily"],
-                            symbol.upper(),
-                            args.start,
-                            end,
-                            adjustment,
-                            client,
-                        )
-                        print(f"{symbol} {adjustment}: {entry.records} bars")
-    except (httpx.HTTPError, OSError, ValueError) as exc:
-        sys.exit(f"Price refresh failed: {exc}")
+register(
+    AdapterType(
+        name="alpaca",
+        config_model=AlpacaConfig,
+        manifest=JsonFile,
+        request=_alpaca_request,
+        jobs=_alpaca_jobs,
+        pages=_alpaca_pages,
+        accept=_alpaca_accept,
+    )
+)

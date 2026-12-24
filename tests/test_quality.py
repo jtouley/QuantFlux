@@ -15,7 +15,7 @@ import pytest
 import yaml
 from test_prices import NOW, bar_start_ms, grouped, price_lake, respond
 
-from quantflux_research import vendor_json
+from quantflux_research import fetch, ingest
 from quantflux_research.build import BuildFailed, BuildManifest, build, latest_build
 from quantflux_research.contracts import Contract, Quality, load_contracts
 from quantflux_research.products import load_products
@@ -321,17 +321,17 @@ def test_a_mart_has_exactly_one_product(tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(vendor_json, "_wait", lambda source, started: None)
+    monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
 
 
 def _add_day(root: Path, day: date, high: float, low: float) -> None:
     body = json.loads(grouped(0))
     for row in body["results"]:
         row.update(t=bar_start_ms(day), h=high, l=low, o=low, c=low, vw=low)
-    vendor_json.ingest_massive_daily(
+    ingest.load(
         root,
         load_catalog()["massive-stocks-daily"],
-        day,
+        {"period": day.isoformat()},
         respond({"/v2/": json.dumps(body).encode()}),
     )
 

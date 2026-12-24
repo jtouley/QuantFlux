@@ -4,6 +4,9 @@ source_url: https://massive.com/docs/rest/stocks/corporate-actions/dividends
 endpoint_template: https://api.massive.com/v3/reference/dividends?ex_dividend_date.gte={start}&ex_dividend_date.lte={end}&limit=1000&order=asc&sort=ex_dividend_date
 host: api.massive.com
 adapter: massive
+source:
+  period: month
+  since: 2024-01-01
 access: private
 raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service

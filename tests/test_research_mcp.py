@@ -6,11 +6,12 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+from ingest_fixtures import SEC_ENV
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from quantflux_research import ingest
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec import ingest
 from quantflux_research.store import SOURCE_ID, SUBMISSIONS_ID
 
 
@@ -131,19 +132,19 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
 
                 with httpx.Client(transport=httpx.MockTransport(respond)) as client:
                     root = tmp_path / "lake"
-                    snapshot = ingest(
+                    snapshot = ingest.load(
                         root,
                         load_catalog()[SOURCE_ID],
-                        "123",
-                        "QuantFlux qa@example.com",
+                        {"cik": "123"},
                         client,
+                        env=SEC_ENV,
                     )
-                    ingest(
+                    ingest.load(
                         root,
                         load_catalog()[SOURCE_ID],
-                        "123",
-                        "QuantFlux qa@example.com",
+                        {"cik": "123"},
                         client,
+                        env=SEC_ENV,
                     )
 
                 digest = hashlib.sha256(raw).hexdigest()
@@ -180,12 +181,12 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 assert missing.isError
 
                 with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-                    filing_snapshot = ingest(
+                    filing_snapshot = ingest.load(
                         root,
                         load_catalog()[SUBMISSIONS_ID],
-                        "123",
-                        "QuantFlux qa@example.com",
+                        {"cik": "123"},
                         client,
+                        env=SEC_ENV,
                     )
 
                 result = await session.call_tool("get_fundamentals", request)

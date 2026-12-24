@@ -9,7 +9,6 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, HttpUrl
 
-from quantflux_research import vendor_json
 from quantflux_research.backtest import (
     Backtester,
     BacktestReport,
@@ -19,7 +18,6 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.evaluate import EvaluationReport, Request
 from quantflux_research.evaluate import run as run_evaluation
-from quantflux_research.fred import SeriesSnapshot, latest_series, series_by_version
 from quantflux_research.fundamentals import (
     FundamentalsResult,
     Revision,
@@ -27,19 +25,9 @@ from quantflux_research.fundamentals import (
 )
 from quantflux_research.query import MetricResult, load_metrics, run_metric
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
-from quantflux_research.registry import Source, load_catalog
+from quantflux_research.registry import Source, adapter_type, load_catalog
 from quantflux_research.results import record_result
-from quantflux_research.sec_datasets import (
-    DatasetFile,
-    file_by_version,
-    newest_per_period,
-)
-from quantflux_research.store import (
-    Snapshot,
-    lake_root,
-    latest_snapshot,
-    snapshot_by_version,
-)
+from quantflux_research.store import lake_root, manifest_by_version, manifests
 
 
 class DatasetDescription(BaseModel):
@@ -70,38 +58,20 @@ def create_server(root: Path | None = None) -> FastMCP:
         source = sources.get(source_id)
         if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        if source.adapter in ("sec_dataset", "massive", "alpaca"):
-            files: list[DatasetFile] | list[vendor_json.JsonFile]
-            if source.adapter == "sec_dataset":
-                files = newest_per_period(root, source_id)
-            else:
-                files = vendor_json.newest_per_period(root, source_id)
-            if not files:
-                return DatasetDescription(source=source)
-            newest = max(files, key=lambda f: f.dataset_version)
-            return DatasetDescription(
-                source=source,
-                loaded=True,
-                retrieved_at=newest.retrieved_at,
-                raw_sha256=newest.raw_sha256,
-                dataset_version=newest.dataset_version,
-                snapshot_url=newest.source_url,
-                periods=[f.period for f in files],
-            )
-        if source.adapter == "fred":
-            snapshot = latest_series(root, source_id, datetime.now(UTC))
-        else:
-            snapshot = latest_snapshot(root, source_id)
-        if snapshot is None:
+        loads = list(manifests(root, source_id, adapter_type(source).manifest))
+        if not loads:
             return DatasetDescription(source=source)
+        newest = loads[-1]
+        periods = {load.period for load in loads if hasattr(load, "period")}
         return DatasetDescription(
             source=source,
             loaded=True,
-            retrieved_at=snapshot.retrieved_at,
-            raw_sha256=snapshot.raw_sha256,
-            dataset_version=snapshot.dataset_version,
-            snapshot_url=snapshot.source_url,
-            cik=getattr(snapshot, "cik", None),
+            retrieved_at=newest.retrieved_at,
+            raw_sha256=newest.raw_sha256,
+            dataset_version=newest.dataset_version,
+            snapshot_url=newest.source_url,
+            cik=getattr(newest, "cik", None),
+            periods=sorted(periods) or None,
         )
 
     @server.tool(annotations=read_only)
@@ -112,19 +82,12 @@ def create_server(root: Path | None = None) -> FastMCP:
     @server.tool(annotations=read_only)
     def get_provenance(source_id: str, dataset_version: str) -> dict[str, Any]:
         """Look up an immutable manifest by catalog source ID and dataset version."""
-        if source_id not in sources:
+        source = sources.get(source_id)
+        if source is None:
             raise ValueError("Unknown source ID. Call list_sources for available IDs.")
-        manifest: Snapshot | SeriesSnapshot | DatasetFile | vendor_json.JsonFile
-        adapter = sources[source_id].adapter
-        if adapter == "sec_dataset":
-            manifest = file_by_version(root, source_id, dataset_version)
-        elif adapter in ("massive", "alpaca"):
-            # A manifest names URLs, times and hashes only, never the prices.
-            manifest = vendor_json.file_by_version(root, source_id, dataset_version)
-        elif adapter == "fred":
-            manifest = series_by_version(root, source_id, dataset_version)
-        else:
-            manifest = snapshot_by_version(root, source_id, dataset_version)
+        # A manifest names URLs, times and hashes only, never the data.
+        model = adapter_type(source).manifest
+        manifest = manifest_by_version(root, source_id, dataset_version, model)
         return manifest.model_dump(mode="json")
 
     @server.tool(annotations=read_only)

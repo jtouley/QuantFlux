@@ -7,7 +7,6 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 import pytest
 import yaml
 from dataset_fixtures import CUSIP, form345, store, synthetic_lake, tsv, zipped
@@ -23,7 +22,7 @@ from quantflux_research.query import (
     upstream_sources,
 )
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec_datasets import check_archive, listed_files
+from quantflux_research.sec_datasets import check_archive, links
 from quantflux_research.server import create_server
 from quantflux_research.transform_gen import Resolver, generate, model_sql, sync
 
@@ -154,7 +153,7 @@ def test_contracts_name_their_sources() -> None:
             assert adapter in ("sec_dataset", "massive")
 
 
-def test_index_links_are_checked(tmp_path: Path) -> None:
+def test_index_links_are_checked() -> None:
     source = load_catalog()["sec-insider-transactions"]
     pages = {
         "good": (
@@ -165,27 +164,19 @@ def test_index_links_are_checked(tmp_path: Path) -> None:
         "outside": '<a href="/data/2026q3_form345.zip">x</a>',
     }
     for name, page in pages.items():
-        client = httpx.Client(
-            transport=httpx.MockTransport(
-                lambda r, p=page: httpx.Response(
-                    200, stream=httpx.ByteStream(p.encode())
-                )
-            )
-        )
         if name == "good":
-            found = listed_files(tmp_path, source, AGENT, client)
+            found = links(source, page.encode())
             assert list(found) == ["2026q3_form345.zip"]
-            assert found["2026q3_form345.zip"].host == "www.sec.gov"
+            assert found["2026q3_form345.zip"].startswith("https://www.sec.gov/files/")
         else:
             with pytest.raises(ValueError):
-                listed_files(tmp_path, source, AGENT, client)
+                links(source, page.encode())
 
 
 def test_13f_files_have_two_names() -> None:
     import re
 
-    pattern = load_catalog()["sec-form13f"].file_pattern
-    assert pattern is not None
+    pattern = load_catalog()["sec-form13f"].source.file_pattern
     for name in ("2013q2_form13f.zip", "01jun2026-31aug2026_form13f.zip"):
         assert re.fullmatch(pattern, name)
     assert not re.fullmatch(pattern, "2013q5_form13f.zip")

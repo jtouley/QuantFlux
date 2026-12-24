@@ -1,25 +1,101 @@
-"""Load packaged source declarations. Catalog metadata is independent of lake state."""
+"""Load packaged source declarations, and the adapter types that read them.
 
+Catalog metadata is independent of lake state. Every source is read by one
+registered adapter type; what differs between two sources of a type is their
+catalog entry, whose `source:` block holds the type's own settings.
+
+The registration is ported from health-data-registry's adapters/__init__.py.
+"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from importlib import import_module
 from importlib.resources import files
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SerializeAsAny,
+    WithJsonSchema,
+    model_validator,
+)
+
+from quantflux_research.store import RawFetch, RawPayload
+
+# The modules that register an adapter type when imported.
+ADAPTER_MODULES = ("sec", "sec_datasets", "fred", "vendor_json")
+
+Scope = dict[str, str]  # what one load asks for: a period, a CIK, a symbol
+Get = Callable[[str], RawFetch]
 
 
-class Source(BaseModel):
+class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+
+class Request(Strict):
+    """What every request of a source carries besides its URL.
+
+    `secret` holds query parameters added to the request only, never recorded.
+    """
+
+    headers: dict[str, str]
+    secret: dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class AdapterType:
+    """One adapter type: its config, and how a load is fetched then accepted."""
+
+    name: str
+    config_model: type[Strict]
+    # What an accepted load writes under manifests/<source>/.
+    manifest: type[RawPayload]
+    # Headers and keys, from the environment. Refuses a missing required one.
+    request: Callable[["Source", Mapping[str, str]], Request]
+    # The loads a run is asked for (ingest.Asked), as scopes, given the lake.
+    jobs: Callable[["Source", Path, Any], list[Scope]]
+    # Fetch every response of one load. Reads a page only to find the next.
+    pages: Callable[["Source", Scope, Get], list[RawFetch]]
+    # Check one load's saved responses, then write its manifest.
+    accept: Callable[[Path, "Source", Scope, list[RawFetch]], RawPayload]
+    # How many responses one load is, where that is known before the first.
+    expected: Callable[["Source"], int | None] = lambda _source: None
+    # File names the publisher's index lists (--list), where the type has one.
+    listing: Callable[["Source", Get], list[str]] | None = None
+
+
+TYPES: dict[str, AdapterType] = {}
+
+
+def register(kind: AdapterType) -> AdapterType:
+    if kind.name in TYPES:
+        raise ValueError(f"adapter type {kind.name} is registered twice")
+    TYPES[kind.name] = kind
+    return kind
+
+
+def _types() -> dict[str, AdapterType]:
+    for module in ADAPTER_MODULES:
+        import_module(f"quantflux_research.{module}")
+    return TYPES
+
+
+class Source(Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]+$")
     title: str = Field(min_length=1)
     source_url: HttpUrl
     endpoint_template: str
     host: str
-    adapter: Literal["https_json", "fred", "sec_dataset", "massive", "alpaca"]
+    adapter: str
+    # The adapter type's own settings, checked by its config model.
+    source: Annotated[SerializeAsAny[Strict], WithJsonSchema({"type": "object"})]
     access: Literal["public", "private"]
-    series_id: str | None = Field(default=None, pattern=r"^[A-Z0-9]{1,32}$")
-    # sec_dataset: the index page lists the files; file_pattern picks them out.
-    file_pattern: str | None = None
     max_bytes: int = Field(default=32 * 1024 * 1024, gt=0, le=512 * 1024 * 1024)
     max_seconds: int = Field(default=60, gt=0, le=1800)
     # Seconds between requests to this host from this lake, on top of
@@ -36,6 +112,19 @@ class Source(BaseModel):
     row_grain: str = Field(min_length=1)
     caveats: tuple[str, ...] = Field(min_length=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_source_block(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        kind = _types().get(str(data.get("adapter")))
+        if kind is None:
+            raise ValueError(f"No adapter type is named {data.get('adapter')!r}")
+        block = data.get("source") or {}
+        if not isinstance(block, kind.config_model):
+            block = kind.config_model.model_validate(block)
+        return {**data, "source": block}
+
     @model_validator(mode="after")
     def validate_endpoint(self) -> "Source":
         endpoint = HttpUrl(self.endpoint_template)
@@ -43,11 +132,11 @@ class Source(BaseModel):
             raise ValueError("Endpoint must use HTTPS and match the declared host")
         if endpoint.username or endpoint.password or endpoint.port != 443:
             raise ValueError("Endpoint must use standard HTTPS without credentials")
-        if (self.adapter == "fred") != (self.series_id is not None):
-            raise ValueError("FRED sources, and only FRED sources, name a series")
-        if (self.adapter == "sec_dataset") != (self.file_pattern is not None):
-            raise ValueError("SEC data sets, and only they, declare a file pattern")
         return self
+
+
+def adapter_type(source: Source) -> AdapterType:
+    return _types()[source.adapter]
 
 
 def load_catalog() -> dict[str, Source]:

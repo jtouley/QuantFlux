@@ -4,6 +4,8 @@ source_url: https://massive.com/docs/rest/stocks/corporate-actions/splits
 endpoint_template: https://api.massive.com/v3/reference/splits?execution_date.gte=2024-01-01&limit=1000&order=asc&sort=execution_date
 host: api.massive.com
 adapter: massive
+source:
+  period: snapshot
 access: private
 raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service

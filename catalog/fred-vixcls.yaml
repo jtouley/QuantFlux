@@ -4,7 +4,9 @@ source_url: https://fred.stlouisfed.org/series/VIXCLS
 endpoint_template: https://api.stlouisfed.org/fred/series/observations?series_id=VIXCLS&file_type=json
 host: api.stlouisfed.org
 adapter: fred
-series_id: VIXCLS
+source:
+  series_id: VIXCLS
+max_bytes: 16777216
 access: private
 license_url: https://fred.stlouisfed.org/legal/
 requests_per_second: 2

@@ -4,6 +4,8 @@ source_url: https://massive.com/docs/rest/stocks/aggregates/daily-market-summary
 endpoint_template: https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}?adjusted=false
 host: api.massive.com
 adapter: massive
+source:
+  period: day
 access: private
 raw_to_model: true
 license_url: https://massive.com/legal/market-data-terms-of-service

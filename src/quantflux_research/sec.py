@@ -1,27 +1,24 @@
-"""Fetch SEC Company Facts or Submissions into the local raw lake."""
+"""SEC Company Facts and Submissions, one document per CIK: the adapter type."""
 
-import argparse
-import fcntl
 import json
-import os
 import re
-import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
-import httpx
 from pydantic import HttpUrl
 
-from quantflux_research.registry import Source, load_catalog
-from quantflux_research.store import (
-    SOURCE_ID,
-    SUBMISSIONS_ID,
-    RawPayload,
-    Snapshot,
-    lake_root,
-    save_archive,
-    save_snapshot,
+from quantflux_research.registry import (
+    AdapterType,
+    Get,
+    Request,
+    Scope,
+    Source,
+    Strict,
+    register,
 )
+from quantflux_research.store import RawFetch, RawPayload, Snapshot, save_snapshot
 
 _CONTACT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 
@@ -41,23 +38,66 @@ def check_user_agent(user_agent: str) -> None:
         raise ValueError("Set QUANTFLUX_SEC_USER_AGENT with a name and contact email")
 
 
-def ingest(
-    root: Path, source: Source, cik: str, user_agent: str, client: httpx.Client
-) -> Snapshot:
-    cik = normalize_cik(cik)
-    if source.id not in (SOURCE_ID, SUBMISSIONS_ID):
-        raise ValueError("Unsupported SEC dataset")
-    check_user_agent(user_agent)
+class HttpsJsonConfig(Strict):
+    """Which SEC document per CIK. Submissions also lists older archives."""
 
-    url = HttpUrl(source.endpoint_template.format(cik=cik))
-    if url.scheme != "https" or url.host != source.host:
-        raise ValueError("SEC endpoint does not match the catalog host")
-    raw, retrieved_at = _fetch(root, source, url, user_agent, client)
-    archives: list[RawPayload] = []
+    document: Literal["companyfacts", "submissions"]
+
+
+def sec_request(source: Source, env: Mapping[str, str]) -> Request:
+    user_agent = env.get("QUANTFLUX_SEC_USER_AGENT", "")
+    check_user_agent(user_agent)
+    return Request(headers={"User-Agent": user_agent, "Accept-Encoding": "identity"})
+
+
+def _jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+    if not asked.items:
+        raise ValueError(f"{source.id} needs one or more CIKs")
+    return [{"cik": normalize_cik(cik)} for cik in asked.items]
+
+
+def _object(raw: bytes) -> dict:
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError("Expected an SEC JSON object")
-    if source.id == SOURCE_ID:
+    return payload
+
+
+def _archive_names(payload: dict, cik: str) -> list[str]:
+    filings = payload.get("filings")
+    entries = filings.get("files", []) if isinstance(filings, dict) else []
+    if not isinstance(entries, list):
+        raise ValueError("Invalid SEC Submissions archive index")
+    filenames: list[str] = []
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(
+            rf"CIK{cik}-submissions-[0-9]+\.json", name
+        ):
+            raise ValueError("Invalid SEC Submissions archive filename")
+        if name in filenames:
+            raise ValueError("Duplicate SEC Submissions archive filename")
+        filenames.append(name)
+    return filenames
+
+
+def _pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+    """The document, then each older archive a Submissions document lists."""
+    cik = normalize_cik(scope["cik"])
+    fetches = [get(source.endpoint_template.format(cik=cik))]
+    if source.source.document == "submissions":
+        for name in _archive_names(_object(fetches[0].content), cik):
+            fetches.append(get(f"https://{source.host}/submissions/{name}"))
+    return fetches
+
+
+def _accept(
+    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
+) -> Snapshot:
+    cik = normalize_cik(scope["cik"])
+    main, older = fetches[0], fetches[1:]
+    payload = _object(main.content)
+    if source.source.document == "companyfacts":
         if type(payload.get("cik")) is not int or payload["cik"] != int(cik):
             raise ValueError("SEC Company Facts response has the wrong CIK")
         if not isinstance(payload.get("facts"), dict):
@@ -67,70 +107,39 @@ def ingest(
         if not isinstance(reported_cik, str) or normalize_cik(reported_cik) != cik:
             raise ValueError("SEC Submissions response has the wrong CIK")
         accepted = filing_acceptances(payload)
-        entries = payload["filings"].get("files", [])
-        if not isinstance(entries, list):
-            raise ValueError("Invalid SEC Submissions archive index")
-        filenames = []
-        for entry in entries:
-            name = entry.get("name") if isinstance(entry, dict) else None
-            if not isinstance(name, str) or not re.fullmatch(
-                rf"CIK{cik}-submissions-[0-9]+\.json", name
-            ):
-                raise ValueError("Invalid SEC Submissions archive filename")
-            if name in filenames:
-                raise ValueError("Duplicate SEC Submissions archive filename")
-            filenames.append(name)
-        for filename in filenames:
-            archive_url = HttpUrl(f"https://{source.host}/submissions/{filename}")
-            archive_raw, archive_time = _fetch(
-                root, source, archive_url, user_agent, client
-            )
-            merge_acceptances(accepted, acceptance_columns(json.loads(archive_raw)))
-            archives.append(save_archive(root, archive_url, archive_time, archive_raw))
-
+        if len(older) != len(_archive_names(payload, cik)):
+            raise ValueError("SEC Submissions archives are not all saved")
+        for archive in older:
+            merge_acceptances(accepted, acceptance_columns(json.loads(archive.content)))
+    archives = tuple(
+        RawPayload(
+            source_url=HttpUrl(f.url), retrieved_at=f.retrieved_at, raw_sha256=f.sha256
+        )
+        for f in older
+    )
     return save_snapshot(
-        root, cik, url, retrieved_at, raw, source_id=source.id, archives=tuple(archives)
+        root,
+        cik,
+        HttpUrl(main.url),
+        main.retrieved_at,
+        main.content,
+        source_id=source.id,
+        archives=archives,
     )
 
 
-def _fetch(
-    root: Path, source: Source, url: HttpUrl, user_agent: str, client: httpx.Client
-) -> tuple[bytes, datetime]:
-    headers = {"User-Agent": user_agent, "Accept-Encoding": "identity"}
-
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / ".sec-fetch.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        started = time.monotonic()
-        try:
-            with client.stream(
-                "GET", str(url), headers=headers, follow_redirects=False
-            ) as res:
-                res.raise_for_status()
-                if (
-                    res.headers.get("Content-Encoding", "identity").lower()
-                    != "identity"
-                ):
-                    raise ValueError("SEC returned an unexpected content encoding")
-                raw = bytearray()
-                for chunk in res.iter_raw():
-                    raw.extend(chunk)
-                    if len(raw) > source.max_bytes:
-                        raise ValueError("SEC response exceeded the size limit")
-                    if time.monotonic() - started > source.max_seconds:
-                        raise ValueError("SEC response exceeded the download deadline")
-                retrieved_at = datetime.now(UTC)
-        finally:
-            # Cap all local workers sharing this lake, including failed requests.
-            time.sleep(
-                max(
-                    0.0,
-                    1 / min(10, source.requests_per_second)
-                    - (time.monotonic() - started),
-                )
-            )
-
-    return bytes(raw), retrieved_at
+register(
+    AdapterType(
+        name="https_json",
+        config_model=HttpsJsonConfig,
+        manifest=Snapshot,
+        request=sec_request,
+        jobs=_jobs,
+        pages=_pages,
+        accept=_accept,
+        expected=lambda source: 1 if source.source.document == "companyfacts" else None,
+    )
+)
 
 
 def filing_acceptances(payload: dict) -> dict[str, datetime]:
@@ -174,26 +183,3 @@ def merge_acceptances(
     for accession, available_at in incoming.items():
         if target.setdefault(accession, available_at) != available_at:
             raise ValueError("Conflicting acceptance timestamps for an accession")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cik", help="SEC Central Index Key")
-    parser.add_argument(
-        "--dataset", choices=("companyfacts", "submissions"), default="companyfacts"
-    )
-    args = parser.parse_args()
-    source_id = SOURCE_ID if args.dataset == "companyfacts" else SUBMISSIONS_ID
-
-    try:
-        with httpx.Client(timeout=20) as client:
-            snapshot = ingest(
-                lake_root(),
-                load_catalog()[source_id],
-                args.cik,
-                os.environ.get("QUANTFLUX_SEC_USER_AGENT", ""),
-                client,
-            )
-    except (httpx.HTTPError, OSError, ValueError) as exc:
-        parser.exit(1, f"SEC refresh failed: {exc}\n")
-    print(snapshot.model_dump_json())

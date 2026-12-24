@@ -1,34 +1,47 @@
-"""Fetch SEC bulk data sets (insider transactions, Form 13F) into the raw lake.
+"""SEC bulk data sets (insider transactions, Form 13F): the adapter type.
 
 The SEC moves these files between directories, so the link is read from the
 SEC's own index page each time, never built from a template. Each file is one
 period: re-fetching a period adds a newer version of it; builds read the newest.
 """
 
-import argparse
 import hashlib
 import io
-import os
 import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin, urlsplit
-from uuid import uuid4
 
-import httpx
 from pydantic import Field, HttpUrl
 
-from quantflux_research.registry import Source, load_catalog
-from quantflux_research.sec import _fetch, check_user_agent
+from quantflux_research import store
+from quantflux_research.registry import (
+    AdapterType,
+    Get,
+    Scope,
+    Source,
+    Strict,
+    register,
+)
+from quantflux_research.sec import sec_request
 from quantflux_research.store import (
     VERSION_PATTERN,
+    RawFetch,
     RawPayload,
-    lake_root,
+    new_version,
     publish,
+    save_manifest,
 )
 
 _HREF = re.compile(r'href="([^"]+\.zip)"')
+
+
+class SecDatasetConfig(Strict):
+    """The index page lists the files; file_pattern picks them out."""
+
+    file_pattern: str
 
 
 class DatasetFile(RawPayload):
@@ -37,46 +50,60 @@ class DatasetFile(RawPayload):
     members: dict[str, int]
 
 
-def listed_files(
-    root: Path, source: Source, user_agent: str, client: httpx.Client
-) -> dict[str, HttpUrl]:
+def links(source: Source, page: bytes) -> dict[str, str]:
     """File name to URL for every matching file the index page links."""
-    if source.adapter != "sec_dataset" or source.file_pattern is None:
-        raise ValueError("Not an SEC data set source")
-    index = HttpUrl(source.endpoint_template)
-    page, _ = _fetch(root, source, index, user_agent, client)
-    files: dict[str, HttpUrl] = {}
+    files: dict[str, str] = {}
     for href in _HREF.findall(page.decode("utf-8", "replace")):
-        url = urljoin(str(index), href)
+        url = urljoin(source.endpoint_template, href)
         parts = urlsplit(url)
         name = parts.path.rsplit("/", 1)[-1]
-        if not re.fullmatch(source.file_pattern, name):
+        if not re.fullmatch(source.source.file_pattern, name):
             continue
         if parts.scheme != "https" or parts.hostname != source.host:
             raise ValueError("SEC index links a data set off the catalog host")
         if not parts.path.startswith("/files/") or parts.query or parts.fragment:
             raise ValueError("SEC index links a data set outside /files/")
-        if files.setdefault(name, HttpUrl(url)) != HttpUrl(url):
+        if files.setdefault(name, url) != url:
             raise ValueError(f"SEC index links {name} twice with different URLs")
     return files
 
 
-def ingest(
-    root: Path,
-    source: Source,
-    period: str,
-    user_agent: str,
-    client: httpx.Client,
-    required_members: dict[str, list[str]],
+def _listing(source: Source, get: Get) -> list[str]:
+    return sorted(links(source, get(source.endpoint_template).content))
+
+
+def _jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+    if not asked.items:
+        raise ValueError(f"{source.id} needs file names; --list shows them")
+    return [{"period": name} for name in asked.items]
+
+
+def _pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+    """The index page, then the one period's file it links."""
+    index = get(source.endpoint_template)
+    found = links(source, index.content)
+    if scope["period"] not in found:
+        raise ValueError(f"{scope['period']} is not listed on the SEC index page")
+    return [index, get(found[scope["period"]])]
+
+
+def _accept(
+    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
 ) -> DatasetFile:
-    """Fetch one period's file and check it holds every contracted table and field."""
-    check_user_agent(user_agent)
-    links = listed_files(root, source, user_agent, client)
-    if period not in links:
-        raise ValueError(f"{period} is not listed on the SEC index page")
-    raw, retrieved_at = _fetch(root, source, links[period], user_agent, client)
-    members = check_archive(raw, required_members)
-    return save(root, source, period, links[period], retrieved_at, raw, members)
+    """Check the file holds every contracted table and field, then list it."""
+    from quantflux_research.contracts import raw_fields_by_member
+
+    file = fetches[-1]
+    members = check_archive(file.content, raw_fields_by_member(source.id))
+    return save(
+        root,
+        source,
+        scope["period"],
+        HttpUrl(file.url),
+        file.retrieved_at,
+        file.content,
+        members,
+    )
 
 
 def member_name(names: list[str], member: str) -> str:
@@ -120,67 +147,33 @@ def save(
     raw: bytes,
     members: dict[str, int],
 ) -> DatasetFile:
-    version = f"{retrieved_at:%Y%m%d%H%M%S%f}-{uuid4().hex}"
     entry = DatasetFile(
         source_url=url,
         retrieved_at=retrieved_at,
         raw_sha256=hashlib.sha256(raw).hexdigest(),
         period=period,
-        dataset_version=version,
+        dataset_version=new_version(retrieved_at),
         members=members,
     )
     publish(root / "raw" / entry.raw_sha256, raw)
-    publish(
-        root / "manifests" / source.id / f"{version}.json",
-        entry.model_dump_json().encode(),
-    )
-    return entry
+    return save_manifest(root, source.id, entry)
 
 
 def newest_per_period(root: Path, source_id: str) -> list[DatasetFile]:
     """The newest version of each period's file, in period order."""
-    newest: dict[str, DatasetFile] = {}
-    for path in sorted((root / "manifests" / source_id).glob("*.json")):
-        entry = DatasetFile.model_validate_json(path.read_bytes())
-        if entry.dataset_version != path.stem:
-            raise ValueError("Manifest version does not match its filename")
-        newest[entry.period] = entry
-    return [newest[period] for period in sorted(newest)]
+    return store.newest_per_period(root, source_id, DatasetFile)
 
 
-def file_by_version(root: Path, source_id: str, dataset_version: str) -> DatasetFile:
-    if not re.fullmatch(VERSION_PATTERN, dataset_version):
-        raise ValueError("Not a dataset version")
-    path = root / "manifests" / source_id / f"{dataset_version}.json"
-    entry = DatasetFile.model_validate_json(path.read_bytes())
-    if entry.dataset_version != dataset_version:
-        raise ValueError("Manifest version does not match its filename")
-    return entry
-
-
-def main() -> None:
-    from quantflux_research.contracts import raw_fields_by_member
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", choices=("sec-insider-transactions", "sec-form13f"))
-    parser.add_argument(
-        "periods",
-        nargs="*",
-        help="File names such as 2026q3_form345.zip. Omit to list what is available.",
+register(
+    AdapterType(
+        name="sec_dataset",
+        config_model=SecDatasetConfig,
+        manifest=DatasetFile,
+        request=sec_request,
+        jobs=_jobs,
+        pages=_pages,
+        accept=_accept,
+        expected=lambda _source: 2,
+        listing=_listing,
     )
-    args = parser.parse_args()
-    source = load_catalog()[args.source]
-    agent = os.environ.get("QUANTFLUX_SEC_USER_AGENT", "")
-    try:
-        with httpx.Client(timeout=60) as client:
-            if not args.periods:
-                check_user_agent(agent)
-                for name in sorted(listed_files(lake_root(), source, agent, client)):
-                    print(name)
-                return
-            required = raw_fields_by_member(args.source)
-            for period in args.periods:
-                entry = ingest(lake_root(), source, period, agent, client, required)
-                print(entry.model_dump_json())
-    except (httpx.HTTPError, OSError, ValueError) as exc:
-        parser.exit(1, f"SEC data set refresh failed: {exc}\n")
+)

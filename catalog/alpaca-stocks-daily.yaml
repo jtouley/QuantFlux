@@ -4,6 +4,8 @@ source_url: https://docs.alpaca.markets/reference/stockbars
 endpoint_template: https://data.alpaca.markets/v2/stocks/{symbol}/bars
 host: data.alpaca.markets
 adapter: alpaca
+source:
+  since: 2016-01-01
 access: private
 raw_to_model: false
 license_url: https://alpaca.markets/disclosures/market-data

@@ -1,0 +1,5 @@
+# How quantflux-ingest saves its place and goes on (landing.py, checkpoint.py).
+crawl:
+  time_limit_s: 18000       # stop cleanly, and go on from the checkpoint next run
+  retry_waits_s: [300, 900] # a failed request: try the same load again after each wait
+  resume_within_s: 3600     # an older checkpoint is stale: the load starts again
