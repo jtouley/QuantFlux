@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_form345_reporting_owner
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -49,3 +49,56 @@ models:
         columns:
         - accession_number
         - rptownercik
+  - odcs_check:
+      name: odcs__sec_form345_reporting_owner__has_rows
+      description: A source with files in the build's pin gives rows. Counts the pinned files that gave
+        none.
+      arguments:
+        measure_sql: select CASE WHEN count(*) > 0 THEN 0 ELSE (select files from raw.pinned_files where
+          source = 'sec-insider-transactions') END from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_reporting_owner
+          rule: has_rows
+          dimension: completeness
+          column: null
+  - odcs_check:
+      name: odcs__sec_form345_reporting_owner__rows_raw_to_staging
+      description: Staging has exactly as many rows as the publisher's files it types.
+      arguments:
+        measure_sql: select abs(count(*) - (select count(*) from raw."sec_form345_reporting_owner")) from
+          {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_reporting_owner
+          rule: rows_raw_to_staging
+          dimension: consistency
+          column: null
+  - values_are_read:
+      name: sec_form345_reporting_owner_values_are_read
+      description: 'Staging could read every value as its contract''s type. Lists each one it could not:
+        column, reason, value as sent and file.'
+      arguments:
+        listing: |-
+          select unread.*, _raw_sha256, _period from (
+            select unnest([
+              CASE WHEN (NULLIF(trim("accession_number"), '')) IS NULL THEN struct_pack(column_name := 'accession_number', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "accession_number") END,
+              CASE WHEN (NULLIF(trim("rptownercik"), '')) IS NULL THEN struct_pack(column_name := 'rptownercik', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "rptownercik") END
+            ]) as unread, _raw_sha256, _period
+            from raw."sec_form345_reporting_owner"
+            where ((NULLIF(trim("accession_number"), '')) IS NULL)
+              OR ((NULLIF(trim("rptownercik"), '')) IS NULL)
+          ) where unread is not null
+      config:
+        severity: error
+        meta:
+          contract: sec_form345_reporting_owner
+          rule: values_are_read
+          dimension: conformity
+          column: null

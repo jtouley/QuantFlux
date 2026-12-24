@@ -2,13 +2,13 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CAST(strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) AS "filing_date",
-  CAST(strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE) AS "period_of_report",
+  CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) AS "filing_date",
+  CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE) AS "period_of_report",
   NULLIF(trim("document_type"), '') AS "document_type",
   NULLIF(trim("issuercik"), '') AS "issuercik",
   NULLIF(trim("issuername"), '') AS "issuername",
   NULLIF(trim("issuertradingsymbol"), '') AS "issuertradingsymbol",
-  CASE WHEN NULLIF(trim("aff10b5one"), '') IS NULL THEN NULL WHEN NULLIF(trim("aff10b5one"), '') IN ('1', 'true') THEN true WHEN NULLIF(trim("aff10b5one"), '') IN ('0', 'false') THEN false ELSE error('aff10b5one holds a value that is not a known flag') END AS "aff10b5one",
+  CASE WHEN NULLIF(trim("aff10b5one"), '') IN ('1', 'true') THEN true WHEN NULLIF(trim("aff10b5one"), '') IN ('0', 'false') THEN false END AS "aff10b5one",
   "_snapshot_id",
   "_raw_sha256",
   "_period"

@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_insider_events
 name: 'Insider open-market buys and sells, one per filing and direction'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Turn Form 4 and 5 transaction lines into events, one per filing and direction, for event studies.

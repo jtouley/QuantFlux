@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_form345_nonderiv_trans
 name: 'SEC insider filings: non-derivative transactions'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: 'The insider transactions in shares (Table I of Forms 4 and 5): what was bought or sold, when,
@@ -77,8 +77,35 @@ schema:
     physicalType: VARCHAR
     logicalType: string
     required: false
-    description: 'Transaction code: P open-market purchase, S open-market sale, A grant, M option exercise,
-      F tax withholding, G gift, and others in the Form 4 instructions.'
+    description: The Form 4 transaction code. Labels are the SEC's own, from the Trans Code List in
+      section 6.2 of FORM_345_readme.htm, which every quarterly data set carries.
+    enum:
+    - {value: 'A', label: "Grant, award or other acquisition pursuant to Rule 16b-3(d)"}
+    - {value: 'C', label: Conversion of derivative security}
+    - {value: 'D', label: Disposition to the issuer of issuer equity securities pursuant to Rule 16b-3(e)}
+    - {value: 'E', label: Expiration of short derivative position}
+    - {value: 'F', label: "Payment of exercise price or tax liability by delivering or withholding securities incident to the receipt, exercise or vesting of a security issued in accordance with Rule 16b-3"}
+    - {value: 'G', label: Bona fide gift}
+    - {value: 'H', label: Expiration (or cancellation) of long derivative position with value received}
+    - {value: 'I', label: Discretionary transaction in accordance with Rule 16b-3(f) resulting in acquisition or disposition of issuer securities}
+    - {value: 'J', label: Other acquisition or disposition (describe transaction)}
+    - {value: 'L', label: Small acquisition under Rule 16a-6}
+    - {value: 'M', label: Exercise or conversion of derivative security exempted pursuant to Rule 16b-3}
+    - {value: 'O', label: Exercise of out-of-the-money derivative security}
+    - {value: 'P', label: Open market or private purchase of non-derivative or derivative security}
+    - {value: 'S', label: Open market or private sale of non-derivative or derivative security}
+    - {value: 'U', label: Disposition pursuant to a tender of shares in a change of control transaction}
+    - {value: 'W', label: Acquisition or disposition by will or the laws of descent and distribution}
+    - {value: 'X', label: Exercise of in-the-money or at-the-money derivative security}
+    - {value: 'Z', label: Deposit into or withdrawal from voting trust}
+    quality:
+    - name: known_trans_code
+      description: Every code is on the SEC's list. The marts keep open-market trades by code (0 of every row was off the list when calibrated on 83 quarterly data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: A code the list does not hold could be a purchase or sale that no signal counts.
     customProperties:
     - property: sourceField
       value: TRANS_CODE
@@ -102,7 +129,18 @@ schema:
     physicalType: VARCHAR
     logicalType: string
     required: false
-    description: A if the shares were acquired, D if disposed of.
+    description: Whether the shares were acquired or disposed of.
+    enum:
+    - {value: 'A', label: Acquired}
+    - {value: 'D', label: Disposed of}
+    quality:
+    - name: known_direction
+      description: Every direction is A or D (0 were not, on 83 quarterly data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The marts sign shares by it; another value would leave a trade with no direction.
     customProperties:
     - property: sourceField
       value: TRANS_ACQUIRED_DISP_CD
@@ -119,6 +157,9 @@ schema:
     logicalType: string
     required: false
     description: Direct or Indirect ownership
+    enum:
+    - {value: 'D', label: Direct}
+    - {value: 'I', label: Indirect}
     customProperties:
     - property: sourceField
       value: DIRECT_INDIRECT_OWNERSHIP

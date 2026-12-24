@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_split_events
 name: 'Splits by symbol and execution day'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each symbol and day the number of new shares per old share.

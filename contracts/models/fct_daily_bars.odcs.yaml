@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
 name: 'Daily bars for backtests: total-return index and estimated half-spread'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
@@ -96,19 +96,29 @@ schema:
     dimension: accuracy
     severity: warning
   - name: no_missing_trading_days
-    description: No more than five calendar days pass between trading days (four is the longest holiday weekend), so a missed file shows.
+    description: Every NYSE session between the first and last loaded day has bars, so a missed file shows. Counts the sessions with none.
     type: sql
     query: >-
-      select coalesce(max(gap), 0) from (select date_diff('day', lag(day) over (order by day), day)
-      as gap from (select distinct day from {object}))
-    mustBeLessOrEqualTo: 5
+      select count(*) from (select day from {calendar}
+      where day between (select min(day) from {object}) and (select max(day) from {object})
+      except select day from {object})
+    mustBe: 0
     dimension: completeness
     severity: error
     businessImpact: A missing day merges two days of returns into one and hides any trade signal on it.
-  - name: fresh_bars
-    description: The newest bar is at most five days old.
+  - name: bars_only_on_sessions
+    description: No bar falls on a day the NYSE was closed. Counts the days that do. A day past the end of calendars/nyse.yaml counts too, so extend and review that file first.
     type: sql
-    query: select date_diff('day', max(day), current_date) from {object}
+    query: >-
+      select count(*) from (select day from {object} except select day from {calendar})
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: A bar on a closed day is a wrong date or a bad file, and shifts every return after it.
+  - name: fresh_bars
+    description: The newest bar is at most five days old; with no bars yet there is none to judge.
+    type: sql
+    query: select coalesce(date_diff('day', max(day), current_date), 0) from {object}
     mustBeLessOrEqualTo: 5
     dimension: timeliness
     severity: warning

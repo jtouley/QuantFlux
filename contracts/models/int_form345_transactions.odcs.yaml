@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_form345_transactions
 name: 'Insider filings: transactions with their filing and owner role'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Put each non-derivative insider transaction beside its issuer, filing date and owner role.

@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_returns
 name: 'Daily total returns and spread terms'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Turn unadjusted bars and corporate actions into each day's total return, and the day's term

@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_form345_owner_roles
 name: 'Insider filings: owner roles per filing'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each insider filing one role, so transactions can be grouped by who traded.

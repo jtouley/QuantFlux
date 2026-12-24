@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_abnormal_returns
 name: 'Forward returns less the same day''s cross-sectional median'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Remove the market's move from each forward return, so an event's outcome is what it added.

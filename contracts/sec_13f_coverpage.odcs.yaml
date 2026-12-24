@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_coverpage
 name: 'SEC Form 13F: cover pages'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Say whether a 13F filing is an original report or an amendment, and of which kind.
@@ -64,6 +64,17 @@ schema:
     logicalType: string
     required: false
     description: Amendment type is a restatement or adds new holdings entries
+    enum:
+    - {value: 'RESTATEMENT'}
+    - {value: 'NEW HOLDINGS'}
+    quality:
+    - name: known_amendment_type
+      description: Every amendment is a restatement or adds new holdings (0 were neither, on 54 data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The mart keeps new holdings and leaves restatements out; another value would count or drop holdings wrongly.
     customProperties:
     - property: sourceField
       value: AMENDMENTTYPE

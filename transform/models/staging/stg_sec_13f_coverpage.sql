@@ -2,8 +2,8 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CAST(strptime(NULLIF(trim("reportcalendarorquarter"), ''), '%d-%b-%Y') AS DATE) AS "reportcalendarorquarter",
-  CASE WHEN NULLIF(trim("isamendment"), '') IS NULL THEN NULL WHEN NULLIF(trim("isamendment"), '') IN ('Y') THEN true WHEN NULLIF(trim("isamendment"), '') IN ('N') THEN false ELSE error('isamendment holds a value that is not a known flag') END AS "isamendment",
+  CAST(try_strptime(NULLIF(trim("reportcalendarorquarter"), ''), '%d-%b-%Y') AS DATE) AS "reportcalendarorquarter",
+  CASE WHEN NULLIF(trim("isamendment"), '') IN ('Y') THEN true WHEN NULLIF(trim("isamendment"), '') IN ('N') THEN false END AS "isamendment",
   NULLIF(trim("amendmenttype"), '') AS "amendmenttype",
   NULLIF(trim("filingmanager_name"), '') AS "filingmanager_name",
   NULLIF(trim("reporttype"), '') AS "reporttype",

@@ -2,14 +2,14 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("symbol"), '') AS "symbol",
-  CAST(NULLIF(trim("bar_start_ms"), '') AS BIGINT) AS "bar_start_ms",
-  CAST(NULLIF(trim("open"), '') AS DOUBLE) AS "open",
-  CAST(NULLIF(trim("high"), '') AS DOUBLE) AS "high",
-  CAST(NULLIF(trim("low"), '') AS DOUBLE) AS "low",
-  CAST(NULLIF(trim("close"), '') AS DOUBLE) AS "close",
-  CAST(NULLIF(trim("volume"), '') AS DOUBLE) AS "volume",
-  CAST(NULLIF(trim("vwap"), '') AS DOUBLE) AS "vwap",
-  CAST(NULLIF(trim("trades"), '') AS BIGINT) AS "trades",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("bar_start_ms"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("bar_start_ms"), '') END AS BIGINT) AS "bar_start_ms",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("open"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("open"), '') END AS DOUBLE) AS "open",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("high"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("high"), '') END AS DOUBLE) AS "high",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("low"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("low"), '') END AS DOUBLE) AS "low",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("close"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("close"), '') END AS DOUBLE) AS "close",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("volume"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("volume"), '') END AS DOUBLE) AS "volume",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("vwap"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("vwap"), '') END AS DOUBLE) AS "vwap",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("trades"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("trades"), '') END AS BIGINT) AS "trades",
   "_snapshot_id",
   "_raw_sha256",
   "_period"

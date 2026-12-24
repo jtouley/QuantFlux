@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
-# New York time, which the exchange keeps.
+# The exchange's own clock: sessions, closing times and bars are dated by it.
 EXCHANGE = ZoneInfo("America/New_York")
 
 

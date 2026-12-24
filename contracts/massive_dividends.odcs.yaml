@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: massive_dividends
 name: 'Massive cash dividends: one row per declared dividend'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Add cash paid to holders into total returns, on the day the stock starts trading without
@@ -73,7 +73,12 @@ schema:
     physicalType: VARCHAR
     logicalType: string
     required: false
-    description: CD regular cash, SC special cash, LT long-term or ST short-term capital gain distribution.
+    description: What kind of distribution it is, in the publisher's codes.
+    enum:
+    - {value: 'CD', label: Regular cash}
+    - {value: 'SC', label: Special cash}
+    - {value: 'LT', label: Long-term capital gain}
+    - {value: 'ST', label: Short-term capital gain}
     customProperties:
     - {property: sourceField, value: dividend_type}
   quality:

@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_daily_bars
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: symbol
     data_type: varchar
@@ -62,14 +62,15 @@ models:
         columns:
         - symbol
         - day
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_daily_bars__market_wide_move
       description: No day's median return across all symbols reaches 15% (the largest was 2.8% when calibrated);
         a bigger one is a bad file or a missed split, not a market move.
       arguments:
-        query: select coalesce(max(abs(median_return)), 0) from (select day, median(total_return) as median_return
-          from {object} group by day)
+        measure_sql: select coalesce(max(abs(median_return)), 0) from (select day, median(total_return)
+          as median_return from {object} group by day)
         condition: value < 0.15
+        nothing_to_judge: false
       config:
         severity: error
         meta:
@@ -77,14 +78,15 @@ models:
           rule: market_wide_move
           dimension: accuracy
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_daily_bars__extreme_returns
       description: Under 1% of daily returns move more than 50% (0.13% when calibrated); more means splits
         or bad prints are leaking into returns.
       arguments:
-        query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
+        measure_sql: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
           0), 0) from {object}
         condition: value < 1.0
+        nothing_to_judge: false
       config:
         severity: error
         meta:
@@ -92,14 +94,15 @@ models:
           rule: extreme_returns
           dimension: accuracy
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_daily_bars__extreme_returns_rising
       description: At most 0.25% of daily returns move more than 50%; above that is worth a look before
         it becomes an error.
       arguments:
-        query: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
+        measure_sql: select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5) / nullif(count(*),
           0), 0) from {object}
         condition: value <= 0.25
+        nothing_to_judge: false
       config:
         severity: warn
         meta:
@@ -107,14 +110,15 @@ models:
           rule: extreme_returns_rising
           dimension: accuracy
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_daily_bars__no_missing_trading_days
-      description: No more than five calendar days pass between trading days (four is the longest holiday
-        weekend), so a missed file shows.
+      description: Every NYSE session between the first and last loaded day has bars, so a missed file
+        shows. Counts the sessions with none.
       arguments:
-        query: select coalesce(max(gap), 0) from (select date_diff('day', lag(day) over (order by day),
-          day) as gap from (select distinct day from {object}))
-        condition: value <= 5.0
+        measure_sql: select count(*) from (select day from {calendar} where day between (select min(day)
+          from {object}) and (select max(day) from {object}) except select day from {object})
+        condition: value = 0.0
+        nothing_to_judge: false
       config:
         severity: error
         meta:
@@ -122,12 +126,28 @@ models:
           rule: no_missing_trading_days
           dimension: completeness
           column: null
-  - odcs_quality:
-      name: odcs__fct_daily_bars__fresh_bars
-      description: The newest bar is at most five days old.
+  - odcs_check:
+      name: odcs__fct_daily_bars__bars_only_on_sessions
+      description: No bar falls on a day the NYSE was closed. Counts the days that do. A day past the
+        end of calendars/nyse.yaml counts too, so extend and review that file first.
       arguments:
-        query: select date_diff('day', max(day), current_date) from {object}
+        measure_sql: select count(*) from (select day from {object} except select day from {calendar})
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: fct_daily_bars
+          rule: bars_only_on_sessions
+          dimension: accuracy
+          column: null
+  - odcs_check:
+      name: odcs__fct_daily_bars__fresh_bars
+      description: The newest bar is at most five days old; with no bars yet there is none to judge.
+      arguments:
+        measure_sql: select coalesce(date_diff('day', max(day), current_date), 0) from {object}
         condition: value <= 5.0
+        nothing_to_judge: false
       config:
         severity: warn
         meta:

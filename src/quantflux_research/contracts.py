@@ -43,6 +43,8 @@ LOGICAL = {
     "BOOLEAN": "boolean",
     "TIMESTAMP WITH TIME ZONE": "timestamp",
 }
+# strptime's year, month and day only, with plain separators between them.
+_DATE_LAYOUT = re.compile(r"(%[Ymbd]|[-/. ])+")
 _DECIMAL = re.compile(r"^DECIMAL\(([0-9]{1,2}), ?([0-9]{1,2})\)$")
 
 
@@ -73,10 +75,12 @@ class Quality(Strict):
     """An ODCS v3.2.0 data quality rule, generated into a dbt test.
 
     `library` rules use the standard metrics; `sql` rules give a query that
-    returns one number, with {object} for the model (and {property} for a
-    column rule). Severity error fails the build, so LATEST keeps the last good
-    warehouse; warning passes and is recorded in the build manifest and in the
-    provenance of every result that reads the model.
+    returns one number, with {object} for the model, {property} for a column
+    rule's column and {calendar} for the NYSE sessions (one `day` column).
+    Severity error fails the build, so LATEST keeps the last good warehouse;
+    warning passes and is recorded in the build manifest and in the provenance
+    of every result that reads the model. A rule that cannot run, or returns no
+    number, holds the build whatever its severity.
     """
 
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")
@@ -130,10 +134,6 @@ class Quality(Strict):
         needed = {"missingValues": "missingValues"}.get(self.metric or "")
         if needed and needed not in args:
             raise ValueError(f"{self.name}: {self.metric} takes {needed}")
-        if self.metric == "invalidValues" and not (
-            {"validValues", "pattern"} & set(args)
-        ):
-            raise ValueError(f"{self.name}: invalidValues takes validValues or pattern")
         if self.unit == "percent" and self.metric == "rowCount":
             raise ValueError(f"{self.name}: a row count is in rows")
         return self
@@ -160,6 +160,13 @@ class LogicalTypeOptions(Strict):
     maximum: float | None = None
 
 
+class EnumValue(Strict):
+    """One value a column may take, with its meaning where the publisher gives one."""
+
+    value: str = Field(min_length=1)
+    label: str | None = Field(default=None, min_length=1)
+
+
 class Property(Strict):
     name: str = Field(pattern=NAME)
     physicalType: str
@@ -169,6 +176,7 @@ class Property(Strict):
     primaryKeyPosition: int | None = None
     description: str = Field(min_length=1)
     examples: list[Any] | None = None
+    enum: tuple[EnumValue, ...] = ()
     logicalTypeOptions: LogicalTypeOptions | None = None
     relationships: tuple[Relationship, ...] = ()
     quality: tuple[Quality, ...] = ()
@@ -176,9 +184,7 @@ class Property(Strict):
 
     @model_validator(mode="after")
     def consistent(self) -> "Property":
-        for rule in self.quality:
-            if rule.metric == "rowCount":
-                raise ValueError(f"{self.name}: rowCount is a table rule")
+        self._check_values()
         decimal = _DECIMAL.fullmatch(self.physicalType)
         logical = "number" if decimal else LOGICAL.get(self.physicalType)
         if logical is None:
@@ -195,6 +201,7 @@ class Property(Strict):
             "dateFormat",
             "booleanValues",
             "mayBeAbsent",
+            "tolerateUnreadable",
             "from",
             "expression",
         }
@@ -207,8 +214,8 @@ class Property(Strict):
             raise ValueError(
                 f"{self.name}: mayBeAbsent is true, on a column that is not required"
             )
-        if "dateFormat" in names and self.physicalType != "DATE":
-            raise ValueError(f"{self.name}: dateFormat applies to DATE columns")
+        self._check_tolerated()
+        self._check_layout()
         flags = self.custom("booleanValues")
         if flags is not None:
             if self.physicalType != "BOOLEAN":
@@ -222,6 +229,49 @@ class Property(Strict):
                     f"{self.name}: booleanValues needs disjoint true and false lists"
                 )
         return self
+
+    def _check_values(self) -> None:
+        listed = [item.value for item in self.enum]
+        if len(set(listed)) != len(listed):
+            raise ValueError(f"{self.name}: enum repeats a value")
+        if self.enum and self.physicalType != "VARCHAR":
+            raise ValueError(f"{self.name}: enum applies to VARCHAR columns")
+        for rule in self.quality:
+            if rule.metric == "rowCount":
+                raise ValueError(f"{self.name}: rowCount is a table rule")
+            if rule.metric == "invalidValues" and not (
+                {"validValues", "pattern"} & set(rule.arguments or {}) or self.enum
+            ):
+                raise ValueError(
+                    f"{rule.name}: invalidValues takes validValues or pattern, or "
+                    "reads the column's enum"
+                )
+
+    def _check_layout(self) -> None:
+        layout = self.custom("dateFormat")
+        if layout is None:
+            return
+        if self.physicalType != "DATE":
+            raise ValueError(f"{self.name}: dateFormat applies to DATE columns")
+        if (
+            not isinstance(layout, str)
+            or not _DATE_LAYOUT.fullmatch(layout)
+            or "%Y" not in layout
+        ):
+            raise ValueError(
+                f"{self.name}: dateFormat is %Y, %m or %b, and %d, with '-', '/', '.' "
+                "or a space between them"
+            )
+
+    def _check_tolerated(self) -> None:
+        reason = self.custom("tolerateUnreadable")
+        if reason is not None and (
+            self.required or not isinstance(reason, str) or not reason.strip()
+        ):
+            raise ValueError(
+                f"{self.name}: tolerateUnreadable gives a written reason, on a column "
+                "that is not required"
+            )
 
     def custom(self, key: str) -> Any:
         return next((c.value for c in self.customProperties if c.property == key), None)
@@ -288,19 +338,14 @@ class Contract(Strict):
         keys = {c.property for c in self.customProperties}
         self.quality_rules()
         if self.kind_ == "raw":
-            if not {"catalogSource", "member"} <= keys:
-                raise ValueError(
-                    f"{self.id}: a raw contract names its source and member"
-                )
-            for prop in table.properties:
-                if prop.custom("sourceField") is None:
-                    raise ValueError(f"{self.id}.{prop.name}: no sourceField")
-                if prop.custom("from") or prop.custom("expression"):
-                    raise ValueError(
-                        f"{self.id}.{prop.name}: raw columns are not derived"
-                    )
-        elif any(p.custom("mayBeAbsent") for p in table.properties):
-            raise ValueError(f"{self.id}: only raw columns may be absent from files")
+            self._check_raw(keys)
+        elif any(
+            p.custom("mayBeAbsent") or p.custom("tolerateUnreadable")
+            for p in table.properties
+        ):
+            raise ValueError(
+                f"{self.id}: only raw columns may be absent from files or unreadable"
+            )
         else:
             if self.custom("layer") not in ("intermediate", "marts"):
                 raise ValueError(f"{self.id}: layer must be intermediate or marts")
@@ -315,6 +360,15 @@ class Contract(Strict):
             self._check_asof()
             self._check_derived(grain)
         return self
+
+    def _check_raw(self, keys: set[str]) -> None:
+        if not {"catalogSource", "member"} <= keys:
+            raise ValueError(f"{self.id}: a raw contract names its source and member")
+        for prop in self.table.properties:
+            if prop.custom("sourceField") is None:
+                raise ValueError(f"{self.id}.{prop.name}: no sourceField")
+            if prop.custom("from") or prop.custom("expression"):
+                raise ValueError(f"{self.id}.{prop.name}: raw columns are not derived")
 
     def _check_asof(self) -> None:
         asof = self.custom("asofJoin")

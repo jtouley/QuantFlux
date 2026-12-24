@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_holdings
 name: '13F holdings with their filing and cover page'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Put each 13F holding line beside its manager, quarter, filing date and amendment status.

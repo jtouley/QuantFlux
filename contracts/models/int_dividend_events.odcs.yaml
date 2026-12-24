@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_dividend_events
 name: 'USD cash distributions by symbol and ex-date'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each symbol and day the cash per share that holders stop being entitled to that day.

@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_form345_reporting_owner
 name: 'SEC insider filings: reporting owners'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Say who filed each insider filing and how they relate to the issuer, so trades can be grouped

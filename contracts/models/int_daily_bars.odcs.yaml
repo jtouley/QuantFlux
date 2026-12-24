@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bars
 name: 'Daily bars by symbol and New York trading day'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Key each unadjusted daily bar by symbol and trading day.

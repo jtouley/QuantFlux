@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: massive_splits
 name: 'Massive stock splits: one row per split'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Tell returns how many new shares each old share became, so a split is not read as a price

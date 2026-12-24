@@ -24,12 +24,11 @@ where false
 {% endtest %}
 
 {#
-  odcs_quality: one ODCS quality rule from a contract (quality.py). The query
-  returns one number from {object}; the test fails when the condition on that
-  number is false or cannot be decided (a NULL fails closed).
+  values_are_read: every value of a raw contract that staging could not read as
+  its type (staging.problem_select, ported from health-data-registry), one row
+  each with its column, the reason, the value as sent and its file.
 #}
-{% test odcs_quality(model, query, condition) %}
-select value
-from ({{ query | replace('{object}', model | string) }}) as measured(value)
-where not coalesce({{ condition }}, false)
+{% test values_are_read(model, listing) %}
+-- depends_on: {{ model }}
+{{ listing }}
 {% endtest %}

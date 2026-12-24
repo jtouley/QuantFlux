@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: massive_dividends
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: dividend_id
     data_type: varchar
@@ -39,7 +39,8 @@ models:
     description: ISO currency code of the amount.
   - name: dividend_type
     data_type: varchar
-    description: CD regular cash, SC special cash, LT long-term or ST short-term capital gain distribution.
+    description: 'What kind of distribution it is, in the publisher''s codes. Values: CD = Regular cash;
+      SC = Special cash; LT = Long-term capital gain; ST = Short-term capital gain.'
   - name: _snapshot_id
     data_type: varchar
     description: The dataset version of the file this row was read from.
@@ -54,12 +55,69 @@ models:
       arguments:
         columns:
         - dividend_id
-  - odcs_quality:
+  - odcs_check:
+      name: odcs__massive_dividends__has_rows
+      description: A source with files in the build's pin gives rows. Counts the pinned files that gave
+        none.
+      arguments:
+        measure_sql: select CASE WHEN count(*) > 0 THEN 0 ELSE (select files from raw.pinned_files where
+          source = 'massive-dividends') END from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: massive_dividends
+          rule: has_rows
+          dimension: completeness
+          column: null
+  - odcs_check:
+      name: odcs__massive_dividends__rows_raw_to_staging
+      description: Staging has exactly as many rows as the publisher's files it types.
+      arguments:
+        measure_sql: select abs(count(*) - (select count(*) from raw."massive_dividends")) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: massive_dividends
+          rule: rows_raw_to_staging
+          dimension: consistency
+          column: null
+  - values_are_read:
+      name: massive_dividends_values_are_read
+      description: 'Staging could read every value as its contract''s type. Lists each one it could not:
+        column, reason, value as sent and file.'
+      arguments:
+        listing: |-
+          select unread.*, _raw_sha256, _period from (
+            select unnest([
+              CASE WHEN (NULLIF(trim("dividend_id"), '')) IS NULL THEN struct_pack(column_name := 'dividend_id', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "dividend_id") END,
+              CASE WHEN (NULLIF(trim("symbol"), '')) IS NULL THEN struct_pack(column_name := 'symbol', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "symbol") END,
+              CASE WHEN (CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) IS NULL THEN struct_pack(column_name := 'ex_dividend_date', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "ex_dividend_date") END,
+              CASE WHEN CASE WHEN regexp_full_match(trim("cash_amount"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("cash_amount"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("cash_amount"), '') END AS DOUBLE)) IS NULL END THEN struct_pack(column_name := 'cash_amount', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "cash_amount") END
+            ]) as unread, _raw_sha256, _period
+            from raw."massive_dividends"
+            where ((NULLIF(trim("dividend_id"), '')) IS NULL)
+              OR ((NULLIF(trim("symbol"), '')) IS NULL)
+              OR ((CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) IS NULL)
+              OR (CASE WHEN regexp_full_match(trim("cash_amount"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("cash_amount"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("cash_amount"), '') END AS DOUBLE)) IS NULL END)
+          ) where unread is not null
+      config:
+        severity: error
+        meta:
+          contract: massive_dividends
+          rule: values_are_read
+          dimension: conformity
+          column: null
+  - odcs_check:
       name: odcs__massive_dividends__positive_cash
       description: Every dividend pays more than zero.
       arguments:
-        query: select count(*) from {object} where cash_amount <= 0
+        measure_sql: select count(*) from {object} where cash_amount <= 0
         condition: value = 0.0
+        nothing_to_judge: false
       config:
         severity: error
         meta:
@@ -67,14 +125,15 @@ models:
           rule: positive_cash
           dimension: accuracy
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__massive_dividends__large_usd_dividends
       description: Few US dollar dividends exceed 100 per share (0.15% when calibrated on 2024-2026);
         more points at a unit or decimal error.
       arguments:
-        query: select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
-          / nullif(count(*), 0), 0) from {object}
+        measure_sql: select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount >
+          100) / nullif(count(*), 0), 0) from {object}
         condition: value <= 0.5
+        nothing_to_judge: false
       config:
         severity: warn
         meta:
@@ -82,13 +141,15 @@ models:
           rule: large_usd_dividends
           dimension: accuracy
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__massive_dividends__currency_code
       description: The currency is a three-letter upper-case code.
       arguments:
-        query: select count(*) FILTER (WHERE "currency" IS NOT NULL AND NOT regexp_full_match(CAST("currency"
-          AS VARCHAR), '[A-Z]{3}')) from {object}
+        measure_sql: select CASE WHEN count(*) = 0 OR count("currency") > 0 THEN count(*) FILTER (WHERE
+          "currency" IS NOT NULL AND NOT regexp_full_match(CAST("currency" AS VARCHAR), '[A-Z]{3}')) END
+          from {object}
         condition: value = 0.0
+        nothing_to_judge: true
       config:
         severity: error
         meta:
@@ -96,3 +157,18 @@ models:
           rule: currency_code
           dimension: conformity
           column: currency
+  - odcs_check:
+      name: odcs__massive_dividends__enum_dividend_type
+      description: Every dividend_type is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "dividend_type" IS NOT NULL AND "dividend_type" NOT
+          IN ('CD', 'SC', 'LT', 'ST')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: massive_dividends
+          rule: enum_dividend_type
+          dimension: conformity
+          column: dividend_type

@@ -2,10 +2,10 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CAST(strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) AS "filing_date",
+  CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) AS "filing_date",
   NULLIF(trim("submissiontype"), '') AS "submissiontype",
   NULLIF(trim("cik"), '') AS "cik",
-  CAST(strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE) AS "periodofreport",
+  CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE) AS "periodofreport",
   "_snapshot_id",
   "_raw_sha256",
   "_period"

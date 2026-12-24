@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_insider_event_outcomes
 name: 'Insider events with their abnormal returns'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each insider event the abnormal returns that followed it.

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from quantflux_research import vendor_json
 from quantflux_research.build import build
+from quantflux_research.calendar import sessions
 from quantflux_research.contracts import Contract, load_contracts
 from quantflux_research.query import (
     Measure,
@@ -27,11 +28,7 @@ from quantflux_research.transform_gen import Resolver, model_sql
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 NEW_YORK = ZoneInfo("America/New_York")
-DAYS = [
-    date(2026, 3, 2) + timedelta(days=n)
-    for n in range(130)
-    if (date(2026, 3, 2) + timedelta(days=n)).weekday() < 5
-][:80]
+DAYS = sessions(date(2026, 3, 2), date(2026, 7, 31))[:80]
 EVENTS = 35  # officer buys, one per symbol E00..E34: enough for a cell
 SMALL = 29  # director buys on F00..F28: too few, so left out
 JUMP = [0.05 + 0.01 * (i % 5) for i in range(EVENTS)]

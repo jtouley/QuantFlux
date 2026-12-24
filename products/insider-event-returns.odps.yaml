@@ -17,14 +17,14 @@ description:
     recovered from them.
 tags: [derived, insider, event-study]
 inputPorts:
-- {name: fct_insider_transactions, version: 1.1.0, contractId: fct_insider_transactions}
-- {name: fct_daily_bars, version: 1.1.0, contractId: fct_daily_bars}
+- {name: fct_insider_transactions, version: 1.2.0, contractId: fct_insider_transactions}
+- {name: fct_daily_bars, version: 1.2.0, contractId: fct_daily_bars}
 outputPorts:
 - name: fct_insider_event_returns
-  version: 1.0.1
+  version: 1.1.0
   contractId: fct_insider_event_returns
   type: tables
   description: The insider event returns mart in the research warehouse.
   inputContracts:
-  - {id: fct_insider_transactions, version: 1.1.0}
-  - {id: fct_daily_bars, version: 1.1.0}
+  - {id: fct_insider_transactions, version: 1.2.0}
+  - {id: fct_daily_bars, version: 1.2.0}

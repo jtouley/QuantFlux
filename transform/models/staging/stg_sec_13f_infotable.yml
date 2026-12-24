@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: sec_13f_infotable
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -51,7 +51,8 @@ models:
     - not_null
   - name: sshprnamttype
     data_type: varchar
-    description: SH for shares, PRN for principal amount of debt.
+    description: 'Whether the amount counts shares or is a principal amount of debt. Values: SH = Shares;
+      PRN = Principal amount.'
     data_tests:
     - not_null
   - name: putcall
@@ -77,3 +78,97 @@ models:
         columns:
         - accession_number
         - infotable_sk
+  - odcs_check:
+      name: odcs__sec_13f_infotable__has_rows
+      description: A source with files in the build's pin gives rows. Counts the pinned files that gave
+        none.
+      arguments:
+        measure_sql: select CASE WHEN count(*) > 0 THEN 0 ELSE (select files from raw.pinned_files where
+          source = 'sec-form13f') END from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: sec_13f_infotable
+          rule: has_rows
+          dimension: completeness
+          column: null
+  - odcs_check:
+      name: odcs__sec_13f_infotable__rows_raw_to_staging
+      description: Staging has exactly as many rows as the publisher's files it types.
+      arguments:
+        measure_sql: select abs(count(*) - (select count(*) from raw."sec_13f_infotable")) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: sec_13f_infotable
+          rule: rows_raw_to_staging
+          dimension: consistency
+          column: null
+  - values_are_read:
+      name: sec_13f_infotable_values_are_read
+      description: 'Staging could read every value as its contract''s type. Lists each one it could not:
+        column, reason, value as sent and file.'
+      arguments:
+        listing: |-
+          select unread.*, _raw_sha256, _period from (
+            select unnest([
+              CASE WHEN (NULLIF(trim("accession_number"), '')) IS NULL THEN struct_pack(column_name := 'accession_number', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "accession_number") END,
+              CASE WHEN CASE WHEN regexp_full_match(trim("infotable_sk"), '[0-9]{1,18}') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("infotable_sk"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("infotable_sk"), '') END AS BIGINT)) IS NULL END THEN struct_pack(column_name := 'infotable_sk', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "infotable_sk") END,
+              CASE WHEN (NULLIF(trim("titleofclass"), '')) IS NULL THEN struct_pack(column_name := 'titleofclass', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "titleofclass") END,
+              CASE WHEN (NULLIF(trim("cusip"), '')) IS NULL THEN struct_pack(column_name := 'cusip', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "cusip") END,
+              CASE WHEN CASE WHEN regexp_full_match(trim("value"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("value"), '') END AS DECIMAL(38, 6))) IS NULL END THEN struct_pack(column_name := 'value', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "value") END,
+              CASE WHEN CASE WHEN regexp_full_match(trim("sshprnamt"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("sshprnamt"), '') END AS DECIMAL(38, 6))) IS NULL END THEN struct_pack(column_name := 'sshprnamt', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "sshprnamt") END,
+              CASE WHEN (NULLIF(trim("sshprnamttype"), '')) IS NULL THEN struct_pack(column_name := 'sshprnamttype', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "sshprnamttype") END,
+              CASE WHEN (NULLIF(trim("investmentdiscretion"), '')) IS NULL THEN struct_pack(column_name := 'investmentdiscretion', reason := 'a value is always expected here, and the publisher sent none that can be read', value_as_sent := "investmentdiscretion") END
+            ]) as unread, _raw_sha256, _period
+            from raw."sec_13f_infotable"
+            where ((NULLIF(trim("accession_number"), '')) IS NULL)
+              OR (CASE WHEN regexp_full_match(trim("infotable_sk"), '[0-9]{1,18}') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("infotable_sk"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("infotable_sk"), '') END AS BIGINT)) IS NULL END)
+              OR ((NULLIF(trim("titleofclass"), '')) IS NULL)
+              OR ((NULLIF(trim("cusip"), '')) IS NULL)
+              OR (CASE WHEN regexp_full_match(trim("value"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("value"), '') END AS DECIMAL(38, 6))) IS NULL END)
+              OR (CASE WHEN regexp_full_match(trim("sshprnamt"), '[0-9]{1,18}([.][0-9]+)?') THEN false ELSE (TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("sshprnamt"), '') END AS DECIMAL(38, 6))) IS NULL END)
+              OR ((NULLIF(trim("sshprnamttype"), '')) IS NULL)
+              OR ((NULLIF(trim("investmentdiscretion"), '')) IS NULL)
+          ) where unread is not null
+      config:
+        severity: error
+        meta:
+          contract: sec_13f_infotable
+          rule: values_are_read
+          dimension: conformity
+          column: null
+  - odcs_check:
+      name: odcs__sec_13f_infotable__known_amount_type
+      description: Every amount is shares or principal (0 of 124 million lines were neither when calibrated).
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "sshprnamttype" IS NOT NULL AND "sshprnamttype" NOT
+          IN ('SH', 'PRN')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: true
+      config:
+        severity: error
+        meta:
+          contract: sec_13f_infotable
+          rule: known_amount_type
+          dimension: conformity
+          column: sshprnamttype
+  - odcs_check:
+      name: odcs__sec_13f_infotable__known_option_type
+      description: Every option line is a Put or a Call (0 were neither, on 54 data sets).
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "putcall" IS NOT NULL AND "putcall" NOT IN ('Put',
+          'Call')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: true
+      config:
+        severity: error
+        meta:
+          contract: sec_13f_infotable
+          rule: known_option_type
+          dimension: conformity
+          column: putcall

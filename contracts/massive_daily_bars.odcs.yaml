@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: massive_daily_bars
 name: 'Massive grouped daily: one unadjusted bar per US stock per trading day'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Give each US exchange-listed stock's traded open, high, low, close and volume for each
@@ -132,3 +132,25 @@ schema:
     dimension: completeness
     severity: error
     businessImpact: A partial day would show most symbols as missing and bias every return that day.
+  - name: no_missing_trading_days
+    description: Every NYSE session between the first and last loaded day has bars, so a missed file shows. Counts the sessions with none.
+    type: sql
+    query: >-
+      with loaded as (select distinct CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE) as day from {object})
+      select count(*) from (select day from {calendar}
+      where day between (select min(day) from loaded) and (select max(day) from loaded)
+      except select day from loaded)
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A missing day merges two days of returns into one and hides any trade signal on it.
+  - name: bars_only_on_sessions
+    description: No bar falls on a day the NYSE was closed. Counts the days that do. A day past the end of calendars/nyse.yaml counts too, so extend and review that file first.
+    type: sql
+    query: >-
+      select count(*) from (select CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE) as day from {object}
+      except select day from {calendar})
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: A bar on a closed day is a wrong date or a bad file, and shifts every return after it.

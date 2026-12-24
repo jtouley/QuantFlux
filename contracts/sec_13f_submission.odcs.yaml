@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_submission
 name: 'SEC Form 13F: one row per filing'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: 'Identify each 13F filing: the manager, the quarter it reports and when it was filed.'
@@ -56,6 +56,19 @@ schema:
     required: true
     description: Submission type is either an initial quarterly form 13F holdings Report, notice Report
       or the amendment
+    enum:
+    - {value: '13F-HR'}
+    - {value: '13F-HR/A'}
+    - {value: '13F-NT'}
+    - {value: '13F-NT/A'}
+    quality:
+    - name: known_submission_type
+      description: Every type is a holdings report, a notice or an amendment of one (0 were not, on 54 data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The mart keeps holdings reports by type; another value would drop a report's holdings without a word.
     customProperties:
     - property: sourceField
       value: SUBMISSIONTYPE

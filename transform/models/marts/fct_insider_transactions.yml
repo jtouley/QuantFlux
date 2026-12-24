@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_insider_transactions
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -78,14 +78,15 @@ models:
         columns:
         - accession_number
         - nonderiv_trans_sk
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_insider_transactions__filed_before_trade
       description: Few rows are filed before their transaction date (0.02% when calibrated); more points
         at swapped dates.
       arguments:
-        query: select coalesce(100.0 * count(*) filter (where filing_date < trans_date) / nullif(count(*),
+        measure_sql: select coalesce(100.0 * count(*) filter (where filing_date < trans_date) / nullif(count(*),
           0), 0) from {object}
         condition: value <= 0.1
+        nothing_to_judge: false
       config:
         severity: warn
         meta:
@@ -93,12 +94,14 @@ models:
           rule: filed_before_trade
           dimension: consistency
           column: null
-  - odcs_quality:
+  - odcs_check:
       name: odcs__fct_insider_transactions__fresh_filings
       description: The newest filing is at most 150 days old; the SEC publishes a data set each quarter.
+        With no filings yet there is none to judge.
       arguments:
-        query: select date_diff('day', max(filing_date), current_date) from {object}
+        measure_sql: select coalesce(date_diff('day', max(filing_date), current_date), 0) from {object}
         condition: value <= 150.0
+        nothing_to_judge: false
       config:
         severity: warn
         meta:

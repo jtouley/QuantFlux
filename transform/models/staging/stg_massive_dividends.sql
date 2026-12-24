@@ -3,8 +3,8 @@
 select
   NULLIF(trim("dividend_id"), '') AS "dividend_id",
   NULLIF(trim("symbol"), '') AS "symbol",
-  CAST(NULLIF(trim("ex_dividend_date"), '') AS DATE) AS "ex_dividend_date",
-  CAST(NULLIF(trim("cash_amount"), '') AS DOUBLE) AS "cash_amount",
+  CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE) AS "ex_dividend_date",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("cash_amount"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("cash_amount"), '') END AS DOUBLE) AS "cash_amount",
   NULLIF(trim("currency"), '') AS "currency",
   NULLIF(trim("dividend_type"), '') AS "dividend_type",
   "_snapshot_id",

@@ -7,21 +7,28 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import duckdb
 import pytest
 import yaml
-from test_prices import NOW, bar_start_ms, grouped, price_lake, respond
+from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
 
-from quantflux_research import fetch, ingest
 from quantflux_research.build import BuildFailed, BuildManifest, build, latest_build
 from quantflux_research.contracts import Contract, Quality, load_contracts
 from quantflux_research.products import load_products
-from quantflux_research.quality import QualityResult, checks, query, relation
+from quantflux_research.quality import (
+    QualityResult,
+    checks,
+    failures,
+    measure,
+    query,
+    read_run_results,
+    relation,
+    results,
+)
 from quantflux_research.query import upstream_contracts
-from quantflux_research.registry import load_catalog
 from quantflux_research.standards import SCHEMAS, conform, load_schema
 
 CHECKOUT = Path(__file__).resolve().parents[1]
@@ -103,7 +110,6 @@ def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
         ({"type": "sql", "mustBe": 0}, "names a metric"),
         ({"type": "sql", "query": "select 1", "mustBe": 0}, "reads"),
         ({"metric": "missingValues", "mustBe": 0}, "takes missingValues"),
-        ({"metric": "invalidValues", "mustBe": 0}, "validValues or pattern"),
         ({"metric": "rowCount", "unit": "percent", "mustBe": 0}, "in rows"),
         ({"metric": "nullValues", "mustBe": 0, "severity": "fatal"}, "severity"),
         ({"metric": "nullValues", "mustBe": 0, "dimension": None}, "dimension"),
@@ -146,14 +152,24 @@ def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
             [RULE | {"metric": "nullValues", "mustBe": 0}],
             "names repeat",
         ),
+        (
+            [],
+            [RULE | {"metric": "invalidValues", "mustBe": 0}],
+            "validValues or pattern, or reads the column's enum",
+        ),
+        (
+            [RULE | {"name": "has_rows", "metric": "rowCount", "mustBe": 0}],
+            [],
+            "a generated check's name",
+        ),
     ],
 )
 def test_rule_placement_is_checked(table, column, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        Contract.model_validate(_with_rules(table, column))
+        checks(Contract.model_validate(_with_rules(table, column)))
 
 
-def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float:
+def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float | None:
     q = query(Quality.model_validate(RULE | rule), column)
     with duckdb.connect() as connection:
         connection.execute("create table t (symbol varchar, ratio double)")
@@ -225,6 +241,129 @@ def test_metrics_compile_to_counts(rule, column, rows, expected) -> None:
     assert _measure(rule, column, rows) == pytest.approx(expected)
 
 
+NO_VALUES = [(None, 1.0), (None, 2.0)]
+
+
+@pytest.mark.parametrize("unit", ["rows", "percent"])
+def test_a_value_rule_on_an_empty_column_judges_nothing(unit: str) -> None:
+    rule = {
+        "metric": "invalidValues",
+        "arguments": {"pattern": "[A-Z]"},
+        "unit": unit,
+        "mustBe": 0,
+    }
+    assert _measure(rule, "symbol", NO_VALUES) is None
+    assert _measure(rule, "symbol", []) == 0  # no rows at all is has_rows' question
+
+
+# Values a column may take ------------------------------------------------------
+
+
+def _with_enum(enum: list[dict], *rules: dict, kind: str = "VARCHAR") -> Contract:
+    document = _with_rules(column=list(rules))
+    logical = {"VARCHAR": "string", "DOUBLE": "number"}[kind]
+    document["schema"][0]["properties"][1].update(
+        enum=enum, physicalType=kind, logicalType=logical
+    )
+    return Contract.model_validate(document)
+
+
+def test_an_enum_becomes_a_warning_on_the_values_it_lists() -> None:
+    contract = _with_enum([{"value": "A", "label": "First"}, {"value": "it's"}])
+    column = contract.table.properties[1].name
+    check = {c.name: c for c in checks(contract)}[f"enum_{column}"]
+    assert (check.severity, check.condition) == ("warning", "value = 0.0")
+    with duckdb.connect() as connection:
+        connection.execute(f"create table t ({column} varchar)")  # noqa: S608
+        connection.executemany(
+            "insert into t values (?)", [["A"], ["it's"], [None], ["B"], ["B"]]
+        )
+        assert connection.execute(check.sql("t")).fetchone() == (2,)
+        connection.execute("update t set " + column + " = null")
+        assert connection.execute(check.sql("t")).fetchone() == (0,)
+
+
+def test_a_rule_of_its_own_replaces_the_generated_enum_check() -> None:
+    listed = [{"value": "A"}, {"value": "B"}]
+    own = RULE | {"name": "known", "metric": "invalidValues", "mustBe": 0}
+    found = {c.name: c for c in checks(_with_enum(listed, own))}
+    assert not any(name.startswith("enum_") for name in found)
+    assert found["known"].severity == "error"
+    assert "NOT IN ('A', 'B')" in found["known"].query
+    # A pattern judges the form, not the list: both stay.
+    form = own | {"arguments": {"pattern": "[A-Z]"}}
+    names = {c.name for c in checks(_with_enum(listed, form))}
+    assert "known" in names and any(name.startswith("enum_") for name in names)
+
+
+@pytest.mark.parametrize(
+    ("enum", "kind", "message"),
+    [
+        ([{"value": "A"}, {"value": "A"}], "VARCHAR", "repeats a value"),
+        ([{"value": "1"}], "DOUBLE", "VARCHAR columns"),
+        ([{"value": "A", "label": ""}], "VARCHAR", "label"),
+        ([{"value": "A", "meaning": "x"}], "VARCHAR", "Extra inputs"),
+    ],
+)
+def test_a_wrong_enum_is_refused(enum, kind, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _with_enum(enum, kind=kind)
+
+
+def test_every_enum_in_the_contracts_is_checked_once() -> None:
+    judged = 0
+    for contract in load_contracts(CHECKOUT / "contracts").values():
+        found = checks(contract)
+        for prop in contract.table.properties:
+            if prop.enum:
+                (check,) = [c for c in found if c.column == prop.name]
+                assert all(f"'{item.value}'" in check.query for item in prop.enum)
+                judged += 1
+    assert judged >= 9
+
+
+# Checks every raw contract gets ----------------------------------------------
+
+
+def _raw_checks(raw: int, staged: int, files: int | None) -> dict[str, float | None]:
+    """has_rows and rows_raw_to_staging on tables of these sizes."""
+    contract = load_contracts(CHECKOUT / "contracts")["massive_splits"]
+    found = {c.name: c for c in checks(contract)}
+    with duckdb.connect() as connection:
+        connection.execute("create schema raw")
+        connection.execute("create table raw.pinned_files (source text, files bigint)")
+        if files is not None:
+            connection.execute(
+                "insert into raw.pinned_files values ('massive-splits', ?)", [files]
+            )
+        for name, size in (("raw.massive_splits", raw), ("t", staged)):
+            connection.execute(f"create table {name} as from range({size})")  # noqa: S608
+        return {
+            name: connection.execute(found[name].sql("t")).fetchone()[0]
+            for name in ("has_rows", "rows_raw_to_staging")
+        }
+
+
+@pytest.mark.parametrize(
+    ("raw", "staged", "files", "has_rows", "lost"),
+    [
+        (3, 3, 2, 0, 0),
+        (0, 0, 0, 0, 0),  # a source nobody has fetched yet
+        (0, 0, 2, 2, 0),  # two files gave no rows
+        (0, 0, None, None, 0),  # nothing pinned, so it cannot be judged
+        (5, 3, 2, 0, 2),
+        (3, 4, 2, 0, 1),
+    ],
+)
+def test_files_give_rows_and_staging_keeps_them(
+    raw, staged, files, has_rows, lost
+) -> None:
+    assert _raw_checks(raw, staged, files) == {
+        "has_rows": has_rows,
+        "rows_raw_to_staging": lost,
+    }
+
+
 def test_conditions_fail_closed() -> None:
     contract = Contract.model_validate(
         _with_rules(
@@ -249,21 +388,66 @@ def test_conditions_fail_closed() -> None:
     assert relation(contract) == 'staging."stg_massive_splits"'
 
 
+def _data_tests(model: str, kind: str) -> dict[str, dict]:
+    path = CHECKOUT / "transform" / "models" / f"{model}.yml"
+    listed = yaml.safe_load(path.read_text())["models"][0]["data_tests"]
+    return {t[kind]["name"]: t[kind] for t in listed if kind in t}
+
+
 def test_rules_become_dbt_tests() -> None:
-    schema = yaml.safe_load(
-        (CHECKOUT / "transform/models/marts/fct_daily_bars.yml").read_text()
-    )
-    tests = [
-        t["odcs_quality"]
-        for t in schema["models"][0]["data_tests"]
-        if "odcs_quality" in t
-    ]
-    by_name = {t["name"]: t for t in tests}
+    by_name = _data_tests("marts/fct_daily_bars", "odcs_check")
     move = by_name["odcs__fct_daily_bars__market_wide_move"]
     assert move["config"]["severity"] == "error"
     assert move["arguments"]["condition"] == "value < 0.15"
-    assert "{object}" in move["arguments"]["query"]
+    assert "{object}" in move["arguments"]["measure_sql"]
     assert by_name["odcs__fct_daily_bars__fresh_bars"]["config"]["severity"] == "warn"
+    kinds = _data_tests("staging/stg_massive_dividends", "odcs_check")
+    judge = {name: t["arguments"]["nothing_to_judge"] for name, t in kinds.items()}
+    assert judge["odcs__massive_dividends__currency_code"] is True
+    assert judge["odcs__massive_dividends__positive_cash"] is False
+
+
+def test_every_raw_contract_lists_its_unreadable_values() -> None:
+    raw = [c for c in load_contracts().values() if c.kind_ == "raw"]
+    for contract in raw:
+        found = _data_tests(f"staging/{contract.model_name}", "values_are_read")
+        test = found[f"{contract.id}_values_are_read"]
+        assert test["config"]["severity"] == "error"
+    assert len(raw) == 9
+
+
+# Outcomes ----------------------------------------------------------------------
+
+
+def test_could_not_run_is_not_the_same_as_failed(tmp_path: Path) -> None:
+    contract = load_contracts(CHECKOUT / "contracts")["massive_dividends"]
+    rules = {"positive_cash": "fail", "has_rows": "error", "currency_code": "error"}
+    said = {
+        "has_rows": "Invalid Input Error: The check returned no number, so ...",
+        "currency_code": "Invalid Input Error: Not evaluated: no row has a value",
+    }
+    nodes = [
+        {
+            "unique_id": f"test.quantflux.odcs__massive_dividends__{rule}.abc123",
+            "status": status,
+            "message": said.get(rule),
+        }
+        for rule, status in rules.items()
+    ]
+    path = tmp_path / "run_results.json"
+    path.write_text(json.dumps({"results": nodes}))
+    statuses = read_run_results(path)
+    contracts = {contract.id: contract}
+    found = results(contracts, statuses, measure(tmp_path / "none", contracts))
+    by_rule = {r.rule: r.status for r in found}
+    assert by_rule["positive_cash"] == "fail"
+    assert by_rule["has_rows"] == "error"
+    assert by_rule["currency_code"] == "not_evaluated"
+    assert by_rule["rows_raw_to_staging"] == "not_run"
+    lines = failures(found, contracts, tmp_path / "none")
+    assert len(lines) == 3
+    assert any("could not run or returned no number" in line for line in lines)
+    assert any("no row has a value in currency" in line for line in lines)
 
 
 # Products --------------------------------------------------------------------
@@ -319,61 +503,93 @@ def test_a_mart_has_exactly_one_product(tmp_path: Path) -> None:
 # Builds ----------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
-
-
-def _add_day(root: Path, day: date, high: float, low: float) -> None:
-    body = json.loads(grouped(0))
-    for row in body["results"]:
-        row.update(t=bar_start_ms(day), h=high, l=low, o=low, c=low, vw=low)
-    ingest.load(
-        root,
-        load_catalog()["massive-stocks-daily"],
-        {"period": day.isoformat()},
-        respond({"/v2/": json.dumps(body).encode()}),
+def _statuses(root: Path) -> dict[tuple[str, str], str]:
+    """Each rule's outcome in the lake's last build, passed or not."""
+    newest = max(
+        (root / "builds").glob("*/quality.json"), key=lambda p: p.stat().st_mtime_ns
     )
+    return {
+        (r["contract"], r["rule"]): r["status"] for r in json.loads(newest.read_text())
+    }
+
+
+GOOD_FRIDAY, TUESDAY = date(2026, 4, 3), date(2026, 4, 14)
 
 
 @pytest.mark.parametrize(
-    ("day", "high", "low", "rule"),
+    ("bars", "rule"),
     [
-        (date(2026, 3, 9), 9.0, 11.0, "ohlc_consistent"),
-        (date(2026, 3, 20), 11.0, 10.9, "no_missing_trading_days"),
-        (date(2026, 3, 9), 0.002, 0.001, "market_wide_move"),
+        ([bar(date(2026, 4, 9), h=9.0, l=11.0)], "ohlc_consistent"),
+        # Thursday 9, Friday 10 and Monday 13 April have no file.
+        ([bar(TUESDAY)], "no_missing_trading_days"),
+        ([bar(GOOD_FRIDAY)], "bars_only_on_sessions"),
+        # A bar past the declared calendar fails until the calendar is extended.
+        ([bar(date(2028, 1, 3))], "bars_only_on_sessions"),
+        ([bar(date(2026, 4, 9), "SYNB", c="ten")], "values_are_read"),
     ],
 )
-def test_bad_data_never_becomes_latest(
-    tmp_path: Path, day: date, high: float, low: float, rule: str
-) -> None:
+def test_bad_data_never_becomes_latest(tmp_path: Path, bars, rule: str) -> None:
     price_lake(tmp_path)
     first = build(tmp_path, NOW)
-    _add_day(tmp_path, day, high, low)
-    with pytest.raises(BuildFailed, match=rule):
-        build(tmp_path, NOW + timedelta(days=1))
+    save_day(tmp_path, date(2026, 4, 9), *bars)
+    with pytest.raises(BuildFailed, match=f"massive_daily_bars.{rule}"):
+        build(tmp_path, NOW)
     found = latest_build(tmp_path)
     assert found is not None and found[0].build_id == first.build_id
-    (held,) = (tmp_path / "builds").glob("*/failure.json")
-    failed = json.loads((held.parent / "quality.json").read_text())
-    statuses = {r["rule"]: r["status"] for r in failed}
-    assert statuses[rule] == "fail"
+    assert _statuses(tmp_path)[("massive_daily_bars", rule)] == "fail"
+
+
+def test_a_market_wide_jump_never_becomes_latest(tmp_path: Path) -> None:
+    price_lake(tmp_path)
+    save_day(tmp_path, date(2026, 4, 9), bar(date(2026, 4, 9), close=0.001))
+    with pytest.raises(BuildFailed, match="market_wide_move"):
+        build(tmp_path, NOW)
+    assert latest_build(tmp_path) is None
+
+
+def test_an_ordinary_tuesday_is_missed_and_a_holiday_is_not(tmp_path: Path) -> None:
+    # DAYS leaves out Good Friday, and the calendar does too.
+    price_lake(tmp_path)
+    manifest = build(tmp_path, NOW)
+    by_rule = {(r.contract, r.rule): r for r in manifest.quality}
+    for contract in ("massive_daily_bars", "fct_daily_bars"):
+        for rule in ("no_missing_trading_days", "bars_only_on_sessions"):
+            assert by_rule[(contract, rule)].status == "pass"
+            assert by_rule[(contract, rule)].value == 0.0
+    tuesday = date(2026, 4, 7)
+    assert tuesday in DAYS
+    other = tmp_path / "other"
+    price_lake(other, [day for day in DAYS if day != tuesday])
+    with pytest.raises(BuildFailed, match="no_missing_trading_days.*: 1.0, needs"):
+        build(other, NOW)
+    assert latest_build(other) is None
+
+
+def test_a_column_with_no_values_holds_the_build(tmp_path: Path) -> None:
+    price_lake(tmp_path)
+    save_dividends(tmp_path, {"currency": None}, {"currency": ""})
+    with pytest.raises(BuildFailed, match="no row has a value in currency"):
+        build(tmp_path, NOW)
+    key = ("massive_dividends", "currency_code")
+    assert _statuses(tmp_path)[key] == "not_evaluated"
 
 
 def test_warnings_are_recorded_and_passed_on(tmp_path: Path) -> None:
     price_lake(tmp_path)
+    save_dividends(tmp_path, {}, {"dividend_type": "recurring"})
     manifest = build(tmp_path, NOW)
     by_rule = {(r.contract, r.rule): r for r in manifest.quality}
     assert len(by_rule) == sum(len(checks(c)) for c in load_contracts().values())
-    # The synthetic splits include one with a zero side: dropped, and warned.
-    zero = by_rule[("massive_splits", "positive_ratio")]
-    assert (zero.status, zero.value, zero.severity) == ("warn", 1.0, "warning")
+    new = by_rule[("massive_dividends", "enum_dividend_type")]
+    assert (new.status, new.value, new.severity) == ("warn", 1.0, "warning")
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].status == "pass"
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].value == 0.0
+    # A source nobody has fetched holds nothing back.
+    assert by_rule[("sec_13f_infotable", "has_rows")].status == "pass"
     upstream = {c.id for c in upstream_contracts("fct_daily_bars")}
-    assert "massive_splits" in upstream and "sec_13f_infotable" not in upstream
+    assert "massive_dividends" in upstream and "sec_13f_infotable" not in upstream
     warned = manifest.quality_for(upstream)
-    assert zero in warned
+    assert new in warned
     assert all(r.status != "pass" and r.contract in upstream for r in warned)
     stored = BuildManifest.model_validate_json(
         (tmp_path / "builds" / manifest.build_id / "manifest.json").read_text()

@@ -254,11 +254,20 @@ that returns one number. Each takes one operator (`mustBe`,
 
 - `severity: error` fails the build, so bad data never becomes LATEST. These
   catch corrupt bars (high below low, a price of zero), a partial daily file
-  (under half the median bars per file), a missing trading day (a gap of more
-  than five calendar days), a market-wide jump that is really a bad file or a
+  (under half the median bars per file), an NYSE session with no bars or a bar on
+  a day the exchange was closed (`calendars/nyse.yaml`), a market-wide jump that is really a bad file or a
   missed split (a day's median return of 15% or more), returns of over 50%
   on more than 1% of rows, a truncated SEC quarter, and malformed tickers,
   currencies and accession numbers.
+- Every raw contract is also checked, without a rule of its own, that its files
+  gave rows, that staging kept each one, and that staging could read every value.
+  A value it cannot read is left empty and listed with its column, its text and
+  its file, and the build fails. A column whose publisher really sends such
+  values declares `tolerateUnreadable` with the reason, and then it is a warning.
+- A column with an `enum` warns when a value is not on the list. Where a mart
+  selects or signs rows by the column, the rule is an error.
+- A rule that could not run, or that had no value to judge, fails the build
+  whatever its severity.
 - `severity: warning` passes but is recorded: more rows than usual with
   implausible prices or values, dropped splits, filings dated before their
   trade, and stale data (timeliness).

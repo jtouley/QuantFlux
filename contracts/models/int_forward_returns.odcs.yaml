@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_forward_returns
 name: 'Forward total returns after each trading day (outcomes, never features)'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Measure what an investor deciding at a day's close earned over the following weeks, to score

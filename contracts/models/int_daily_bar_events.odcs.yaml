@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Put each day's corporate actions beside its bar, so returns can account for them.

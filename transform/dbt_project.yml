@@ -1,16 +1,22 @@
 # The transform project: raw -> staging -> intermediate -> marts, on DuckDB.
 # Every model under models/ is generated from contracts/ by `quantflux-contracts`;
 # nothing there is written by hand. Inputs are raw sources resolved by the qf_raw
-# plugin (profiles.yml). There are no seeds and no data files here.
+# plugin (profiles.yml). The one seed, models/calendar/nyse_sessions.csv, is
+# generated too, from calendars/nyse.yaml. There are no market data files here.
 name: quantflux
 version: "0.1.0"
 config-version: 2
 profile: quantflux
 
 model-paths: ["models"]
+seed-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
 clean-targets: [target]
+
+on-run-start:
+  - "create schema if not exists raw"
+  - "{{ record_pinned_files() }}"
 
 models:
   quantflux:

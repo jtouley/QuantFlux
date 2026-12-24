@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_form345_submission
 name: 'SEC insider filings (Forms 3, 4, 5): one row per filing'
-version: 1.2.0
+version: 1.3.0
 status: active
 description:
   purpose: 'Identify each insider filing: who the issuer is, what form it is and when it was filed, so
@@ -68,6 +68,13 @@ schema:
     required: false
     description: Submission type is either an initial filing Form 3,4,5 or an amendment of either 3/A,
       4/A or 5/A
+    enum:
+    - {value: '3'}
+    - {value: '4'}
+    - {value: '5'}
+    - {value: '3/A'}
+    - {value: '4/A'}
+    - {value: '5/A'}
     customProperties:
     - property: sourceField
       value: DOCUMENT_TYPE

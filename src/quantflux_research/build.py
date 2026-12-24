@@ -45,6 +45,7 @@ from quantflux_research.products import load_products
 from quantflux_research.quality import (
     QualityResult,
     checks,
+    failures,
     measure,
     read_run_results,
     results,
@@ -101,16 +102,6 @@ def raw_sources() -> list[str]:
             if c.kind_ == "raw"
         }
     )
-
-
-def _failure(verdict: release.Verdict, quality: list[QualityResult]) -> str:
-    """Name what failed: the gate's reason, then each broken rule's value."""
-    rules = [
-        f"{r.contract}.{r.rule} ({r.dimension}): {r.value}, needs {r.condition}"
-        for r in quality
-        if r.status not in ("pass", "warn")
-    ]
-    return "; ".join([verdict.reason() or "see the logs", *rules])
 
 
 def _checked_contracts() -> dict[str, Contract]:
@@ -201,8 +192,9 @@ def _run(
             "quality": quality_json,
         }
         _write_json(directory / "failure.json", record)
+        why = [verdict.reason(), *failures(quality, contracts, warehouse)]
         raise BuildFailed(
-            f"the build failed; LATEST is unchanged. {_failure(verdict, quality)}. "
+            f"the build failed; LATEST is unchanged. {'; '.join(why)}. "
             f"Record: {directory / 'failure.json'}; logs: {directory / 'dbt' / 'logs'}"
         )
     manifest = BuildManifest(

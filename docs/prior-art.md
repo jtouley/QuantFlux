@@ -70,6 +70,15 @@ version must rise by what the class requires (`make contract-versions`).
 coffee-data-tracker).** Each build stores a diff against the one it replaces, a
 mart that shrinks holds LATEST, and a serving log records every move and rollback.
 
+**Read every value, and say which could not be read (health-data-registry).**
+Staging uses `TRY_CAST`, and one generated test per raw contract lists what it
+left empty. Contract SQL is parsed before it is used and may only read the
+contract's own table.
+
+**Exact sessions (exchange_calendars).** `calendars/nyse.yaml` declares the NYSE's
+closures and early closes from 2016 to 2027, compared with exchange_calendars'
+3,016 sessions. The price rules, the fetcher and `quantflux-status` read it.
+
 **Save first, check after (health-data-registry).** `quantflux-ingest` keeps every
 response before it is read, checkpoints each one, and gives a manifest only to a
 load that passes. Two differences are deliberate: a failed error rule never

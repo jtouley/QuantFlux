@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: sec_13f_infotable
 name: 'SEC Form 13F: holdings'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Each long position a manager reported at a quarter end, by CUSIP.
@@ -92,7 +92,18 @@ schema:
     physicalType: VARCHAR
     logicalType: string
     required: true
-    description: SH for shares, PRN for principal amount of debt.
+    description: Whether the amount counts shares or is a principal amount of debt.
+    enum:
+    - {value: 'SH', label: Shares}
+    - {value: 'PRN', label: Principal amount}
+    quality:
+    - name: known_amount_type
+      description: Every amount is shares or principal (0 of 124 million lines were neither when calibrated).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: A principal amount read as shares would swamp a crowding figure.
     customProperties:
     - property: sourceField
       value: SSHPRNAMTTYPE
@@ -101,6 +112,17 @@ schema:
     logicalType: string
     required: false
     description: Put or Call when the line is an option position; empty for the security itself.
+    enum:
+    - {value: 'Put'}
+    - {value: 'Call'}
+    quality:
+    - name: known_option_type
+      description: Every option line is a Put or a Call (0 were neither, on 54 data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The mart tells shares from options by it.
     customProperties:
     - property: sourceField
       value: PUTCALL

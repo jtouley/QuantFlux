@@ -3,9 +3,9 @@
 select
   NULLIF(trim("split_id"), '') AS "split_id",
   NULLIF(trim("symbol"), '') AS "symbol",
-  CAST(NULLIF(trim("execution_date"), '') AS DATE) AS "execution_date",
-  CAST(NULLIF(trim("split_from"), '') AS DOUBLE) AS "split_from",
-  CAST(NULLIF(trim("split_to"), '') AS DOUBLE) AS "split_to",
+  CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE) AS "execution_date",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("split_from"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("split_from"), '') END AS DOUBLE) AS "split_from",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("split_to"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("split_to"), '') END AS DOUBLE) AS "split_to",
   "_snapshot_id",
   "_raw_sha256",
   "_period"
