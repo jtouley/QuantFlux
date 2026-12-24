@@ -528,7 +528,7 @@ GOOD_FRIDAY, TUESDAY = date(2026, 4, 3), date(2026, 4, 14)
         ([bar(TUESDAY)], "no_missing_trading_days"),
         ([bar(GOOD_FRIDAY)], "bars_only_on_sessions"),
         # A bar past the declared calendar fails until the calendar is extended.
-        ([bar(date(2028, 1, 3))], "bars_only_on_sessions"),
+        ([bar(date(2029, 1, 2))], "bars_only_on_sessions"),
         ([bar(date(2026, 4, 9), "SYNB", c="ten")], "values_are_read"),
     ],
 )

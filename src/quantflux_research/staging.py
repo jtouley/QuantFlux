@@ -22,6 +22,11 @@ _PLAIN = {
     "DOUBLE": "[0-9]{1,18}([.][0-9]+)?",
     "DECIMAL(38, 6)": "[0-9]{1,18}([.][0-9]+)?",
 }
+# DuckDB reads text into a DECIMAL wider than 18 digits about 60 times slower than
+# into DECIMAL(18, 6): 143 s against 2.5 s for 20 million 13F amounts, the same
+# values. So plain amounts that fit the narrow type go through it.
+_WIDE, _NARROW = "DECIMAL(38, 6)", "DECIMAL(18, 6)"
+_FITS_NARROW = "[0-9]{1,12}([.][0-9]{1,6})?"
 _EXPECTED = {
     "integer": "a whole number",
     "number": "a number",
@@ -56,10 +61,17 @@ def typed(prop: Property) -> str:
     if prop.physicalType == "DATE":
         layout = literal(prop.custom("dateFormat") or _ISO_DATE)
         return f"CAST(try_strptime({raw}, {layout}) AS DATE)"
+    value = raw
     if prop.logicalType in ("integer", "number"):
         pattern = literal(_WHOLE if prop.logicalType == "integer" else _NUMBER)
-        raw = f"CASE WHEN regexp_full_match({raw}, {pattern}) THEN {raw} END"
-    return f"TRY_CAST({raw} AS {prop.physicalType})"
+        value = f"CASE WHEN regexp_full_match({raw}, {pattern}) THEN {raw} END"
+    read = f"TRY_CAST({value} AS {prop.physicalType})"
+    if prop.physicalType != _WIDE:
+        return read
+    return (
+        f"CASE WHEN regexp_full_match({raw}, {literal(_FITS_NARROW)}) "
+        f"THEN CAST(TRY_CAST({raw} AS {_NARROW}) AS {_WIDE}) ELSE {read} END"
+    )
 
 
 def _problem(prop: Property) -> tuple[str, str] | None:

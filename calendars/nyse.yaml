@@ -9,11 +9,12 @@ source: NYSE, Holidays and Trading Hours
 source_url: https://www.nyse.com/markets/hours-calendars
 reviewed: 2026-12-24
 review: >-
-  Entered from NYSE's yearly holiday lists as known, then every session and early close compared
-  with exchange_calendars 4.13.4 (3,016 sessions, 24 early closes, no difference). NYSE's page was
-  not opened in this review; read 2026 and 2027 against it at the next one.
+  2026 to 2028 were read against NYSE's own page on the review date, closures and early closes.
+  Earlier years were entered from NYSE's yearly lists as known, then every session and early close
+  to 2027 was compared with exchange_calendars 4.13.4 (no difference). The two days of mourning
+  were checked against NYSE's press releases.
 first_day: 2016-01-01
-last_day: 2027-12-31
+last_day: 2028-12-31
 regular_close: "16:00"
 early_close: "13:00"
 closures:
@@ -45,7 +46,7 @@ closures:
 - {day: 2018-11-22, reason: "Thanksgiving Day"}
 - day: 2018-12-05
   reason: "National Day of Mourning for President George H. W. Bush"
-  source: NYSE notice that its markets close on 5 December 2018
+  source: https://ir.theice.com/press/news-details/2018/New-York-Stock-Exchange-to-Honor-President-George-H-W-Bush/default.aspx
 - {day: 2018-12-25, reason: "Christmas Day"}
 - {day: 2019-01-01, reason: "New Year's Day"}
 - {day: 2019-01-21, reason: "Martin Luther King, Jr. Day"}
@@ -106,7 +107,7 @@ closures:
 - {day: 2025-01-01, reason: "New Year's Day"}
 - day: 2025-01-09
   reason: "National Day of Mourning for President Jimmy Carter"
-  source: NYSE notice that its markets close on 9 January 2025
+  source: https://ir.theice.com/press/news-details/2024/The-New-York-Stock-Exchange-Will-Close-Markets-on-January-9-to-Honor-the-Passing-of-Former-President-Jimmy-Carter-on-National-Day-of-Mourning/default.aspx
 - {day: 2025-01-20, reason: "Martin Luther King, Jr. Day"}
 - {day: 2025-02-17, reason: "Washington's Birthday"}
 - {day: 2025-04-18, reason: "Good Friday"}
@@ -136,6 +137,16 @@ closures:
 - {day: 2027-09-06, reason: "Labor Day"}
 - {day: 2027-11-25, reason: "Thanksgiving Day"}
 - {day: 2027-12-24, reason: "Christmas Day"}
+# New Year's Day 2028 falls on a Saturday, and NYSE observes no holiday for it.
+- {day: 2028-01-17, reason: "Martin Luther King, Jr. Day"}
+- {day: 2028-02-21, reason: "Washington's Birthday"}
+- {day: 2028-04-14, reason: "Good Friday"}
+- {day: 2028-05-29, reason: "Memorial Day"}
+- {day: 2028-06-19, reason: "Juneteenth"}
+- {day: 2028-07-04, reason: "Independence Day"}
+- {day: 2028-09-04, reason: "Labor Day"}
+- {day: 2028-11-23, reason: "Thanksgiving Day"}
+- {day: 2028-12-25, reason: "Christmas Day"}
 early_closes:
 - {day: 2016-11-25, reason: "Day after Thanksgiving"}
 - {day: 2017-07-03, reason: "Day before Independence Day"}
@@ -161,3 +172,5 @@ early_closes:
 - {day: 2026-11-27, reason: "Day after Thanksgiving"}
 - {day: 2026-12-24, reason: "Christmas Eve"}
 - {day: 2027-11-26, reason: "Day after Thanksgiving"}
+- {day: 2028-07-03, reason: "Day before Independence Day"}
+- {day: 2028-11-24, reason: "Day after Thanksgiving"}

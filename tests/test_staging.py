@@ -93,6 +93,17 @@ def test_numbers_are_plain_and_never_rounded() -> None:
     assert _read("DECIMAL(38, 6)", ["9" * 33, "9" * 30 + "x"]) == [None, None]
 
 
+def test_the_fast_read_of_a_wide_decimal_gives_the_value_a_plain_cast_gives() -> None:
+    # Either side of what fits DECIMAL(18, 6), which reads far faster.
+    edges = ["0", "007", "1.5", "999999999999.999999", "1000000000000"]
+    edges += ["1234567890123.5", "1.1234567", "3.", ".5", "-2", "12345678901234567890"]
+    with duckdb.connect() as connection:
+        plain = connection.execute(
+            "select list(CAST(v AS DECIMAL(38, 6))) from unnest(?) t(v)", [edges]
+        ).fetchall()[0][0]
+    assert _read("DECIMAL(38, 6)", edges) == plain
+
+
 def test_an_unknown_flag_is_left_empty() -> None:
     flags = {"true": ["Y"], "false": ["N"]}
     assert _read("BOOLEAN", ["Y", "N", "", "maybe"], booleanValues=flags) == [

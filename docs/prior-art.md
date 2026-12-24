@@ -76,8 +76,8 @@ left empty. Contract SQL is parsed before it is used and may only read the
 contract's own table.
 
 **Exact sessions (exchange_calendars).** `calendars/nyse.yaml` declares the NYSE's
-closures and early closes from 2016 to 2027, compared with exchange_calendars'
-3,016 sessions. The price rules, the fetcher and `quantflux-status` read it.
+closures and early closes from 2016 to 2028: the coming years read from NYSE's own page, the 3,016 sessions
+to 2027 compared with exchange_calendars. The price rules, the fetcher and `quantflux-status` read it.
 
 **Save first, check after (health-data-registry).** `quantflux-ingest` keeps every
 response before it is read, checkpoints each one, and gives a manifest only to a

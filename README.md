@@ -250,15 +250,15 @@ table or on a column: `library` rules use the standard metrics (`nullValues`,
 `duplicateValues`, `rowCount`), and `sql` rules give a query over `{object}`
 that returns one number. Each takes one operator (`mustBe`,
 `mustBeLessThan`, `mustBeBetween`, ...), a `dimension` and a `severity`.
-`quantflux-contracts` generates every rule into an `odcs_quality` dbt test.
+`quantflux-contracts` generates every rule into an `odcs_check` dbt test.
 
 - `severity: error` fails the build, so bad data never becomes LATEST. These
   catch corrupt bars (high below low, a price of zero), a partial daily file
-  (under half the median bars per file), an NYSE session with no bars or a bar on
-  a day the exchange was closed (`calendars/nyse.yaml`), a market-wide jump that is really a bad file or a
-  missed split (a day's median return of 15% or more), returns of over 50%
-  on more than 1% of rows, a truncated SEC quarter, and malformed tickers,
-  currencies and accession numbers.
+  (under half the median bars per file), an NYSE session with no bars or a bar
+  on a day the exchange was closed (`calendars/nyse.yaml`), a market-wide jump
+  that is really a bad file or a missed split (a day's median return of 15% or
+  more), returns of over 50% on more than 1% of rows, a truncated SEC quarter,
+  and malformed tickers, currencies and accession numbers.
 - Every raw contract is also checked, without a rule of its own, that its files
   gave rows, that staging kept each one, and that staging could read every value.
   A value it cannot read is left empty and listed with its column, its text and

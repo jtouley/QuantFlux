@@ -38,7 +38,7 @@ def test_sessions_close_at_four_or_at_one() -> None:
         calendar.close_time(date(2026, 11, 26))
 
 
-@pytest.mark.parametrize("day", [date(2015, 12, 31), date(2028, 1, 3)])
+@pytest.mark.parametrize("day", [date(2015, 12, 31), date(2029, 1, 2)])
 def test_a_day_nobody_declared_is_refused(day: date) -> None:
     for ask in (calendar.is_session, calendar.close_time):
         with pytest.raises(ValueError, match="outside nyse's declared range"):

@@ -2,7 +2,7 @@
 version: 2
 seeds:
 - name: nyse_sessions
-  description: Every day the NYSE opened, or will, from 2016-01-01 to 2027-12-31 (calendars/nyse.yaml,
+  description: Every day the NYSE opened, or will, from 2016-01-01 to 2028-12-31 (calendars/nyse.yaml,
     reviewed 2026-12-24). A day outside that range is on no row.
   config:
     schema: calendar
