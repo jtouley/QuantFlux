@@ -42,6 +42,16 @@ has `ACTIVE`, `REDUCING` (only orders that shrink a position) and `HALTED`
 only shrinks a held position. Nothing to change; the comparison confirms the
 design.
 
+**Factor evaluation before strategy backtests (alphalens).** Alphalens judges a
+factor by forward returns per quantile, information coefficient and turnover
+before any portfolio is built. `evaluate.py` does so with block-bootstrap
+intervals and a Bonferroni adjustment for every test recorded on the same days.
+
+**Embargo in walk-forward (skfolio, after López de Prado).** skfolio's
+`WalkForward` drops `purged_size` observations at the end of each training
+window. A strategy's `split.embargo_days` leaves the same gap before each
+validation year and before the sealed window.
+
 **Paper by default, toolsets narrow (alpaca-mcp-server).** Alpaca's server is
 paper unless `ALPACA_PAPER_TRADE=false` and limits tools with
 `ALPACA_TOOLSETS`, but has no per-order confirmation: its README asks people to
@@ -50,18 +60,6 @@ until a reviewed adapter; elicitation on every order), which is hard rule 2.
 
 ## Planned, in order
 
-1. **Factor evaluation before strategy backtests (alphalens).** Alphalens
-   judges a factor by forward returns per quantile, information coefficient
-   and turnover before any portfolio is built. Add `evaluate_feature`: per
-   rebalance day, rank IC against next-period returns and the top-minus-bottom
-   quantile spread, with the same block-bootstrap intervals. Cheap, and it
-   kills weak signals before they consume trials.
-2. **Purge and embargo in walk-forward (skfolio, after López de Prado).**
-   skfolio's `WalkForward` drops `purged_size` observations at the end of each
-   training window, and `CombinatorialPurgedCV` adds an `embargo_size` after
-   each test window, because features and labels are serially correlated. Add
-   `embargo_days` to the strategy's split and leave that gap between the
-   selection history and each validation year.
 3. **Breaking-change check for contracts (datacontract-cli `breaking`).**
    `datacontract breaking v1 v2` fails when a change breaks a guarantee
    consumers rely on. Add `quantflux-contracts --breaking <git ref>`: a removed

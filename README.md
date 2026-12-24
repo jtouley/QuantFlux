@@ -234,6 +234,51 @@ event returns). Each port's version must match its contract's, every mart is
 the output of exactly one product, and each output may read only the
 product's inputs.
 
+## Judge a signal before backtesting it
+
+`quantflux-evaluate` (and the `evaluate_signal` tool) asks whether a feature's
+ranking says anything about what happened next, before a portfolio, costs or
+taxes come into it. It follows alphalens. On each rebalance close it ranks a
+point-in-time universe by the feature and reports, per horizon in trading days
+(default 5, 21 and 63): the mean Spearman rank IC against forward returns, each
+quantile's mean return less the universe's, the top-minus-bottom spread, how
+much of the top and bottom quantile is new at each rebalance, and the feature's
+rank autocorrelation.
+
+```sh
+uv run --locked --no-editable quantflux-evaluate --feature momentum \
+  --params '{"lookback_days": 126, "skip_days": 21}' \
+  --start 2025-01-01 --end 2025-12-31 --top 1000 --min-price 5 --rebalance weekly
+uv run --locked --no-editable quantflux-evaluate --strategy example-swing
+```
+
+- Timing is the backtester's: decide at a close, enter at the next close. A
+  forward window that would run past `--end` is not used, so nothing after the
+  window is read. A name that stops trading is kept at its last close and
+  counted.
+- `--top N` is the N symbols with the highest median traded price x volume over
+  their last 63 bars, at `--min-price` or more, recomputed every rebalance day
+  from bars available at that close. Delisted names are in the bars. `--symbols`
+  takes a fixed list instead; one chosen today is biased towards survivors.
+- With `--strategy`, the feature, params, grid and rebalance come from the
+  strategy's `research` section and the window defaults to its train window. No
+  run may reach the sealed period of a strategy that uses the same feature.
+- Intervals are 95% circular block-bootstrap intervals. Overlapping forward
+  windows are serially correlated, so a block covers the horizon.
+- Every distinct test (feature, params, universe, rebalance, horizon, window) is
+  recorded append-only under `lake/eval/evaluations/`. The p-value for a mean IC
+  of zero is multiplied by the number of recorded tests whose window overlaps
+  this one (Bonferroni). A horizon `passes` under 0.05, `fails` otherwise, and is
+  `insufficient_data` with fewer than six blocks. Looks taken outside this tool
+  are not counted.
+- Results are gross of costs and hold statistics only, never prices; fewer than
+  five scored days give counts only. A signal that passes has earned a backtest,
+  nothing more.
+
+Price features: `momentum`, `reversal` (the negative of the last `days` return),
+`volatility` (the negative of realised volatility, so quiet names rank high) and
+`distance_from_high` (close over the highest close of the last `days` bars).
+
 ## Backtest a strategy
 
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the
@@ -244,7 +289,10 @@ day's close and fill at the next close, paying the half-spread plus at least
 strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
 
 - `train` runs every variant in the grid; `validation` walks forward a year at
-  a time with the variant that was best before each year.
+  a time with the variant that was best before each year. `split.embargo_days`
+  drops that many trading days from the end of the history each choice is made
+  on, so returns still correlated with the scored window do not pick the
+  variant. The default, 0, drops none.
 - Scores carry 95% paired block-bootstrap intervals, and the Sharpe ratio is
   deflated for every variant ever run for the strategy (counted in
   `lake/eval/trials/`).
