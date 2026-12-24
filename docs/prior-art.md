@@ -98,6 +98,59 @@ until a reviewed adapter; elicitation on every order), which is hard rule 2.
    its full lookback, so it cannot drift; add the check when a feature with an
    exponential or recursive warm-up arrives.
 
+## Second round, 2026-12-24
+
+| Project | Stars | Licence | What it has that we lack |
+| --- | --- | --- | --- |
+| QuantConnect/Lean | 23.2k | Apache-2.0 | A security identity that outlives a ticker change |
+| pst-group/pysystemtrade | 3.7k | GPL-3.0 | No-trade buffers |
+| unitedstates/congress-legislators | 2.5k | CC0 | Committee membership (current only) |
+| stefan-jansen/zipline-reloaded | 2.1k | Apache-2.0 | Fills capped by volume, dated symbol map |
+| bashtage/arch | 1.7k | NCSA | Tests of a whole grid of variants at once |
+| bashtage/linearmodels | 1.1k | NCSA | Errors that allow for overlapping events |
+| OpenSourceAP/CrossSection | 1.1k | GPL-2.0, data CC BY 4.0 | Returns of 212 published predictors |
+| gerrymanoim/exchange_calendars | 702 | Apache-2.0 | Exact NYSE sessions and early closes |
+
+Candidates from this round, in order of value:
+
+1. **Dated security identity.** Today a renamed ticker looks like a delisting
+   to the backtester, and a reused one joins two companies. The SEC's
+   fails-to-deliver files give (date, CUSIP, symbol) twice a month from 2004;
+   storing them as sent and deriving date ranges would also let 13F crowding
+   be read by ticker. They list only securities with fails, so coverage has
+   holes.
+2. **Earnings events without text parsing.** The SEC's submissions JSON lists
+   each 8-K's item numbers and acceptance time. Item 2.02 dates an earnings
+   release, and the market-adjusted return around it measures the surprise
+   without analyst estimates (OpenSourceAP's `AnnouncementReturn`).
+3. **Compare a signal with published ones (OpenSourceAP).** Its long-short
+   returns end in 2025 and our price history starts in 2024, so this waits for
+   a longer price history.
+4. **No-trade buffer (pysystemtrade).** Trade only when a holding is more than
+   10% away from its target, which saves spread and short-term tax. Its code is
+   GPL, so the idea would be written afresh.
+5. **Joint test of all variants (arch).** Our deflated Sharpe uses the number
+   of trials; `SPA` and `StepM` also use how the variants move together. This
+   needs each variant's daily returns to be kept.
+6. **Volume-capped fills (zipline).** Our backtest fills any size.
+
+Not worth copying: TradingAgents and ai-hedge-fund (no order gate or measured
+edge), RD-Agent (mines factors and mentions no correction for the number
+tried), Great Expectations and Elementary (they overlap our contract rules),
+mlfinlab (all rights reserved), backtrader (last release 2023).
+
+## A source that waits for the owner: FINRA short interest
+
+FINRA's website terms (9 November 2023) bar building a database, bulk copying
+and use with AI or trade-predicting models, so its files are not fetched. The
+API terms are different. Short interest and Reg SHO volume are in the
+`otcMarket` group, for which the Specific Terms for Equity Data allow
+non-commercial personal use (2.2) and derived data (2.4) and rank above the
+general terms. But the API may be used only with a credential FINRA issues
+(3.4), and only the account holder can accept those terms. Read 2026-12-24.
+Next step: the owner opens a free individual account, then a connector goes
+through the API only, never the files.
+
 ## Considered and left
 
 - **edgartools for Forms 4 and 13F.** It parses individual filings into

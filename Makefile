@@ -12,4 +12,4 @@ check:
 
 # The complexity gate alone (also part of check). COMPLEXITY_BASE names another base branch or commit.
 complexity:
-	COMPLEXITY_BASE=$(COMPLEXITY_BASE) uv run --frozen pre-commit run complexipy --all-files
+	COMPLEXITY_BASE=$(COMPLEXITY_BASE) UV_NO_EDITABLE=1 uv run --frozen pre-commit run complexipy --all-files
