@@ -107,6 +107,8 @@ class _Step(NamedTuple):
     # What is held from here on, once the owner has accepted a position. It takes the
     # place of a sum that nobody could follow.
     holds: Decimal | None = None
+    # New shares for each old one, on a split.
+    ratio: Decimal = Decimal(1)
 
 
 class _Difference(NamedTuple):
@@ -185,7 +187,8 @@ def _go_on(paths: dict[str, _Path], change: LedgerAdjustment) -> None:
     paths[change.to_instrument] = path
     holds = change.added if change.kind == "review" else None
     size = change.added - change.removed
-    path.steps.append(_Step(None, size, change.at, holds))
+    ratio = change.added / change.removed if change.removed else Decimal(1)
+    path.steps.append(_Step(None, size, change.at, holds, ratio))
 
 
 def _steps(
@@ -210,8 +213,34 @@ def _steps(
     return [] if ours is None else ours.steps
 
 
+def _as_sent(steps: Sequence[_Step], split: Decimal) -> list[_Step]:
+    """The same steps in the shares an order was sent for, `split` new ones ago."""
+    found, later = [], Decimal(1)
+    for step in reversed(steps):
+        if step.order_id is None:
+            later *= step.ratio
+        else:
+            size = step.quantity * later / split
+            found.append(_Step(step.order_id, size, step.at))
+    return found[::-1]
+
+
+def _until_done(
+    steps: Sequence[_Step], entry_id: str, stop_ids: Sequence[str]
+) -> list[_Step]:
+    """The steps while an entry's stop could rest. A split after that is not its own."""
+    held, entered = Decimal(0), False
+    for at, step in enumerate(steps, start=1):
+        held += step.quantity
+        entered = entered or step.order_id == entry_id
+        if step.order_id in stop_ids or (entered and held == 0):
+            return list(steps[:at])
+    return list(steps)
+
+
 def _expected_stop(
     item: PlacedOrder,
+    split: Decimal,
     settled: bool,
     fills: Iterable[LedgerFill],
     changes: Iterable[LedgerAdjustment],
@@ -229,6 +258,9 @@ def _expected_stop(
         ((key, size),) = order_quantities(last.order).items()
         since = last.recorded_at
     steps = _steps(item.broker_order_id, fills, changes)
+    if split != 1:
+        lived = _until_done(steps, item.broker_order_id, stop_ids)
+        steps = _as_sent(lived, split)
     size, rests = _stop_after(size, item.broker_order_id, stop_ids, steps, since)
     return _Expected({key: size}, None, item.order.attached_stop, settled, rests)
 
@@ -248,6 +280,33 @@ def _moved(
         )
         price = after.stop_price
     return found | {chain[-1]: stop._replace(stop_price=price)}
+
+
+def _expected_stops(
+    item: PlacedOrder,
+    guarded: bool,
+    settled: bool,
+    records: Mapping[str, OrderRecord],
+    fills: Sequence[LedgerFill],
+    changes: Sequence[LedgerAdjustment],
+    moved: Mapping[str, PlacedOrder],
+) -> dict[str, _Expected]:
+    """An entry's own stop, under each ID it has had.
+
+    `guarded` says that the entry filled in part and an order of its own guards that.
+    """
+    entry = records.get(item.broker_order_id)
+    entered = entry is not None and entry.status == "filled"
+    chain = where_moved(item.stop_order_id, moved)
+    last = moved[chain[-2]] if len(chain) > 1 else None
+    held = records.get(item.stop_order_id)
+    split = Decimal(1) if held is None else held.split
+    stop = _expected_stop(item, split, settled and entered, fills, changes, chain, last)
+    if guarded:
+        sizes = order_quantities(item.order)
+        whole = {key: -quantity for key, quantity in sizes.items()}
+        stop = stop._replace(quantities=whole, must_exist=False, rests=False)
+    return _moved(stop, chain, moved)
 
 
 def _expected(
@@ -277,19 +336,10 @@ def _expected(
                 settled and item.status != "rejected",
             )
         if item.stop_order_id is not None:
-            entry = records.get(item.broker_order_id)
-            entered = entry is not None and entry.status == "filled"
-            chain = where_moved(item.stop_order_id, moved)
-            last = moved[chain[-2]] if len(chain) > 1 else None
-            stop = _expected_stop(
-                item, settled and entered, fills, changes, chain, last
+            guarded = item.proposal_id in followed
+            expected |= _expected_stops(
+                item, guarded, settled, records, fills, changes, moved
             )
-            if item.proposal_id in followed:
-                # Its entry filled in part. An order of its own guards that part.
-                sizes = order_quantities(item.order)
-                whole = {key: -quantity for key, quantity in sizes.items()}
-                stop = stop._replace(quantities=whole, must_exist=False, rests=False)
-            expected |= _moved(stop, chain, moved)
     return expected
 
 
@@ -384,10 +434,12 @@ def _compare_orders(
             expected[old] = expected[old]._replace(rests=None)
     differences: list[_Difference] = []
     for order_id, ours in expected.items():
+        record = records.get(order_id)
         filled = filled_quantities(broker.fills, order_id)
-        differences += _placed_differences(
-            order_id, ours, records.get(order_id), filled
-        )
+        if record is not None and record.split != 1:
+            # In the shares it was sent for, as everything else about the order.
+            filled = {key: total / record.split for key, total in filled.items()}
+        differences += _placed_differences(order_id, ours, record, filled)
     differences += [
         _unplaced(record, ledger.sent, filled_quantities(broker.fills, order_id))
         for order_id, record in records.items()

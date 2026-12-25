@@ -1,0 +1,8 @@
+# An example of loop/owner/settings.yaml in the lake. Invented numbers: write your own.
+account:
+  cash: 100000          # what each strategy's simulated account starts with
+  slippage_bps: 5       # paid on each side on top of the declared spread, in hundredths of a percent
+compete:                # declared before the first evening, the same for every strategy
+  index: index-fund     # the two strategies every other is measured against, by ID
+  bar: my-dip
+  drop_loss_pct: 30     # a strategy that has lost this much of its cash sells and stops for good

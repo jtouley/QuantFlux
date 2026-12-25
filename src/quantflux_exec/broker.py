@@ -131,6 +131,9 @@ class OrderRecord(Frozen):
     submitted_at: AwareDatetime
     # The entry this order protects, for the stop an entry carried.
     attached_to: str | None = None
+    # New shares for each share it was sent for, where a split changed a resting order
+    # and the broker still shows the one we sent. Quantities and prices are as sent.
+    split: Decimal = Decimal(1)
 
 
 def filled_quantities(fills: Sequence[Fill], order_id: str) -> dict[str, Decimal]:
@@ -157,7 +160,7 @@ def open_orders(
                 broker=name,
                 broker_order_id=record.broker_order_id,
                 remaining={
-                    key: quantity - filled.get(key, Decimal(0))
+                    key: quantity * record.split - filled.get(key, Decimal(0))
                     for key, quantity in record.quantities.items()
                 },
                 attached=record.attached_to is not None,
@@ -197,6 +200,9 @@ class Broker(OrderHistory, Protocol):
     # Whether orders only exist in memory. Any other broker's orders need a person's
     # confirmation each time.
     simulated: bool
+    # Whether the account is proven to hold no real money. Orders may go unasked only
+    # where this is True, and a broker that does not say so is taken to be live.
+    paper: bool
     # Whether the terms its prices come under let a model read them.
     prices_to_model: bool
     # What the person agrees to with an entry that carries a stop, when part of it may
@@ -215,6 +221,14 @@ class Broker(OrderHistory, Protocol):
     def heed(self, kill_switch_on: Callable[[], bool]) -> None:
         """Take the kill switch to look at right before an entry is sent, and while
         one is waited for."""
+        ...
+
+    def closed_since(self) -> datetime | None:
+        """When the market last closed, while an order sent now waits for the next open.
+
+        None when this broker takes orders while the market trades. A price as of that
+        close is then the newest there can be.
+        """
         ...
 
     def refusal(self, order: Order) -> str | None:
@@ -317,6 +331,7 @@ class SimBroker:
     """
 
     simulated = True
+    paper = True
     prices_to_model = True
     follow_up = None
 
@@ -463,6 +478,9 @@ class SimBroker:
 
     def heed(self, kill_switch_on: Callable[[], bool]) -> None:
         return None  # an order fills or rests at once, so there is no wait to end
+
+    def closed_since(self) -> datetime | None:
+        return None
 
     def refusal(self, order: Order) -> str | None:
         return None

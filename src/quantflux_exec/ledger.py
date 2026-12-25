@@ -34,6 +34,9 @@ KINDS = frozenset(
         "reconciliation_ack",
         "reading",
         "start",
+        "opening",
+        "session",
+        "decision",
     }
 )
 SHARED_KINDS = frozenset({"kill_switch"})

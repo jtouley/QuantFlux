@@ -109,6 +109,7 @@ schedule only from `main`, so nothing runs until this branch is merged there.
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 - **The stress index behind `get_regime`, every day:** fetch it, check it against its
   contract and push. Needs `HF_TOKEN`.
+- **The daily loop, after the prices:** see "The daily loop". Needs `HF_TOKEN`.
 
 A job without its secrets says so and stops. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
@@ -539,8 +540,29 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   strategy has scored, on a universe sharing a symbol with it, is refused: wait
   for new data, or seal a window that does not overlap. A score recorded without
   its universe covers every symbol.
-- Shorts, options, margin and crypto are refused until their costs are
-  modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
+- `rebalance` may be a number of trading days. Such a rule has that many start
+  days: the report gives them all with the best, middle and worst, and is judged on
+  the middle one.
+- A strategy may sell one or both ends of its ranking `short`, each with its own
+  count and share of the account, beside its long picks or with `long_share: 0`.
+  It owes the dividends that go ex. Margin follows Alpaca's published table
+  (`control_plane/shorting.yaml`) and is checked with every short at the day's high
+  and every long at its low: an account under it buys all its shorts back at those
+  highs, and one worth nothing or less has ended. A stock that stops trading while
+  short is closed at the higher of its last close and its sale price, and counted.
+- Nobody here knows what a stock cost to borrow, or whether it could be borrowed.
+  The report shows a short strategy at 0%, 25%, 100% and 300% a year, says that
+  the fee decides the answer, and is judged under 300% (`judge_fee`, the owner's
+  to change). The paper scorecard does not compare shorts yet.
+- `--against <strategy>` (the `backtest` tool's `against`) also compares the
+  judged run with a second registered strategy on the same days, such as the
+  owner's own rule, and says whether it beats both that and the benchmark. The
+  second one has no grid, and its own sealed period is never read.
+- `quantflux-looks` records tests run outside these tools, such as in a script:
+  how many, on which features and dates. They count in every evaluation and
+  backtest on overlapping dates, and a sealed window they read is refused to a
+  strategy on the same feature.
+- Options and crypto are refused until their costs are modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
 
 The research server's `backtest` tool runs `train` and `validation` only.
 
@@ -638,9 +660,13 @@ uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> 
 uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. For the simulator
-only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
-prompt and records that in the ledger.
+A client that cannot show an elicitation prompt is refused. On paper only, you can
+let orders go without the question: `unattended_paper_orders: true` in
+`config/risk.yaml`. No tool, prompt or environment variable can set it. Both gate
+checks, the stops, the kill switch, reconciliation and the ledger stay. The ledger
+records such an order as `unattended`, never as your yes, and the scorecard counts
+them. The gateway does not start with it unless `mode` is `paper` and every account is
+the simulator or proven to be a paper one, and it checks again at each order.
 
 ## Trade an Alpaca paper account
 
@@ -870,3 +896,96 @@ last close, cash, margin requirement, holdings and shares without their stop
 (`start`). They are in `lake/ledger/paper-<alias>/`, like the rest of the ledger, and
 `quantflux-backup` never sends the ledger. **Copy that folder somewhere safe yourself:
 if it is lost, the eight weeks are lost.**
+
+## The daily loop: strategies that trade by themselves, simulated
+
+`quantflux-loop evening` runs every strategy you gave it, once, after the evening's
+prices are built. Each has a simulated account of its own, with the same cash. For each
+it settles the last session, works out what the account is worth, decides, and sends the
+orders for the next session through the exec gateway and your limits. Nobody is asked,
+and no language model runs in it. It reaches no broker.
+
+**What fills.** An order written to the ledger before a session opens can fill in it, and
+one written later never does. Entries are limits, one session long. At the open come the
+sales, then stops and targets the open has already passed, at the open's price. During the
+day a stop comes before a target when both were touched. Every fill pays the half-spread the declared
+table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
+`slippage_bps`. A stock whose cost is not known is never bought.
+A swap sells one day and buys the next, whole, because the gate counts only cash held now. A
+target works from the session after its entry on.
+
+**What it keeps.** The account is worked out from its ledger alone: the cash it opened
+with, every order, and every session with the prices it was settled at. Any machine gets
+the same account, and a price the vendor corrects later changes nothing that happened. A
+second run in one evening trades nothing. An evening nobody ran is settled later, takes
+no decision, and is counted. Splits and dividends are followed. A held stock without a
+price for five sessions is sold at its last close, as in the backtester. So
+is one whose ticker passed to another company.
+
+**When it stops.** A strategy halts, and no other does, when its file has changed (give
+the new one an ID of its own), the prices do not reach the last close, or its orders and
+fills disagree. Entries wait when `get_regime` has no reading.
+
+**Kinds of strategy** (`research` in its file):
+
+- Ranked: the backtester's own. The loop trades one variant, so take the `grid` out and
+  write the one you chose as the `signal`. Signals made from prices only: the job loads
+  no SEC data, and `insider_flow` would read its absence as zero. It rebalances daily,
+  weekly or monthly.
+- `kind: threshold`: a fixed list. Buy at so much under the highest close of the last
+  days, sell at a target, with an optional stop and time limit, a cap on buying the same
+  fall again and a cap on how many are held.
+- `kind: hold`: buy a list once and keep it, such as an index fund to beat.
+
+A decision is one function for the backtest (`dayrun.backtest`), for the book a paper
+account is compared with, and for the loop. The tests replay a synthetic past through the
+loop, each evening on a build that ends that evening, and get the backtest's trades.
+
+**Who wins.** Every strategy is measured against an index fund and against your own rule,
+on the same sessions, after costs. Nobody is judged before 126 sessions, and then every
+63, with a 99% interval. `compete.py` has the measurements behind that: forty days cannot
+tell two strategies apart, and after a year only a difference of about 67% a year to the
+index shows four times in five. A strategy that has lost `drop_loss_pct` of its cash, or
+is worse than your rule at a look, sells and buys no more. One that beats both has earned
+more money: the loop says so, and moves none itself.
+
+**What you do once**, with this on `main` and `HF_TOKEN` a secret there (it may write):
+
+1. Copy `examples/loop/` to `lake/loop/owner/` and write your settings, limits and strategies there.
+2. Run `uv sync --locked --no-editable --extra backup`, then `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+3. Nothing else: the job runs every weekday evening. Later edits are the same push, or on huggingface.co.
+
+In the limits, `leverage` must name every stock a strategy may buy: 1 for an ordinary
+one. They hold for the loop only. The job reads these files and never writes them.
+
+**When GitHub mails you that the job failed**, the log holds only counts. Then:
+
+```sh
+uv run --no-sync quantflux-backup pull quantflux-lake-loop-owner quantflux-lake-loop
+ls lake/loop/evenings                    # the newest says which strategy, and why
+uv run --no-sync quantflux-loop standings
+```
+
+The states that fail the job: `halted`, `missed` (it ran after the open), `blocked` (every
+order a strategy ever wanted was refused, so the limits are not right yet) and `locked`
+(your drawdown limit set the kill switch tonight; later evenings say `still locked` and do
+not fail). So does an order that met an error rather than a refusal. A locked strategy still sells. It can buy again once its value is back within
+`max_drawdown_pct` of its highest and you have cleared the switch:
+
+```sh
+QUANTFLUX_LAKE="$PWD/lake/loop/accounts/<id>" uv run --no-sync quantflux-exec-admin clear-kill-switch --reason "reviewed"
+uv run --no-sync quantflux-backup push quantflux-lake-loop
+```
+
+A push is refused when the dataset holds records your copy lacks: pull into a fresh lake
+and start again.
+
+**What it cannot see.** A held stock that opens 40% lower or 70% higher with no split
+listed halts its strategy for up to three sessions, and is then taken as a real move; one
+not held is not bought for as long. A listed split that the price does not show halts it
+until the list is right. A smaller split listed late, one of under 6-for-5 that is wrong, or
+a single stock's price that comes a day late is settled as it stood, and stays so. A stock
+that stops trading is sold at its last close, which flatters an account when it would have
+reopened lower. While a strategy is halted its value
+stands still, and nobody is judged on days it lacks. Each new ID starts with fresh cash, so
+`standings` says how many were tried.

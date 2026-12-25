@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_daily_bar_events
-    contract_version: 1.2.0
+    contract_version: 1.3.0
   columns:
   - name: symbol
     data_type: varchar
@@ -59,10 +59,12 @@ models:
           maximum: null
   - name: declared_cash
     data_type: double
-    description: 'USD per share gone ex where the vendor''s dividend list lacks the payment (read 2026-12-25).
-      ARI 2026-10-30, a first liquidating distribution of 4.10: the company''s release of 9 October 2026
-      on apollocref.com, "Apollo Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating
-      Distribution".'
+    description: 'USD per share gone ex where the vendor''s dividend list lacks the payment or has it
+      wrong (read 2026-12-25). ARI 2026-10-30, a first liquidating distribution of 4.10: the company''s
+      release of 9 October 2026 on apollocref.com, "Apollo Commercial Real Estate Finance, Inc. Declares
+      Initial Cash Liquidating Distribution". BBUC 2026-03-23, 0.0625: its dividend history, bbuc.brookfield.com/stock-information/dividends.
+      SITC 2025-09-02, 3.25: the company''s release of 1 August 2025, images.sitecenters.com/web/pdf/press-releases/08012025.pdf.
+      VISN 2026-08-28, 5.00: 8-K exhibit 99.1, sec.gov/Archives/edgar/data/1517228/000119312526336699.'
     data_tests:
     - value_between:
         arguments:
@@ -106,5 +108,27 @@ models:
         meta:
           contract: int_daily_bar_events
           rule: declared_event_is_still_missing
+          dimension: accuracy
+          column: null
+  - odcs_check:
+      name: odcs__int_daily_bar_events__large_payment_without_a_fall
+      description: 'At most four payments of over 20% of the price come on a day the price fell by less
+        than half of them. Of 101 such payments in two years, 94 show the fall. SITC and VISN were dated
+        too early and CYCC''s was not the common stock''s, all three mended since. Left are CPIX (2026-08-03,
+        right by its options notice: the stock rose), GNS (2026-07-31, no source read) and two funds''
+        last payments (AMDS, NERD), all thinly traded. A new one is either a wrong date, whose real fall
+        comes days later, or a wrong amount: read the company''s release.'
+      arguments:
+        measure_sql: select count(*) from (select close, starts_series, coalesce(dividend, declared_cash)
+          as paid, coalesce(split_ratio, declared_ratio, 1) as ratio, lag(close) over (partition by symbol
+          order by day) as before from {object}) where not starts_series and paid > 0.2 * before and before
+          - close * ratio < 0.5 * paid
+        condition: value <= 4.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: int_daily_bar_events
+          rule: large_payment_without_a_fall
           dimension: accuracy
           column: null

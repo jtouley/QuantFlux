@@ -493,7 +493,7 @@ def test_records_from_the_older_layout_still_count(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"asset_classes": ["stock", "short"]}, "refuse"),
+        ({"asset_classes": ["stock", "crypto"]}, "refuse"),
         ({"asset_classes": ["option"]}, "refuse"),
     ],
 )
@@ -579,9 +579,9 @@ def test_embargo_ends_the_selection_history_early(tmp_path: Path, monkeypatch) -
     windows: list[Window] = []
     run = Backtester._run
 
-    def spy(self, signal, window, *level):
+    def spy(self, signal, window, *costs, **start):
         windows.append(window)
-        return run(self, signal, window, *level)
+        return run(self, signal, window, *costs, **start)
 
     monkeypatch.setattr(Backtester, "_run", spy)
     report = runner.validation()

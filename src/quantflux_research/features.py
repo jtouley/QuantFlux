@@ -36,6 +36,8 @@ class Bar:
     # As traded that day, and the median dollars traded a day over 63 bars: what
     # the trading-cost table reads. None is not known.
     raw_close: float | None = None
+    raw_high: float | None = None
+    raw_low: float | None = None
     dollar_volume: float | None = None
     # The first day of the unbroken series the bar is in (fct_daily_bars): between
     # closes of two series there is no known return.
