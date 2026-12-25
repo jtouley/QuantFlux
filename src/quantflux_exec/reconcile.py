@@ -28,6 +28,7 @@ from quantflux_exec.history import (
     LedgerFill,
     PlacedOrder,
     placed_orders,
+    recorded_adjustments,
     recorded_fills,
 )
 from quantflux_exec.ledger import Ledger
@@ -444,18 +445,29 @@ def record_adjustments(
     brokers: Mapping[BrokerName, Broker],
     clock: Callable[[], datetime],
 ) -> int:
-    """Record every split and name change a broker posted that the ledger lacks."""
-    recorded = {
-        (event["payload"]["broker"], event["payload"]["adjustment_id"])
-        for event in ledger.events("adjustment")
-    }
+    """Record each split and name change the ledger lacks, and each one taken back.
+
+    Only while a broker's positions follow from them. The first record of one that was
+    taken back stays: another, marked withdrawn, comes after it.
+    """
     added = 0
     for name, broker in sorted(brokers.items()):
-        for change in broker.adjustments():
-            if (name, change.adjustment_id) not in recorded:
-                payload = {"broker": name} | change.model_dump(mode="json")
-                ledger.append("adjustment", payload, clock())
-                added += 1
+        shown = broker.adjustments()
+        if shown is None:
+            continue
+        ours = {
+            change.adjustment_id: change
+            for change in recorded_adjustments(ledger)
+            if change.broker == name and change.kind != "review"
+        }
+        theirs = {change.adjustment_id: change for change in shown}
+        for key in sorted(ours.keys() ^ theirs.keys()):
+            change = theirs.get(key) or ours[key]
+            payload = change.model_dump(mode="json") | {"broker": name}
+            if key in ours:
+                payload["withdrawn"] = True
+            ledger.append("adjustment", payload, clock())
+            added += 1
     return added
 
 

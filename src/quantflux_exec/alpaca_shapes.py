@@ -132,6 +132,13 @@ class Execution(Shape):
     transaction_time: AwareDatetime
 
 
+def _day(value: Any) -> Any:
+    """The day of a date, which the reference calls a date-time and shows as a date."""
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T.+", value):
+        return value[:10]
+    return value
+
+
 class OtherActivity(Shape):
     """One item of GET /v2/account/activities that is not a fill.
 
@@ -147,7 +154,7 @@ class OtherActivity(Shape):
     symbol: str | None = None
     qty: Number | None = None
     # When it takes effect.
-    date: date_type | None = None
+    date: Annotated[date_type | None, BeforeValidator(_day)] = None
 
 
 class Asset(Shape):

@@ -90,6 +90,9 @@ as `sell_to_close`, and Alpaca refuses a sale past what it holds. It cannot open
 risk. The confirmation says that cost, loss and day-trade status are not known. The
 owner's `accept-position` then records a reviewed starting point.
 
+The ledger records an action once the position follows from it. If Alpaca takes one
+back, a second record says so and the first no longer counts.
+
 Resting stops: one page says forward splits adjust sell stops and reverse splits cancel
 all good-till-cancelled orders. Another says that orders of a group, which an attached
 stop is, are neither adjusted nor cancelled. So nothing is assumed: the warning counts
@@ -102,9 +105,12 @@ be fill-or-kill, and its stop sleeps until the entry has filled in full. What is
 instead, in this order: wait 15 seconds; cancel the rest; go on only once the order
 reads `canceled`, after which nothing more of it can fill; read the fills; send a stop
 for exactly what filled. It cannot oversell: the attached stop went with the entry, the
-count is final, the sale is `sell_to_close`, and it is only sent when that many shares
-have no stop. Its ID follows from the entry's, so it cannot be sent twice. It passes the
-gate, and is sent only if the text the person confirmed contained the sentence about it.
+count is final, the sale is `sell_to_close`, and Alpaca must show that many shares free.
+It is sent only while nothing in that stock has been sold or split since the entry
+filled, because after that nobody can say whose shares are left, or at what price. Its
+ID follows from the entry's, and another is sent only once the last is known to have
+ended. It passes the gate, and is sent only if the text the person confirmed contained
+the sentence about it.
 
 The gap is then the seconds this takes. It is longer when the gateway stops in between
 (it finishes the job when it starts again), when a cancel is not confirmed, or when the

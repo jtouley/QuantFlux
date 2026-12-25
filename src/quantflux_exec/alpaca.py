@@ -111,7 +111,7 @@ SHARE_DECIMALS = 9
 LOOK_UP_WAITS = (0.5, 1.0, 2.0, 4.0)
 # How long an entry with a stop may take to fill. A part fill has no stop at work, so
 # what has not filled by then is cancelled.
-ENTRY_WAITS = (1.0, 2.0, 4.0, 8.0)
+ENTRY_WAITS = (1.0,) * 15
 FOLLOW_UP = (
     "if only part of it has filled 15 seconds after it was sent, the rest is "
     "cancelled, and a stop order to sell the part that filled, at the attached stop "
@@ -289,10 +289,7 @@ def _record(order: PlacedOrder, parent: PlacedOrder | None, stop: bool) -> Order
 
 
 def _fill(item: Execution) -> Fill:
-    if item.side == "sell_short":
-        raise BrokerError(
-            "The paper account holds a short sale: only longs are followed"
-        )
+    """A short sale is a sale of shares not held, which the walk leaves as a gap."""
     return Fill(
         fill_id=item.id,
         broker_order_id=item.order_id,
@@ -344,12 +341,14 @@ def _day_starts(day: date) -> datetime:
 
 
 def _named(item: OtherActivity) -> list[Unread]:
-    """An entry that cannot be followed, in words, if it says which stock and when."""
-    if item.date is None or not SYMBOL.fullmatch(item.symbol or ""):
+    """An entry that cannot be followed, in words, if it says which stock."""
+    if not SYMBOL.fullmatch(item.symbol or ""):
         return []
     kind = item.activity_type[:8] if item.activity_type.isalpha() else "unknown"
-    what = f"Alpaca posted an entry of type {kind} for it on {item.date}"
-    return [Unread(item.symbol, what, _day_starts(item.date))]
+    what = f"Alpaca posted an entry of type {kind} for it on {item.date or 'no date'}"
+    # With no date it counts from now on, so for what is held.
+    at = datetime.max.replace(tzinfo=UTC) if item.date is None else None
+    return [Unread(item.symbol, what, at or _day_starts(item.date))]
 
 
 def _followable(item: OtherActivity) -> bool:
@@ -420,6 +419,8 @@ class AlpacaPaperBroker:
         self._alias = account_alias
         self._clock = clock
         self._identity: tuple[str, str] | None = None
+        # Set by the kill switch, to end the wait for an entry.
+        self._hurried = False
         # Shares each order had filled when it was last read.
         self._filled: dict[str, Decimal] = {}
         # The last trading day before a day, once looked up.
@@ -510,17 +511,29 @@ class AlpacaPaperBroker:
         raw = list(
             self._pages("/v2/account/activities", FILL_PAGE, params, "page_token")
         )
-        others = []
+        others, garbled = [], []
         fills: dict[str, Fill] = {}
         for value in raw:
-            item = read(OtherActivity, value)
-            if item.activity_type == "FILL":
-                fills[item.id] = _fill(read(Execution, value))
-            else:
-                others.append(item)
+            if isinstance(value, dict) and value.get("activity_type") == "FILL":
+                fill = _fill(read(Execution, value))
+                fills[fill.fill_id] = fill
+                continue
+            try:
+                others.append(read(OtherActivity, value))
+            except BrokerError:
+                garbled += self._garbled(value)
         # A stable sort, so fills of one moment keep Alpaca's order.
         ordered = tuple(sorted(fills.values(), key=lambda fill: fill.filled_at))
-        return _Activity(ordered, *_changes(others))
+        changes, unread = _changes(others)
+        return _Activity(ordered, changes, (*unread, *garbled))
+
+    def _garbled(self, value: Any) -> list[Unread]:
+        """An entry that cannot be read is about its stock, if it names one."""
+        symbol = value.get("symbol") if isinstance(value, dict) else None
+        if not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol):
+            return []  # should it move a share, the positions show it
+        what = "Alpaca posted an entry for it that cannot be read"
+        return [Unread(symbol, what, self._clock())]
 
     def _activity(self) -> _Activity:
         """Fills and corporate actions, once the fills cover what the orders say."""
@@ -549,8 +562,15 @@ class AlpacaPaperBroker:
         return walk(activity.fills, changes, activity.unread)
 
     @_sealed
-    def adjustments(self) -> tuple[Adjustment, ...]:
-        return self._walk().applied
+    def adjustments(self) -> tuple[Adjustment, ...] | None:
+        activity = self._activity()
+        if not activity.changes:
+            return ()
+        _, history, unexplained = self._positions()
+        return None if unexplained else history.applied
+
+    def hurry(self) -> None:
+        self._hurried = True
 
     def _holdings(self) -> tuple[dict[str, Holding], dict[str, str]]:
         """Long US stocks, and what else the account holds, in our words."""
@@ -885,6 +905,7 @@ class AlpacaPaperBroker:
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
         """Send an order once, and find out what became of it."""
         cancelled: list[str] = []
+        self._hurried = False
         send_by = self._clock() + SEND_WITHIN
         problem: BrokerError | None = None
         try:
@@ -926,6 +947,8 @@ class AlpacaPaperBroker:
             for wait in ENTRY_WAITS:
                 if result.status != "open":
                     return result
+                if self._hurried:
+                    break
                 alpaca_http._pause(wait)
                 result = self._read_back(result.broker_order_id)
             if result.status == "open":
@@ -1034,12 +1057,12 @@ class AlpacaPaperBroker:
             and record.attached_to is not None
             and symbol in record.quantities
         ]
+        if holding.qty_available >= order.quantity:
+            return  # no stop needs these shares
         if not stops:
-            if holding.qty_available < order.quantity:
-                raise OrderRefused(
-                    "Refused: open orders reserve these shares. Cancel them first."
-                )
-            return
+            raise OrderRefused(
+                "Refused: open orders reserve these shares. Cancel them first."
+            )
         if order.purpose != "flatten":
             raise OrderRefused(
                 f"Refused: the attached stop {stops[0]} reserves the shares, and "

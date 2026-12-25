@@ -592,13 +592,18 @@ What differs from the simulator:
   has gets a stop order of its own at the same price. The confirmation of the entry
   says so, and that you are not asked again. The gate can refuse that stop, on an old
   price for one. Then, and for as long as part of an entry is open, the answers and
-  the portfolio say how many shares have no stop.
-- While a stop rests it holds the shares, so the only way out beside it is a market
+  the portfolio say how many shares have no stop. After a sale or a split in that stock
+  no such stop is sent any more: its price was agreed for other shares. The model cannot
+  cancel this stop, and it comes back when a flatten that removed it is refused.
+- While a stop rests it holds its shares, so the only way out for those is a market
   flatten of the whole position. The stop is cancelled first. If the flatten is then
   refused, the answer says that the position has no stop.
 - One entry may be open at a time. Cancel an open buy before you close that stock.
   Only a flatten is sent while the market is closed.
-- The kill switch leaves stops in place, those placed as an exit included.
+- The kill switch leaves stops in place, those placed as an exit included. It does not
+  queue behind other tools: it blocks new entries at once and ends an entry's wait.
+- A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
+  plain one as a possible wash trade.
 - After a lost answer the gateway looks for the order and never sends it twice. If it
   cannot be found, everything but a flatten waits: reconcile after two minutes. If it
   is found later, orders proposed before that must be proposed again.

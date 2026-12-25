@@ -316,7 +316,7 @@ class FakeAlpaca(httpx.BaseTransport):
         free = self._held(symbol) - self._reserved(symbol)
         if sells and Decimal(body["qty"]) > free:
             return self._refuse(403, "insufficient qty available for order")
-        if sells and self._crosses(body):
+        if self._crosses(body):
             return self._refuse(403, "potential wash trade detected")
         fields = {
             key: body[key]
@@ -352,17 +352,22 @@ class FakeAlpaca(httpx.BaseTransport):
             self.fill(entry)
         return httpx.Response(200, json=answer)
 
-    def _crosses(self, sale: dict) -> bool:
-        """Alpaca's wash-trade table, for a sale beside an open limit buy."""
-        return any(
-            o["symbol"] == sale["symbol"]
-            and o["side"] == "buy"
-            and o["status"] in LIVE_STATES
-            and (
-                sale["type"] in ("market", "stop")
-                or Decimal(o["limit_price"]) >= Decimal(sale["limit_price"])
-            )
+    def _crosses(self, body: dict) -> bool:
+        """Alpaca's wash-trade table, which an order of a group is exempt from."""
+        resting = [
+            o
             for o in self.orders
+            if o["symbol"] == body["symbol"]
+            and o["side"] != body["side"]
+            and o["status"] in LIVE_STATES
+        ]
+        if body["side"] == "buy":
+            guarded = any(o["stop_price"] for o in resting)
+            return guarded and body.get("order_class") != "oto"
+        return any(
+            body["type"] in ("market", "stop")
+            or Decimal(o["limit_price"]) >= Decimal(body["limit_price"])
+            for o in resting
         )
 
     def _marketable(self, item: dict) -> bool:

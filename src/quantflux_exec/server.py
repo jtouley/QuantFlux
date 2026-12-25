@@ -12,12 +12,15 @@ import json
 import os
 import pwd
 import re
+import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import anyio
+import anyio.to_thread
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -29,6 +32,7 @@ from quantflux_exec.broker import (
     Broker,
     BrokerError,
     BrokerOrder,
+    OrderRecord,
     OrderRefused,
     SimBroker,
     open_orders,
@@ -187,6 +191,8 @@ def _carry(held: dict, guarded: dict, change: LedgerAdjustment) -> None:
         was = was * change.added / change.removed
     held.pop(source, None)
     held[target] = change.added
+    if was and change.kind == "review":
+        was = change.added  # whose shares are whose is not known, so all of them
     if was and change.added:
         guarded[target] = min(was, change.added)
 
@@ -487,7 +493,12 @@ class Gateway:
                 order.source == "llm"
                 or event["payload"]["strategy_id"] == order.strategy_id
             )
-            if at == today and same_lane:  # a recovered order has two records
+            # A stop that follows an entry and is refused was not the model's order.
+            refused = event["payload"].get("follows") and (
+                event["payload"]["status"] == "rejected"
+            )
+            # A recovered order has two records.
+            if at == today and same_lane and not refused:
                 placed_today.add(event["payload"]["proposal_id"])
         window = timedelta(days=self.limits.wash_sale.window_days)
         # Open orders come before positions: an exit that fills in between then
@@ -768,19 +779,45 @@ class Gateway:
         final, refusal = self._last_check(report)
         if refusal is not None:
             return Placement(
-                placed=False, reason=refusal, proposal_id=proposal_id, report=final
+                placed=False,
+                reason=refusal + self._after_a_cancel(final, report),
+                proposal_id=proposal_id,
+                report=final,
             )
-        placement = self._route(final, confirmation_id)
+        lost = None
+        try:
+            placement = self._route(final, confirmation_id)
+        except BrokerError as exc:
+            lost = exc
+        if lost is not None:
+            raise type(lost)(f"{lost}{self._after_a_cancel(final, report)}")
         if placement.broker_order_id is None:
-            return placement
+            reason = placement.reason + self._after_a_cancel(final, report)
+            return placement.model_copy(update={"reason": reason})
         return placement.model_copy(
             update={"reason": placement.reason + self.finish_entries()}
         )
 
+    def _after_a_cancel(self, *reports: Report) -> str:
+        """What to do and say when a flatten was not sent but its rivals are gone.
+
+        A stop the person agreed to with an entry comes back. Any other does not.
+        """
+        if not any(report.cancels_first for report in reports):
+            return ""
+        return self.finish_entries() + self.without_stop()
+
     def _route(self, final: Report, confirmation_id: str) -> Placement:
         """Send an order that has passed the gate and has been confirmed."""
         proposal_id = final.proposal_id
-        _, order = self._proposal(proposal_id)
+        event, order = self._proposal(proposal_id)
+        if order.purpose == "entry" and self.ledger.kill_switch_on():
+            return Placement(
+                placed=False,
+                reason="Refused: the kill switch was turned on",
+                proposal_id=proposal_id,
+                report=final,
+            )
         now = self.clock()
         try:
             self.ledger.append(
@@ -801,6 +838,8 @@ class Gateway:
             "source": order.source,
             "strategy_id": order.strategy_id,
         }
+        if "follows" in event["payload"]:
+            record["follows"] = event["payload"]["follows"]
         broker = self.brokers[final.route]
         try:
             result = broker.submit(order, proposal_id, today)
@@ -868,41 +907,88 @@ class Gateway:
         Only for entries whose confirmation said so. Each is cancelled first; once that
         is certain, nothing more of it can fill, and the part that did gets a stop.
         """
+        if all(broker.follow_up is None for broker in self.brokers.values()):
+            return ""
+        try:
+            self._lost_orders()  # an entry whose record a crash took is found first
+            entries = [
+                placed
+                for placed in placed_orders(self.ledger)
+                if placed.order.attached_stop is not None
+                and self.brokers[placed.broker].follow_up is not None
+            ]
+            records = self._records()
+        except BrokerError as exc:
+            return f" Whether an entry needs its stop is not known: {exc}"
         notes = []
-        for name, broker in sorted(self.brokers.items()):
-            if broker.follow_up is None:
-                continue
+        for placed in entries:
             try:
-                records = {r.broker_order_id: r for r in broker.order_history()}
-                for placed in placed_orders(self.ledger):
-                    record = records.get(placed.broker_order_id)
-                    if placed.broker == name and record is not None:
-                        notes.append(self._finish_entry(placed, record.status))
+                notes.append(self._finish_entry(placed, records))
             except (BrokerError, ValueError) as exc:
-                notes.append(f" The entry's stop could not be seen to: {exc}")
+                notes.append(
+                    f" A stop for {placed.order.underlying} could not be seen to: {exc}"
+                )
         return "".join(notes)
 
-    def _finish_entry(self, placed: PlacedOrder, status: str) -> str:
+    def _records(self) -> dict[tuple[str, str], OrderRecord]:
+        return {
+            (name, record.broker_order_id): record
+            for name, broker in self.brokers.items()
+            for record in broker.order_history()
+        }
+
+    def _finish_entry(
+        self, placed: PlacedOrder, records: Mapping[tuple[str, str], OrderRecord]
+    ) -> str:
         broker, order = self.brokers[placed.broker], placed.order
-        if order.attached_stop is None or status not in ("open", "cancelled"):
+        record = records.get((placed.broker, placed.broker_order_id))
+        if record is None or record.status not in ("open", "cancelled"):
             return ""
         agreed = self._agreed(placed, broker.follow_up)
         if agreed is None:
             return ""
-        if status == "open":
+        if record.status == "open":
             done = broker.cancel(placed.broker_order_id)
             outcome = {"broker_order_id": placed.broker_order_id, "cancelled": done}
             self.ledger.append("cancel", outcome, self.clock())
             if not done:
                 return " What is left of the entry may still fill: look again."
+            broker.order_history()  # so that its last fill is waited for
         self.sync_fills()
         filled = self._filled(placed.broker, placed.broker_order_id)
-        bare = self._bare().get((placed.broker, order.underlying))
-        if not filled or bare != filled:
-            return ""  # sold since, guarded since, or not this entry's alone
+        if not filled or not self._untouched(placed):
+            return ""
+        for item in placed_orders(self.ledger):
+            stop = records.get((item.broker, item.broker_order_id))
+            alive = stop is None or stop.status in ("open", "filled")
+            if item.follows == placed.proposal_id and item.broker_order_id and alive:
+                return ""
+        self.portfolio()
         if self._lost_orders() or order.underlying in self.unexplained:
-            return " No stop was sent for it: an earlier order is not accounted for."
+            return (
+                f" No stop was sent for the {filled:f} {order.underlying} that filled: "
+                "an earlier order or the position is not accounted for."
+            )
         return self._guard(placed, filled, agreed)
+
+    def _untouched(self, placed: PlacedOrder) -> bool:
+        """Whether what an entry bought is all still there, in the same shares.
+
+        After a sale nobody can say whose shares are left, and after a split the price
+        the person agreed to is for other shares. Either ends the agreement.
+        """
+        name, entered = placed.order.underlying, None
+        ours = (placed.broker, placed.broker_order_id)
+        changes = recorded_adjustments(self.ledger)
+        for step in timeline(recorded_fills(self.ledger), changes):
+            if isinstance(step, LedgerAdjustment):
+                if entered and name in (step.from_instrument, step.to_instrument):
+                    return False
+            elif (step.broker, step.broker_order_id) == ours:
+                entered = step.quantity
+            elif entered and step.instrument == name and step.quantity * entered < 0:
+                return False
+        return True
 
     def _guard(self, placed: PlacedOrder, filled: Decimal, agreed: str) -> str:
         """Send the stop the person agreed to, through the gate like any order."""
@@ -944,13 +1030,15 @@ class Gateway:
         """The proposal of a follow-up stop, under an ID its entry fixes.
 
         A second attempt under the same ID finds the first one's intent and is not sent.
-        Only a stop the broker is known to have refused makes way for another.
+        Only stops with a known end make way for another: whoever calls this has seen
+        that none is at work and that no order is unaccounted for.
         """
-        refused = sum(
-            item.follows == placed.proposal_id and item.status == "rejected"
+        earlier = {
+            item.proposal_id
             for item in placed_orders(self.ledger)
-        )
-        seed = f"{placed.proposal_id}:{refused}".encode()
+            if item.follows == placed.proposal_id
+        }
+        seed = f"{placed.proposal_id}:{len(earlier)}".encode()
         moment = placed.proposal_id.partition("-")[0]
         proposal_id = f"{moment}-{hashlib.sha256(seed).hexdigest()[:32]}"
         if self.ledger.read("proposal", proposal_id) is None:
@@ -1011,26 +1099,45 @@ class Gateway:
                 guarded.pop(place, None)
         return guarded
 
-    def _working_stops(self) -> dict[tuple[str, str], Decimal]:
-        """What the open stops at each broker would trade."""
-        working: dict[tuple[str, str], Decimal] = {}
+    def _working_stops(self) -> dict[tuple[str, str], tuple[Decimal, Decimal]]:
+        """What open stops would still trade: those of entries, and any other."""
+        follow_ups = {
+            (item.broker, item.broker_order_id)
+            for item in placed_orders(self.ledger)
+            if item.follows is not None
+        }
+        working: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
         for name, broker in self.brokers.items():
-            for record in broker.order_history():
-                if record.status == "open" and record.stop_price is not None:
-                    for key, quantity in record.quantities.items():
-                        place = (name, key)
-                        working[place] = working.get(place, Decimal(0)) + quantity
+            records = [r for r in broker.order_history() if r.stop_price is not None]
+            for resting in open_orders(name, records, broker.executions()):
+                ours = resting.attached or (name, resting.broker_order_id) in follow_ups
+                for key, quantity in resting.remaining.items():
+                    own, other = working.get((name, key), (Decimal(0), Decimal(0)))
+                    working[(name, key)] = (
+                        (own + quantity, other) if ours else (own, other + quantity)
+                    )
         return working
 
     def _bare(self) -> dict[tuple[str, str], Decimal]:
-        """Shares held without the stop their entry carried, by instrument."""
+        """Shares held without the stop their entry carried, by instrument.
+
+        A stop that came with no entry is taken to cover the shares that came without
+        one first.
+        """
         positions = self.portfolio().positions
         working, guarded = self._working_stops(), self._meant_to_be_guarded()
         bare = {}
         for item in positions:
             place, sign = (item.broker, item.key), 1 if item.quantity > 0 else -1
-            meant = min(guarded.get(place, Decimal(0)) * sign, item.quantity * sign)
-            left = meant + min(Decimal(0), working.get(place, Decimal(0)) * sign)
+            held = item.quantity * sign
+            meant = min(guarded.get(place, Decimal(0)) * sign, held)
+            if meant > 0 and item.underlying in self.unexplained:
+                meant = held  # which shares had one is not known
+            own, other = (
+                max(Decimal(0), -quantity * sign)
+                for quantity in working.get(place, (Decimal(0), Decimal(0)))
+            )
+            left = meant - own - max(Decimal(0), other - (held - meant))
             if left > 0:
                 bare[place] = left
         return bare
@@ -1054,6 +1161,11 @@ class Gateway:
                 payload.get("broker_order_id"),
                 payload.get("stop_order_id"),
             ):
+                if payload.get("follows"):
+                    raise ValueError(
+                        "This is the stop promised with an entry. It goes only when "
+                        "its position is flattened."
+                    )
                 done = self.brokers[payload["broker"]].cancel(broker_order_id)
                 self.ledger.append(
                     "cancel",
@@ -1070,20 +1182,29 @@ class Gateway:
         )
         return text + self.finish_entries() + self.without_stop()
 
-    def kill_answer(self, reason: str) -> str:
+    def switch_on(self, reason: str) -> None:
+        """Block new risk at once. It waits for nothing, an entry's wait included."""
+        payload = {"on": True, "reason": shown("reason", reason)}
+        self.ledger.append("kill_switch", payload, self.clock())
+        for broker in self.brokers.values():
+            broker.hurry()
+
+    def cancel_everything(self) -> str:
+        """The second half of the kill switch, in words."""
         try:
-            text = f"Cancelled {self.kill(reason)} open orders."
+            text = f"Cancelled {self._cancel_all()} open orders."
         except BrokerError as exc:  # the switch is on all the same
             text = str(exc)
         done = self.finish_entries()
         return f"Kill switch is on. {text}{done}{self.without_stop()}"
 
+    def _cancel_all(self) -> int:
+        return sum(broker.cancel_all() for broker in self.brokers.values())
+
     def kill(self, reason: str) -> int:
         """Block new risk and cancel every open order. Only the owner clears it."""
-        self.ledger.append(
-            "kill_switch", {"on": True, "reason": shown("reason", reason)}, self.clock()
-        )
-        return sum(broker.cancel_all() for broker in self.brokers.values())
+        self.switch_on(reason)
+        return self._cancel_all()
 
 
 def create_server(gateway: Gateway) -> FastMCP:
@@ -1092,16 +1213,26 @@ def create_server(gateway: Gateway) -> FastMCP:
     records = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
     trades = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 
+    one_at_a_time = anyio.Lock()
+
+    async def turn(work: Callable[..., Any], *arguments: Any) -> Any:
+        """Run a tool's work in a thread, never beside another tool's.
+
+        The event loop stays free meanwhile, so that the kill switch gets through.
+        """
+        async with one_at_a_time:
+            return await anyio.to_thread.run_sync(work, *arguments)
+
     @server.tool(annotations=read_only)
-    def get_portfolio() -> PortfolioView:
+    async def get_portfolio() -> PortfolioView:
         """Positions, cash and margin use across brokers, keyed by account alias.
 
         A null amount is withheld by the broker's data terms. It is not zero.
         """
-        return gateway.portfolio_view()
+        return await turn(gateway.portfolio_view)
 
     @server.tool(annotations=records)
-    def propose_order(
+    async def propose_order(
         order: Order, thesis: str, research_result_ids: list[str], exit_plan: str
     ) -> str:
         """Record an order proposal and return its ID. Places nothing.
@@ -1115,12 +1246,14 @@ def create_server(gateway: Gateway) -> FastMCP:
         """
         if order.source != "llm":
             raise ValueError("Orders proposed over MCP use the llm source")
-        return gateway.propose(order, thesis, research_result_ids, exit_plan)
+        return await turn(
+            gateway.propose, order, thesis, research_result_ids, exit_plan
+        )
 
     @server.tool(annotations=records)
-    def check_order(proposal_id: str) -> Report:
+    async def check_order(proposal_id: str) -> Report:
         """Run the risk gate on a proposal and return each check's verdict."""
-        return gateway.report_view(gateway.check(proposal_id))
+        return gateway.report_view(await turn(gateway.check, proposal_id))
 
     @server.tool(annotations=trades)
     async def place_order(proposal_id: str, ctx: Context) -> Placement:
@@ -1128,10 +1261,10 @@ def create_server(gateway: Gateway) -> FastMCP:
 
         The person sees every field. A client that cannot ask is refused.
         """
-        blocked = gateway.ready(proposal_id)
+        blocked = await turn(gateway.ready, proposal_id)
         if blocked is not None:
             return blocked
-        report = gateway.check(proposal_id)
+        report = await turn(gateway.check, proposal_id)
         if not report.passed:
             return Placement(
                 placed=False,
@@ -1139,13 +1272,13 @@ def create_server(gateway: Gateway) -> FastMCP:
                 proposal_id=proposal_id,
                 report=gateway.report_view(report),
             )
-        text = gateway.confirmation_text(report)
+        text = await turn(gateway.confirmation_text, report)
         if (
             os.environ.get(PAPER_AUTOCONFIRM_VAR) == "1"
             and gateway.limits.mode == "paper"
             and gateway.simulated
         ):
-            return gateway.execute(report, text, "owner_env_paper")
+            return await turn(gateway.execute, report, text, "owner_env_paper")
         capabilities = ctx.session.client_params.capabilities
         if capabilities.elicitation is None:
             raise ValueError("Refused: this client cannot ask the person to confirm")
@@ -1153,21 +1286,23 @@ def create_server(gateway: Gateway) -> FastMCP:
         if answer.action != "accept" or not answer.data.place_it:
             declined = gateway.decline(report, f"elicitation_{answer.action}")
             return gateway.placement_view(declined)
-        return gateway.placement_view(gateway.execute(report, text, "elicitation"))
+        placement = await turn(gateway.execute, report, text, "elicitation")
+        return gateway.placement_view(placement)
 
     @server.tool(annotations=trades)
-    def cancel_order(broker_order_id: str) -> str:
+    async def cancel_order(broker_order_id: str) -> str:
         """Cancel an open order placed through this gateway. Needs no confirmation.
 
         When part of an entry had filled, that part gets the stop the person agreed to
         with the entry. The answer also says when shares are left without their stop.
         """
-        return gateway.cancel_answer(broker_order_id)
+        return await turn(gateway.cancel_answer, broker_order_id)
 
     @server.tool(annotations=trades)
-    def kill_switch(reason: str) -> str:
+    async def kill_switch(reason: str) -> str:
         """Cancel every open order and block new risk until the owner clears it."""
-        return gateway.kill_answer(reason)
+        await anyio.to_thread.run_sync(gateway.switch_on, reason)
+        return await turn(gateway.cancel_everything)
 
     return server
 
@@ -1224,7 +1359,9 @@ def gateway_from_environment() -> Gateway:
         gateway = Gateway(brokers={"alpaca": account}, ledger=ledger, **settings)
         gateway.lock = lock
         # An earlier run can have stopped between an entry and its stop.
-        gateway.finish_entries()
+        done = gateway.finish_entries()
+        if done:
+            print(done.strip(), file=sys.stderr)
         return gateway
     if choice != SIMULATOR:
         raise ValueError(f"{BROKER_VAR} is {SIMULATOR} or {ALPACA_PAPER}")

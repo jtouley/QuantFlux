@@ -125,12 +125,20 @@ def recorded_fills(ledger: Ledger) -> tuple[LedgerFill, ...]:
 
 
 def recorded_adjustments(ledger: Ledger) -> tuple[LedgerAdjustment, ...]:
-    """Every adjustment once, by when it took effect. The first record stands."""
+    """Every adjustment that stands, by when it took effect.
+
+    The broker can take one back. A record of that follows the first, and the last
+    record of an adjustment says whether it stands.
+    """
     found: dict[tuple[str, str], LedgerAdjustment] = {}
     for event in ledger.events("adjustment"):
-        payload = {k: v for k, v in event["payload"].items() if k != "reason"}
+        payload = dict(event["payload"])
+        payload.pop("reason", None)
+        withdrawn = payload.pop("withdrawn", False)
         change = LedgerAdjustment.model_validate(payload)
-        found.setdefault((change.broker, change.adjustment_id), change)
+        found.pop((change.broker, change.adjustment_id), None)
+        if not withdrawn:
+            found[(change.broker, change.adjustment_id)] = change
     return tuple(sorted(found.values(), key=lambda change: change.at))
 
 
@@ -263,6 +271,16 @@ def _realised(closed: Iterable[Exit]) -> Decimal | None:
     return total
 
 
+def _name_since(
+    symbol: str, at: datetime, adjustments: Iterable[LedgerAdjustment]
+) -> str:
+    """What a stock is called now, if its name changed after `at`."""
+    for change in adjustments:
+        if change.at > at and change.from_instrument == symbol:
+            symbol = change.to_instrument
+    return symbol
+
+
 def stop_outs(
     orders: Iterable[PlacedOrder],
     fills: Iterable[LedgerFill],
@@ -301,13 +319,8 @@ def stop_outs(
             )
         if placed.order.purpose != "entry" and placed.order.order_type in STOP_TYPES:
             stops.append(closed_by.get(entry, []))
-        found += [
-            StopOut(
-                underlying=placed.order.underlying,
-                at=max(item.fill.filled_at for item in stop),
-                realised=_realised(stop),
-            )
-            for stop in stops
-            if stop
-        ]
+        for stop in filter(None, stops):
+            at = max(item.fill.filled_at for item in stop)
+            name = _name_since(placed.order.underlying, at, adjustments)
+            found.append(StopOut(underlying=name, at=at, realised=_realised(stop)))
     return tuple(sorted(found, key=lambda stop: stop.at))

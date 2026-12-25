@@ -202,8 +202,15 @@ class Broker(OrderHistory, Protocol):
     # guards each share as it fills.
     follow_up: str | None
 
-    def adjustments(self) -> tuple[Adjustment, ...]:
-        """Splits and name changes the broker posted and that add up, oldest first."""
+    def adjustments(self) -> tuple[Adjustment, ...] | None:
+        """Splits and name changes behind the positions, oldest first.
+
+        None while the positions do not follow from them and the fills.
+        """
+        ...
+
+    def hurry(self) -> None:
+        """Stop waiting for an entry to fill: the kill switch is on."""
         ...
 
     def refusal(self, order: Order) -> str | None:
@@ -428,8 +435,11 @@ class SimBroker:
             positions=positions,
         )
 
-    def adjustments(self) -> tuple[Adjustment, ...]:
+    def adjustments(self) -> tuple[Adjustment, ...] | None:
         return ()
+
+    def hurry(self) -> None:
+        return None
 
     def refusal(self, order: Order) -> str | None:
         return None
