@@ -87,6 +87,9 @@ def rotate(
     return sell, buy
 
 
+PERIODS = ("daily", "weekly", "monthly")
+
+
 def ends_period(day: date, every: str) -> bool:
     """Whether a session is the last of its week or month, by the exchange's calendar.
 
@@ -94,6 +97,8 @@ def ends_period(day: date, every: str) -> bool:
     (`rebalance_days`). An evening does not know its future sessions from prices, but
     the calendar does.
     """
+    if every not in PERIODS:
+        raise ValueError("The loop rebalances daily, weekly or monthly")
     if every == "daily":
         return True
     following = next_session(day)
@@ -131,6 +136,8 @@ class Ranked:
             # Without its data a feature can read as zero for every stock, and the
             # evening's job loads prices only.
             raise ValueError("The loop trades signals made from prices only")
+        if research.rebalance not in PERIODS:
+            raise ValueError("The loop rebalances daily, weekly or monthly")
         self.symbols, self.research = universe, research
 
     def _due(self, view: View) -> bool:

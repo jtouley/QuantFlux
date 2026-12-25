@@ -25,7 +25,9 @@ REPO = "owner/quantflux-lake-prices"
 
 
 def _blob(body: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
+    return hashlib.sha1(
+        b"blob %d\0" % len(body) + body, usedforsecurity=False
+    ).hexdigest()
 
 
 class Hub:

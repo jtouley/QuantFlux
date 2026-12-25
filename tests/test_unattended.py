@@ -3,6 +3,7 @@
 import inspect
 import json
 import types
+from pathlib import Path
 
 import pytest
 import yaml
@@ -29,11 +30,6 @@ ON = {"unattended_paper_orders": True}
 ALLOWED = LIMITS.model_copy(update=ON)
 
 
-@pytest.fixture
-def world(tmp_path):
-    return build_world(tmp_path)
-
-
 def written(**fields) -> dict:
     return json.loads(LIMITS.model_dump_json()) | fields
 
@@ -56,12 +52,13 @@ def test_left_out_it_is_off() -> None:
     body = written()
     body.pop("unattended_paper_orders")
     assert RiskLimits.model_validate(body).unattended_paper_orders is False
-    example = yaml.safe_load(open("config/risk.example.yaml").read())
+    example = yaml.safe_load(Path("config/risk.example.yaml").read_text())
     assert example["unattended_paper_orders"] is False
 
 
 @pytest.mark.parametrize("paper", [False, None, "true", 1])
-def test_a_broker_not_proven_paper_refuses_the_start(world, tmp_path, paper) -> None:
+def test_a_broker_not_proven_paper_refuses_the_start(tmp_path, paper) -> None:
+    world = build_world(tmp_path)
     _, broker, clock, *_ = world
     broker.paper = paper
     make_gateway(tmp_path, broker, clock, limits=LIMITS)  # with a person: as before
@@ -69,15 +66,17 @@ def test_a_broker_not_proven_paper_refuses_the_start(world, tmp_path, paper) -> 
         make_gateway(tmp_path, broker, clock, limits=ALLOWED)
 
 
-def test_a_broker_that_says_nothing_refuses_the_start(world, tmp_path) -> None:
+def test_a_broker_that_says_nothing_refuses_the_start(tmp_path) -> None:
+    world = build_world(tmp_path)
     clock = world[2]
     silent = types.SimpleNamespace(heed=lambda _: None, simulated=False)
     with pytest.raises(ValueError, match="not proven to be paper"):
         make_gateway(tmp_path, silent, clock, limits=ALLOWED)
 
 
-def test_a_change_after_the_start_is_refused_too(world, tmp_path) -> None:
+def test_a_change_after_the_start_is_refused_too(tmp_path) -> None:
     """No check at the start is trusted later: each order asks again."""
+    world = build_world(tmp_path)
     _, broker, clock, regime, _ = world
     gateway = make_gateway(tmp_path, broker, clock, limits=ALLOWED)
     report = gateway.check(gateway.propose(order(), "Why", [regime], "Exit"))
@@ -106,7 +105,9 @@ def test_only_the_owners_file_turns_it_on(tmp_path, monkeypatch) -> None:
     assert exec_server.gateway_from_environment().unattended
 
 
-def test_no_tool_knows_of_it(world) -> None:
+def test_no_tool_knows_of_it(tmp_path) -> None:
+    world = build_world(tmp_path)
+
     async def journey(session, asked) -> None:
         for tool in (await session.list_tools()).tools:
             assert "unattended" not in json.dumps(tool.inputSchema).lower(), tool.name
@@ -115,7 +116,8 @@ def test_no_tool_knows_of_it(world) -> None:
     assert "environ" not in inspect.getsource(create_server)
 
 
-def test_execute_takes_the_method_only_where_it_is_allowed(world) -> None:
+def test_execute_takes_the_method_only_where_it_is_allowed(tmp_path) -> None:
+    world = build_world(tmp_path)
     gateway, broker, _, regime, _ = world
     report = gateway.check(gateway.propose(order(), "Why", [regime], "Exit"))
     with pytest.raises(ValueError, match="do not allow"):
@@ -127,7 +129,8 @@ def test_execute_takes_the_method_only_where_it_is_allowed(world) -> None:
 
 
 @pytest.mark.parametrize("stopped", ["gate", "second gate", "kill switch", None])
-def test_only_the_question_goes(world, tmp_path, monkeypatch, stopped) -> None:
+def test_only_the_question_goes(tmp_path, monkeypatch, stopped) -> None:
+    world = build_world(tmp_path)
     _, broker, clock, regime, _ = world
     gateway = make_gateway(tmp_path, broker, clock, limits=ALLOWED)
     asks = arguments(order(quantity=10_000 if stopped == "gate" else 1), regime)
@@ -212,5 +215,6 @@ def test_limits_whose_text_was_changed_allow_nothing(tmp_path, monkeypatch) -> N
     assert judge(tmp_path).verdict == "failed"
 
 
-def test_the_loops_limits_are_the_same_kind(world, tmp_path) -> None:
+def test_the_loops_limits_are_the_same_kind(tmp_path) -> None:
+    world = build_world(tmp_path)
     assert make_gateway(tmp_path, world[1], world[2], limits=OPEN_LIMITS).unattended

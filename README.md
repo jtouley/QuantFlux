@@ -879,7 +879,8 @@ fills disagree. Entries wait when `get_regime` has no reading.
 
 - Ranked: the backtester's own. The loop trades one variant, so take the `grid` out and
   write the one you chose as the `signal`. Signals made from prices only: the job loads
-  no SEC data, and `insider_flow` would read its absence as zero.
+  no SEC data, and `insider_flow` would read its absence as zero. It rebalances daily,
+  weekly or monthly.
 - `kind: threshold`: a fixed list. Buy at so much under the highest close of the last
   days, sell at a target, with an optional stop and time limit, a cap on buying the same
   fall again and a cap on how many are held.
@@ -897,17 +898,14 @@ index shows four times in five. A strategy that has lost `drop_loss_pct` of its 
 is worse than your rule at a look, sells and buys no more. One that beats both has earned
 more money: the loop says so, and moves none itself.
 
-**What you do once.** The job in `refresh.yml` does the rest every weekday evening, once
-this is on `main` and `HF_TOKEN` is a secret there.
+**What you do once**, with this on `main` and `HF_TOKEN` a secret there (it may write):
 
-1. Copy `examples/loop/` to `lake/loop/owner/` and write your own numbers in it: the
-   settings, the limits (`risk.yaml`, for the loop only) and one file for each strategy.
-   Your ranked strategies go in its `strategies/` folder too. `leverage` in the limits
-   must name every stock a strategy may buy: 1 for an ordinary one.
-2. Send it: `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+1. Copy `examples/loop/` to `lake/loop/owner/` and write your settings, limits and strategies there.
+2. Run `uv sync --locked --no-editable --extra backup`, then `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+3. Nothing else: the job runs every weekday evening. Later edits are the same push, or on huggingface.co.
 
-The same files can be made and edited on huggingface.co in that private dataset, with the
-paths `loop/owner/...`. The job reads them and never writes them.
+In the limits, `leverage` must name every stock a strategy may buy: 1 for an ordinary
+one. They hold for the loop only. The job reads these files and never writes them.
 
 **When GitHub mails you that the job failed**, the log holds only counts. Then:
 

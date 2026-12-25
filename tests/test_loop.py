@@ -29,8 +29,8 @@ from quantflux_exec.daybroker import book_of, fingerprint
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import load_strategies
 from quantflux_research import compete, daybars, dayrun, loop, loop_cli
-from quantflux_research.backtest import load_bars, rebalance_days
-from quantflux_research.decide import load_rule
+from quantflux_research.backtest import Research, load_bars, rebalance_days
+from quantflux_research.decide import Ranked, ends_period, load_rule
 
 CORRECTED = "20260925T000000Z-" + "0" * 12
 KINDS = {
@@ -78,6 +78,17 @@ def test_the_loop_makes_the_trades_of_the_backtest(house, kind) -> None:
     assert len(trades(looped)) >= (2 if kind == "hold" else 10)
 
 
+def same_as_the_backtest(home: House, days):
+    """Run the evenings, with nothing refused, and compare. The loop's book."""
+    for day in days:
+        (found,) = home.evening(day)
+        assert found.state in ("traded", "idle") and not found.refused, home.why()
+    looped, tested = book_of(home.ledger("swing")), replay(home, "swing", days)
+    assert trades(looped) == trades(tested)
+    assert looped.marks == tested.marks
+    return looped
+
+
 def eventful() -> Market:
     """A split of each kind, a dividend, and a stock that stops trading."""
     prices, days = market(seed=11), DAYS
@@ -99,12 +110,7 @@ def test_splits_dividends_and_a_stock_that_goes(house, kind) -> None:
     if kind == "all":
         rule = {"kind": "hold", "symbols": list(NAMES)}
     home, days = house(eventful(), swing=rule), DAYS[START:]
-    for day in days:
-        (found,) = home.evening(day)
-        assert found.state in ("traded", "idle") and not found.refused, home.why()
-    looped, tested = book_of(home.ledger("swing")), replay(home, "swing", days)
-    assert trades(looped) == trades(tested)
-    assert looped.marks == tested.marks
+    looped = same_as_the_backtest(home, days)
     assert "DUNE" not in looped.held
     assert looped.changes
 
@@ -120,11 +126,7 @@ def test_a_ticker_that_passes_to_another_company(house, kind) -> None:
         rule = {"kind": "hold", "symbols": ["ACME", "BOLT"]}
     home, days = house(prices, swing=rule), DAYS[START:]
     home.breaks["BOLT"] = on
-    for day in days:
-        (found,) = home.evening(day)
-        assert found.state in ("traded", "idle") and not found.refused, home.why()
-    looped, tested = book_of(home.ledger("swing")), replay(home, "swing", days)
-    assert trades(looped) == trades(tested) and looped.marks == tested.marks
+    looped = same_as_the_backtest(home, days)
     if kind == "hold":
         (left,) = [f for f in looped.fills if f.broker_order_id == "gone-BOLT"]
         assert left.filled_at.date() == on and left.price > 20
@@ -380,6 +382,15 @@ def test_the_examples_load(tmp_path) -> None:
     assert load_strategies(folder / "strategies").keys() == ids
 
 
+@pytest.mark.parametrize("every", [5, "5", "yearly", None])
+def test_a_rebalance_it_does_not_know_is_refused_and_not_monthly(every) -> None:
+    with pytest.raises(ValueError, match="daily, weekly or monthly"):
+        ends_period(DAYS[0], every)
+    research = Research.model_validate(ranked()).model_copy(update={"rebalance": every})
+    with pytest.raises(ValueError, match="daily, weekly or monthly"):
+        Ranked(frozenset(NAMES), research)
+
+
 @pytest.mark.parametrize(
     ("research", "why"),
     [
@@ -414,13 +425,17 @@ def test_a_swap_waits_for_its_money_and_then_buys_whole(house) -> None:
     assert len(sizes) > 20 and min(sizes) > 0.35
 
 
-def test_a_split_listed_late_is_waited_for_and_a_real_crash_is_not_for_ever(
-    house,
-) -> None:
+def tenth() -> Market:
+    """One stock opens at a tenth of its price, and nothing says why."""
     prices = market()
     for day in DAYS[START + 2 :]:
         bar = prices["ACME"][day]
         prices["ACME"][day] = Bar(*(round(value / 10, 2) for value in bar[:4]))
+    return prices
+
+
+def test_a_split_listed_late_is_waited_for(house) -> None:
+    prices = tenth()
     home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
     few(home, START, 2)
     before = book_of(home.ledger("swing")).equity
@@ -435,10 +450,7 @@ def test_a_split_listed_late_is_waited_for_and_a_real_crash_is_not_for_ever(
 
 
 def test_a_real_crash_is_taken_once_nobody_lists_a_split(house) -> None:
-    prices = market()
-    for day in DAYS[START + 2 :]:
-        bar = prices["ACME"][day]
-        prices["ACME"][day] = Bar(*(round(value / 10, 2) for value in bar[:4]))
+    prices = tenth()
     home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
     states = [found.state for found in few(home, START, 7)]
     assert states[2:5] == ["halted"] * 3 and states[5] == "idle"
