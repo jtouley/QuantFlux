@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_13f_holdings
-    contract_version: 2.0.0
+    contract_version: 2.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -52,6 +52,12 @@ models:
     data_type: timestamp with time zone
     description: When a restatement replaced the row, midnight New York time after it was filed. Empty
       while the row stands.
+  - name: verdict_at
+    data_type: timestamp with time zone
+    description: When value_status could be known, the 48th day after the quarter end or when the row
+      was available if later. Until then it rests on other managers' reports still to come.
+    data_tests:
+    - not_null
   - name: is_common_long
     data_type: boolean
     description: True for a share position that is not an option line.

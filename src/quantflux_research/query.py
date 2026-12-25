@@ -360,6 +360,7 @@ def _measure(measure: Measure, args: list[Any], time_column: str = "") -> str:
 
 
 REPLACED = "replaced_at"
+SETTLED = "verdict_at"
 FILED = "filed_cusips"  # the CUSIPs behind one answer row
 BASIS = "share_basis"  # which of the security's share bases a row's shares count in
 
@@ -909,6 +910,41 @@ def _next_dates(
     )
 
 
+def _judged_later(
+    connection: duckdb.DuckDBPyConnection,
+    metric: Metric,
+    cusips: tuple[str, ...],
+    periods: list[date],
+    as_of: datetime,
+) -> list[str]:
+    """Which quarters of an answer rest on verdicts that could not be known at as_of.
+
+    A 13F line's unit is judged from what other managers report for the quarter, and
+    that is settled only once their reports are due."""
+    columns = load_contracts()[metric.model].table.properties
+    if not periods or not any(column.name == SETTLED for column in columns):
+        return []
+    where, args = _known(metric, as_of)
+    period, settled = _q(metric.window.column or ""), _q(SETTLED)
+    where += [
+        f"{_q(metric.entity.column)} IN ({', '.join('?' for _ in cusips)})",
+        f"{period} IN ({', '.join('?' for _ in periods)})",
+        f"{settled} > ?",
+    ]
+    sql = (
+        f"SELECT {period}, count(*), max({settled}) FROM marts.{_q(metric.model)} "  # noqa: S608
+        f"WHERE {' AND '.join(where)} GROUP BY 1 ORDER BY 1"
+    )
+    rows = connection.execute(sql, [*args, *cusips, *periods, as_of]).fetchall()
+    return [
+        f"{lines} line(s) of {day} are read in dollars or thousands, or left out, by "
+        f"other managers' reports made up to {until.astimezone(EXCHANGE):%Y-%m-%d}, "
+        "after as_of. Nobody could have known those verdicts then; the count of "
+        "holders does not depend on them."
+        for day, lines, until in rows
+    ]
+
+
 def _security(
     connection: duckdb.DuckDBPyConnection,
     metric: Metric,
@@ -962,6 +998,13 @@ def run_metric(
         cursor = connection.execute(sql, args)
         columns = [d[0] for d in cursor.description]
         rows = cursor.fetchall()
+        later = (
+            _judged_later(
+                connection, metric, tuple(linked or ()), [row[0] for row in rows], as_of
+            )
+            if linked
+            else []
+        )
     if security and linked:
         columns, rows, blank = _one_basis(metric, columns, rows, set(linked.values()))
         security = security.model_copy(update={"notes": [*security.notes, *blank]})
@@ -987,7 +1030,7 @@ def run_metric(
         as_of=as_of,
         data_from=coverage.oldest,
         data_through=coverage.newest,
-        not_covered=coverage.missing(*_asked_span(metric, as_of, size, dates)),
+        not_covered=coverage.missing(*_asked_span(metric, as_of, size, dates)) + later,
         security=security,
         columns=columns,
         csv=_csv(columns, rows),

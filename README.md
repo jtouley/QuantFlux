@@ -248,8 +248,8 @@ steps, each one contract:
 1. A filing is in the unit that puts its lines within a factor of 2 of what other
    managers reported for the same securities: half its lines for the unit the form
    asks for, 70% for the other. Where neither fits, it is not used.
-2. A filing whose total and typical line are both over 30 times the manager's own
-   neighbouring reports has share counts 1,000 times too big, and is not used. One
+2. A filing whose total and typical line are both over 30 times the last eight reports
+   the manager filed before it has share counts 1,000 times too big, and is not used. One
    position that jumps, such as a company that lists, is not an error.
 3. With every filing in dollars, a line over 10 times off the other managers' price
    is not used.
@@ -257,6 +257,13 @@ steps, each one contract:
    filing that repeats at least half of an earlier one. A restatement replaces the
    report instead: the old rows get a `replaced_at`, so a question about a day
    before it still sees what was public then.
+
+Every verdict uses only what was public 48 days after the quarter's end: the prices of
+filings made by then, and reports the manager filed earlier. `verdict_at` says when it
+was settled, and `get_crowding` says so when a question is asked as of a day before.
+Against using later reports too, this changes 67 of 331,503 filings since June 2013,
+0.006% of value. Earlier quarters are in the data only from late reports, so all 1,200 of
+theirs are `unchecked`.
 
 `value_status` says which it was (`confirmed`, `corrected`, `unchecked`, or
 `disputed`, which leaves `shares` and `value_usd` empty).
