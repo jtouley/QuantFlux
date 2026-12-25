@@ -179,7 +179,8 @@ def test_our_own_key_is_sent_but_never_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     no_pause(monkeypatch)
-    source = load_catalog()["fred-vixcls"]
+    # The catalog bars it on its terms; here only the key matters.
+    source = load_catalog()["fred-vixcls"].model_copy(update={"terms": None})
     seen: list[httpx.Request] = []
     body = b'{"observations": []}'
     client = respond({"/fred/": body}, seen)
