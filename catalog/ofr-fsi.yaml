@@ -1,0 +1,31 @@
+id: ofr-fsi
+title: "OFR Financial Stress Index, daily since 2000"
+source_url: https://www.financialresearch.gov/financial-stress-index/
+endpoint_template: https://www.financialresearch.gov/financial-stress-index/data/fsi.csv
+host: www.financialresearch.gov
+adapter: file
+source: {format: csv, quoted: false, period: snapshot} # it quotes nothing, so a stray mark is text
+# get_regime reads a load straight from the lake, so one is accepted only once it passes its contract.
+judged: true
+max_bytes: 16777216
+access: public
+license_url: https://www.financialresearch.gov/legal-notices/
+terms:
+  read_on: 2026-12-25
+  may_store: true
+  basis:
+    - "https://www.financialresearch.gov/legal-notices/: No copyright may be claimed for any work on this website that was created by a federal employee in the course of his or her duties. However, credit is requested if you reproduce or copy any such work. This allows the lake, a private copy and a model reading it."
+    - "Same page: If copyrighted material appears on the site, the copyright holder must be consulted before the material may be reproduced. The index page marks none in the index or its file. The 33 inputs belong to vendors such as ICE, MSCI, JPMorgan and Cboe; the file holds none of them, only the OFR's index and its sums by category and region, so no input is to be stored from here."
+    - "The index page's disclaimer: presented solely for informative purposes and should not be relied upon for financial decisions, with no statement that its use would not infringe on any privately owned rights. That limits the OFR's liability, not storage; the risk of relying on it is ours."
+requests_per_second: 1
+rate_limit_scope: None published. One request a day is enough.
+user_agent_required: false
+refresh: daily
+row_grain: One day, with the index and its parts as the OFR's file gave them on the retrieval date.
+caveats:
+  - "Credit: Office of Financial Research, OFR Financial Stress Index, refreshed daily."
+  - "Zero is average stress; above zero is more. Global, not only US: it also moves with Europe, Japan and emerging markets."
+  - "The file reaches two business days before it was published, so a reading on a trading day is usually two whole sessions behind."
+  - "Values are available from the snapshot's retrieval time, never earlier. The OFR has corrected past values three times (its Revision History, 2023-06-27); the last changed 382 days by up to 1.5."
+  - "The index was first published in October 2017. Earlier values were worked out then, each from data up to its day but with inputs chosen later, so they are not what anyone saw at the time."
+  - "Since April 2022 the file also has rows for US market holidays."

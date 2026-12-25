@@ -8,7 +8,7 @@ Ported from health-data-registry's test_landing.py. Synthetic pages only.
 import hashlib
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -29,7 +29,7 @@ from ingest_fixtures import (
     split_pages,
 )
 
-from quantflux_research import fred, ingest, vendor_json
+from quantflux_research import ingest, vendor_json
 from quantflux_research.project import context, project
 from quantflux_research.registry import load_catalog
 from quantflux_research.store import latest_snapshot
@@ -162,9 +162,9 @@ def test_a_refused_load_is_never_read_by_a_build_or_a_reader(tmp_path: Path) -> 
 
     env = {"QUANTFLUX_FRED_API_KEY": "0" * 32}
     with pytest.raises(Refused):
-        vix = catalog["fred-vixcls"]
+        vix = catalog["fred-vixcls"].model_copy(update={"terms": None})
         ingest.load(tmp_path, vix, {}, respond({"/fred/": b"{}"}), env=env)
-    assert fred.latest_series(tmp_path, "fred-vixcls", datetime.now(UTC)) is None
+    assert not (tmp_path / "manifests" / "fred-vixcls").exists()
     assert len(list((tmp_path / "landing").rglob("*.json"))) == 4
 
 

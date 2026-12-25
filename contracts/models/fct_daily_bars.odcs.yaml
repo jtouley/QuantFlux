@@ -1,21 +1,22 @@
 apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
-name: 'Daily bars for backtests: total-return index and estimated half-spread'
-version: 1.3.0
+name: 'Daily bars: total-return index, dollar volume, volatility and distance from high'
+version: 2.0.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
-    return, and an estimate of what crossing the spread costs that day.
-  usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Read a
-    row only from available_at. Built from vendor data licensed for personal use, so results stay
-    private.
-  limitations: The index starts at 1 on a symbol's first bar in the lake. The spread is the Abdi-Ranaldo
-    estimate over the last 21 bars, floored at zero, and is noisy for thin names; a backtest adds its
-    own slippage on top. Splits and dividends are applied only on or after their own dates.
+    return, and what a screen or a cost table needs to know about each stock that day.
+  usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Take a ratio
+    only between rows with the same series_start. Read a row only from available_at. Built from vendor
+    data licensed for personal use, so results stay private.
+  limitations: The index starts at 1 on the first bar of each series. A symbol starts a new series after
+    more than 21 sessions without a bar, or where another security is known to have taken the ticker. No column
+    says what trading costs, because daily bars do not show it. A trailing measure is null until its series
+    has every bar it needs. Splits and dividends are applied only on or after their own dates.
 customProperties:
 - {property: layer, value: marts}
-- {property: source, value: int_daily_returns}
+- {property: source, value: int_daily_index}
 schema:
 - name: fct_daily_bars
   physicalName: fct_daily_bars
@@ -25,17 +26,15 @@ schema:
   properties:
   - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
   - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - {name: series_start, physicalType: DATE, logicalType: date, required: true, description: 'The first day of the unbroken series the bar belongs to. Between two series the return is not known.'}
   - name: close
     physicalType: DOUBLE
     logicalType: number
     required: true
-    description: Total-return index, compounding every daily total return up to and including this day.
+    description: Total-return index, compounding every daily total return of the series up to and including this day.
     logicalTypeOptions: {minimum: 0}
     customProperties:
-    - property: expression
-      value: >-
-        exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
-        over (partition by symbol order by day rows between unbounded preceding and current row))
+    - {property: expression, value: src.total_return_index}
   - name: raw_close
     physicalType: DOUBLE
     logicalType: number
@@ -43,20 +42,48 @@ schema:
     description: The last trade price as traded.
     customProperties:
     - {property: expression, value: src.close}
-  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar.'}
+  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
   - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
-  - name: half_spread_bps
+  - name: dollar_volume_63
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: "Half the estimated bid-ask spread in basis points, from the last 21 bars' spread terms, floored at zero; null before a symbol's second bar."
+    description: >-
+      Median of traded price times shares over the last 63 bars of the series, this day's included; null until the
+      series has 63. The trading-cost table (control_plane/trading_costs.yaml) and the liquid universe of
+      quantflux-evaluate read the same measure.
     logicalTypeOptions: {minimum: 0}
     customProperties:
     - property: expression
       value: >-
-        5000 * sqrt((avg(src.chl_term) over (partition by symbol order by day rows between 20 preceding
-        and current row) + abs(avg(src.chl_term) over (partition by symbol order by day rows between
-        20 preceding and current row))) / 2)
+        case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63
+        then median(src.close * src.volume) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end
+  - name: volatility_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      Sample standard deviation of the last 63 daily total returns of the series, times the square root of 252; null
+      until there are 63. features.py's volatility with 63 days is its negative, so that quiet names rank high.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        case when count(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63
+        then sqrt(252) * stddev_samp(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end
+  - name: distance_from_high_252
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      The total-return index over its highest close of the last 252 bars of the series, this day's included: 1 at a
+      new high; null until the series has 252. The same as features.py's distance_from_high with 252 days.
+    logicalTypeOptions: {minimum: 0, maximum: 1}
+    customProperties:
+    - property: expression
+      value: >-
+        case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) = 252
+        then src.total_return_index / max(src.total_return_index) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) end
   - name: available_at
     physicalType: TIMESTAMP WITH TIME ZONE
     logicalType: timestamp
@@ -66,9 +93,9 @@ schema:
     - {property: expression, value: "timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)"}
   quality:
   - name: returns_present
-    description: Every bar but a symbol's first has a return (0 of 5,950,318 lacked one when calibrated). The rules on the size of returns pass when there are none. Counts the bars without one.
+    description: Every bar but a series' first has a return (0 of 5,950,318 lacked one when calibrated). The rules on the size of returns pass when there are none. Counts the bars without one.
     type: sql
-    query: select count(*) - count(distinct symbol) - count(total_return) from {object}
+    query: select count(*) - count(*) filter (where day = series_start) - count(total_return) from {object}
     mustBe: 0
     dimension: completeness
     severity: error
@@ -102,6 +129,25 @@ schema:
     mustBeLessOrEqualTo: 0.25
     dimension: accuracy
     severity: warning
+  - name: rise_without_trading
+    description: >-
+      At most one return of 200% or more comes on fewer shares than the median of the 20 bars before, in a name that
+      usually trades $25,000 a day. A real tripling draws a crowd, and a reverse split or share exchange nobody listed
+      does the opposite. In two years there were four: BREA, OP and WOLF, declared since from their filings, and FVNNU
+      on 2026-12-07, a thin SPAC unit with no event found. Being near a whole number does not tell them apart: 7 in 10
+      of all large jumps are. For a new one, read the company's filings and declare the ratio in int_daily_bar_events.
+      It cannot see a split missed in a thinner name, one of 2-for-1, nor a forward split, spin-off or large payment, which look like a crash (CTVA and ARI in October 2026 were found by eye).
+    type: sql
+    query: >-
+      select count(*) from (select total_return, volume,
+      median(volume) over recent as usual_volume, median(raw_close * volume) over recent as usual_dollars
+      from {object} window recent as
+      (partition by symbol, series_start order by day rows between 20 preceding and 1 preceding))
+      where total_return >= 2 and volume < usual_volume and usual_dollars >= 25000
+    mustBeLessOrEqualTo: 1
+    dimension: accuracy
+    severity: error
+    businessImpact: A holder who lost most of their money reads as one who made many times it.
   - name: no_missing_trading_days
     description: Every NYSE session between the first and last loaded day has bars, so a missed file shows. Counts the sessions with none.
     type: sql

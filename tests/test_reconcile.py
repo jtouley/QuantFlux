@@ -509,3 +509,31 @@ def test_the_simulator_keeps_its_own_history_outside_the_ledger(tmp_path) -> Non
     assert on_file()[-1] == "cancelled"
     assert [item.name for item in folder.iterdir()] == [path.name]
     assert "account" not in json.loads(path.read_bytes())
+
+
+def test_a_stop_bought_after_a_split_must_rest() -> None:
+    """The shares of before the split are gone, and count for nothing afterwards."""
+    from quantflux_exec.history import LedgerAdjustment, LedgerFill
+    from quantflux_exec.reconcile import _steps, _stop_after
+
+    def fill(number: int, quantity: str) -> LedgerFill:
+        at = f"2026-03-0{number}T15:00:00Z"
+        times = {"filled_at": at, "recorded_at": at}
+        named = {"fill_id": str(number), "broker_order_id": f"o{number}"}
+        what = {"instrument": "ACME", "quantity": quantity, "price": "1"}
+        return LedgerFill.model_validate({"broker": "alpaca"} | times | named | what)
+
+    split = LedgerAdjustment(
+        broker="alpaca",
+        adjustment_id="s",
+        kind="split",
+        from_instrument="ACME",
+        to_instrument="ACME",
+        removed=10,
+        added=40,
+        at="2026-03-02T00:00:00Z",
+    )
+    fills = [fill(1, "10"), fill(3, "-40"), fill(4, "5")]
+    steps = _steps("ACME", fills, [split])
+    assert _stop_after(Decimal(-5), "o4", "stop", steps) == (-5, True)
+    assert _stop_after(Decimal(-10), "o1", "stop", steps) == (-10, False)

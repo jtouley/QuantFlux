@@ -60,6 +60,7 @@ def test_every_contract_and_product_conforms() -> None:
         "institutional-holdings",
         "daily-prices",
         "insider-event-returns",
+        "security-identifiers",
     }
 
 
@@ -429,7 +430,7 @@ def test_every_raw_contract_lists_its_unreadable_values() -> None:
         found = _data_tests(f"staging/{contract.model_name}", "values_are_read")
         test = found[f"{contract.id}_values_are_read"]
         assert test["config"]["severity"] == "error"
-    assert len(raw) == 9
+    assert len(raw) == 11
 
 
 # Outcomes ----------------------------------------------------------------------
@@ -581,7 +582,7 @@ def test_an_ordinary_tuesday_is_missed_and_a_holiday_is_not(tmp_path: Path) -> N
     assert tuesday in DAYS
     other = tmp_path / "other"
     price_lake(other, [day for day in DAYS if day != tuesday])
-    with pytest.raises(BuildFailed, match="no_missing_trading_days.*: 1.0, needs"):
+    with pytest.raises(BuildFailed, match="no_missing_trading_days.*: 1, needs"):
         build(other, NOW)
     assert latest_build(other) is None
 

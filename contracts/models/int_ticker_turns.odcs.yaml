@@ -1,0 +1,112 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_ticker_turns
+name: "Each CUSIP's time under a ticker, beside its other tickers"
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Put a CUSIP's first and last day under any ticker beside each of its spells.
+  usage: >-
+    Read through int_ticker_successions.
+  limitations: >-
+    Uses every file, later ones included.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_ticker_spells}
+- property: filter
+  value: >-
+    first_day IS NOT NULL
+schema:
+- name: int_ticker_turns
+  physicalName: int_ticker_turns
+  physicalType: table
+  description: Ticker spells with the CUSIP's whole time in the files.
+  dataGranularityDescription: One row per ticker and CUSIP.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker.
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The security's CUSIP.
+  - name: first_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first day listed under the ticker.
+  - name: last_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last day listed under the ticker.
+  - name: pending_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day listed under the ticker with ZZZZ.
+  - name: first_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The first day with a price and that price.
+  - name: last_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last day with a price and that price.
+  - name: first_named
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The first name it was listed under, after a day.
+  - name: last_named
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last name it was listed under, after a day.
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file that lists the first day was published.
+  - name: priced_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file with the first price was published.
+  - name: last_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file that lists the last day was published.
+  - name: cusip_first_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day the CUSIP was listed under any ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        min(first_day) over (partition by cusip)
+  - name: cusip_last_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The last day the CUSIP was listed under any ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        max(last_day) over (partition by cusip)

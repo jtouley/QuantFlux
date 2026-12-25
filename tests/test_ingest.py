@@ -197,15 +197,18 @@ def test_new_fetches_only_the_listed_files_the_lake_lacks(
     [
         (["no-such-source"], "Unknown source"),
         (["massive-stocks-daily"], "needs --start and --end"),
-        (["alpaca-stocks-daily"], "needs symbols"),
+        (["alpaca-stocks-daily"], "do not allow a stored copy"),
         (["sec-companyfacts"], "needs one or more CIKs"),
         (["sec-companyfacts", "abc"], "CIK must be"),
         (["sec-insider-transactions"], "needs file names"),
-        (["fred-vixcls", "--list"], "no index to list"),
-        (["fred-vixcls", "--new"], "no index to list"),
-        (["fred-vixcls"], "FRED API key"),
-        (["--reparse", "fred-vixcls"], "--reparse takes one load"),
-        (["--reparse", "fred-vixcls", "nothing"], "no landed load"),
+        (["massive-splits", "--list"], "no index to list"),
+        (["massive-splits", "--new"], "no index to list"),
+        (["fred-vixcls"], "do not allow a stored copy"),
+        (["fred-baa10y"], "do not allow a stored copy"),
+        (["fred-nfci"], "do not allow a stored copy"),
+        (["--reparse", "fred-vixcls", "any"], "do not allow a stored copy"),
+        (["--reparse", "massive-splits"], "--reparse takes one load"),
+        (["--reparse", "massive-splits", "nothing"], "no landed load"),
     ],
 )
 def test_a_run_that_cannot_start_says_why_and_asks_nothing(
@@ -216,7 +219,7 @@ def test_a_run_that_cannot_start_says_why_and_asks_nothing(
     message: str,
 ) -> None:
     seen: list[httpx.Request] = []
-    monkeypatch.delenv("QUANTFLUX_FRED_API_KEY", raising=False)
+    monkeypatch.setenv("QUANTFLUX_FRED_API_KEY", "0" * 32)  # a key changes nothing
     with pytest.raises(SystemExit) as stopped:
         run(monkeypatch, tmp_path, respond({}, seen), *argv)
     assert stopped.value.code == 1 and message in capsys.readouterr().err

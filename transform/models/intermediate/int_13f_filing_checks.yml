@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_13f_filing_checks
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -52,8 +52,8 @@ models:
     description: The middle value of its lines, in the unit its prices show.
   - name: total_ratio
     data_type: double
-    description: total_usd over the middle total of the manager's original reports, up to four before
-      and four after.
+    description: total_usd over the middle total of the last eight original reports the manager filed
+      before it.
   - name: typical_ratio
     data_type: double
     description: typical_usd over the middle of the same reports' typical lines.

@@ -5,14 +5,23 @@ repos:
   # This repository is public. A key, a data file or a private config that reaches it stays in its history.
   # Ported from health-data-registry and coffee-data-tracker.
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
+      # Without their flags these two look only during a merge and only at staged files: at nothing, in CI.
       - id: check-merge-conflict
+        args: [--assume-in-merge]
       - id: check-added-large-files
-        args: [--maxkb=500]
+        args: [--maxkb=500, --enforce-all]
       - id: detect-private-key
       - id: check-yaml
       - id: check-toml
+      - id: check-json
+      - id: check-case-conflict
+      - id: check-symlinks
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: mixed-line-ending
+        args: [--fix=lf]
       - id: end-of-file-fixer
       - id: trailing-whitespace
   - repo: local
@@ -22,7 +31,8 @@ repos:
         entry: market data, the ledger, strategies and owner limits stay out of git (CLAUDE.md, rule 11)
         language: fail
         files: (^|/)lake/|^strategies/|^config/risk\.yaml$|(^|/)\.env$|\.(parquet|duckdb|db|sqlite3?)$
-  # Every gate of covenant's, at the versions in uv.lock. always_run, because a commit that only deletes can leave dead
+  # Every gate of covenant's, at the versions in uv.lock: ruff, types, complexity, sprawl, copies, workflows (actionlint and
+  # zizmor), the security files, the boundary with covenant, contracts and their versions. always_run, because a commit that only deletes can leave dead
   # code, and pre-commit passes no deleted file.
   - repo: local
     hooks:

@@ -20,7 +20,14 @@ from pathlib import Path
 import httpx
 from covenant.lake import ingest, store
 from covenant.lake.checkpoint import TimeUp
-from covenant.lake.sources import Asked, Context, Scope, Source, adapter_type
+from covenant.lake.sources import (
+    Asked,
+    Context,
+    Scope,
+    Source,
+    adapter_type,
+    refuse_barred,
+)
 from covenant.lake.store import Accepted
 
 from quantflux_research.project import context, lake_root
@@ -101,6 +108,7 @@ def _offline(args: argparse.Namespace, given: Context) -> bool:
         )
         print(json.dumps(entry, sort_keys=True))
         return True
+    refuse_barred([given.source])
     if not args.reparse:
         return False
     if len(args.items) != 1:

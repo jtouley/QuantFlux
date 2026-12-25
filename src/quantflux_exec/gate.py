@@ -51,6 +51,8 @@ class GateContext(Frozen):
     portfolio: Portfolio
     quotes: dict[str, Quote]
     borrow: dict[str, Borrow]
+    # How many times each underlying moves what it follows. One left out is not known.
+    leverage: dict[str, Decimal]
     regime: Regime | None
     orders_today: int
     day_trades_5d: dict[BrokerName, int]
@@ -172,6 +174,44 @@ def _position_exposure(position: Position, underlying_price: Decimal) -> Decimal
         worst = Decimal(1) if position.option.right == "call" else Decimal(-1)
         delta = worst if position.delta is None else position.delta
     return position.quantity * position.multiplier * delta * underlying_price
+
+
+def leverage_of(symbol: str, ctx: GateContext) -> Decimal | None:
+    """How many times a symbol counts: the owner's word, else its listing name."""
+    return ctx.limits.leverage.get(symbol, ctx.leverage.get(symbol))
+
+
+def _leveraged(positions: Iterable[Position], ctx: GateContext) -> Decimal | None:
+    """Gross value of positions, a 3x fund three times. None if one is not known."""
+    total = Decimal(0)
+    for position in positions:
+        times = leverage_of(position.underlying, ctx)
+        if times is None:
+            return None
+        total += abs(position.value) * times
+    return total
+
+
+def check_leverage(order: Order, ctx: GateContext) -> Check:
+    """Every fund's leverage is known before an entry, those already held included."""
+    name = "leverage"
+    if order.purpose != "entry":
+        return _pass(name, "Closing orders do not wait for it")
+    symbols = {order.underlying} | {p.underlying for p in ctx.portfolio.positions}
+    unknown = sorted(s for s in symbols if leverage_of(s, ctx) is None)
+    if unknown:
+        return _fail(
+            name,
+            f"How leveraged {', '.join(unknown)} is, is not known: the broker gives no "
+            "name, or one that hints at leverage without a number. The owner sets it "
+            "under leverage in the risk limits.",
+        )
+    times = leverage_of(order.underlying, ctx)
+    if times > 1:
+        detail = f"{order.underlying} moves {times:f} times what it follows each day"
+        text = f"{detail}, and counts {times:f} times against the limits"
+        return Check(name=name, status="warn", detail=text)
+    return _pass(name, "Counts once")
 
 
 def premium_at_risk(order: Order) -> Decimal | None:
@@ -433,6 +473,12 @@ def _put_obligation(holdings: list[Holding]) -> Decimal:
     )
 
 
+def _cash_reason(after: list[Holding]) -> str:
+    if _put_obligation(after):
+        return "Short puts would exceed long puts and free cash"
+    return "The order can cost more than the free cash"
+
+
 def order_debit(order: Order, ctx: GateContext) -> Decimal | None:
     """Most cash an order can spend, or None when no price bounds it."""
     if len(order.legs) > 1:
@@ -486,7 +532,7 @@ def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
             return _fail(name, "No price to measure the cash short puts need")
         debit = Decimal(0)
     if put_shortfall(after, cash - debit) > put_shortfall(before, cash):
-        return _fail(name, "Short puts would exceed long puts and free cash")
+        return _fail(name, _cash_reason(after))
     return _pass(name, "Every short option stays covered after the order")
 
 
@@ -586,15 +632,20 @@ def check_shorts(order: Order, ctx: GateContext) -> Check:
         return _fail(name, "No locate: not shortable or hard to borrow")
     if order.attached_stop is None:
         return _fail(name, "A short needs an attached stop")
+    times = leverage_of(order.underlying, ctx)
+    if times is None:
+        return _fail(name, "Its leverage is not known")
     # Order validation guarantees a limit price below the attached stop.
-    notional = units(order, order.legs[0]) * order.limit_price
+    notional = units(order, order.legs[0]) * order.limit_price * times
     short = [
         position
         for position in ctx.portfolio.positions
         if position.asset_class == "stock" and position.quantity < 0
     ]
-    in_name = sum(-p.value for p in short if p.underlying == order.underlying)
-    gross = sum(-p.value for p in short)
+    in_name = _leveraged([p for p in short if p.underlying == order.underlying], ctx)
+    gross = _leveraged(short, ctx)
+    if gross is None:
+        return _fail(name, "The leverage of a fund held short is not known")
     shorts = ctx.limits.shorts
     return _worst(
         name,
@@ -614,14 +665,17 @@ def check_margin(order: Order, ctx: GateContext) -> Check:
     if notional is None or equity <= 0:
         return _fail(name, "No quote for every leg, or equity is not positive")
     margin = ctx.limits.margin
-    gross = sum(abs(position.value) for position in ctx.portfolio.positions) + notional
-    ratio = gross / equity
+    times = leverage_of(order.underlying, ctx)
+    held = _leveraged(ctx.portfolio.positions, ctx)
+    if times is None or held is None:
+        return _fail(name, "The leverage of a fund is not known")
+    ratio = (held + notional * times) / equity
     detail = f"Gross exposure {ratio:.2f}x against {margin.max_gross_exposure_ratio}x"
     if ratio > margin.max_gross_exposure_ratio:
         return _fail(name, detail)
     required = (
         ctx.portfolio.maintenance_requirement
-        + notional * margin.assumed_maintenance_rate_pct / HUNDRED
+        + notional * min(HUNDRED, margin.assumed_maintenance_rate_pct * times) / HUNDRED
     )
     if required > 0:
         cushion = (equity - required) / required * HUNDRED
@@ -685,8 +739,15 @@ def check_position_size(order: Order, ctx: GateContext) -> Check:
     after = current + added
     if abs(after) <= abs(current):
         return _pass(name, "Reduces exposure to this underlying")
+    # A closing order never waits for a name to be looked up.
+    times = leverage_of(order.underlying, ctx) if order.purpose == "entry" else 1
+    if times is None:
+        return _fail(name, "Its leverage is not known")
     limit = ctx.limits.position_max_per_underlying_pct
-    return _cap(name, abs(after), limit, ctx, "Delta-adjusted exposure")
+    label = "Delta-adjusted exposure"
+    if times > 1:
+        label += f", counted {times:f} times for the fund's leverage,"
+    return _cap(name, abs(after) * times, limit, ctx, label)
 
 
 def _decline(
@@ -899,6 +960,7 @@ CHECKS: tuple[Callable[[Order, GateContext], Check], ...] = (
     check_account,
     check_closes_position,
     check_instrument,
+    check_leverage,
     check_options_defined_risk,
     check_options_size,
     check_shorts,

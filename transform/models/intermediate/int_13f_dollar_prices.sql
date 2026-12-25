@@ -4,5 +4,5 @@ select
   CAST(src."period_of_report" AS DATE) AS "period_of_report",
   CAST((CASE WHEN count(DISTINCT filer_cik) >= 5 THEN median(dollar_price) END) AS DOUBLE) AS "peer_price"
 from {{ ref('int_13f_dollar_holdings') }} AS src
-where dollar_price IS NOT NULL
+where dollar_price IS NOT NULL AND filing_date <= period_of_report + 47
 group by 1, 2

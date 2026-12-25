@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_daily_bar_events
-    contract_version: 1.1.1
+    contract_version: 1.2.0
   columns:
   - name: symbol
     data_type: varchar
@@ -43,6 +43,43 @@ models:
   - name: split_ratio
     data_type: double
     description: New shares per old share, from splits since the bar before.
+  - name: declared_ratio
+    data_type: double
+    description: 'New shares per old share where the vendor''s split list lacks the event (read 2026-12-25).
+      BREA 2025-06-26, 1-for-10 reverse split: 6-K, sec.gov/Archives/edgar/data/1939965/000121390025056896.
+      OP 2025-08-25, 1-for-25 reverse split: 6-K exhibit 99.1, sec.gov/Archives/edgar/data/1869467/000091957425005044.
+      STRR 2025-09-05, each old Star Equity share became 0.23 Hudson Global shares, which took the ticker:
+      8-Ks, sec.gov/Archives/edgar/data/1210708/000119312525124297 and 000121070825000081. WOLF 2025-09-29,
+      old shares cancelled for 0.008352 new ones on leaving Chapter 11: 8-Ks, sec.gov/Archives/edgar/data/895419/000119312525223057
+      and 000119312525224251; a contingent 0.005568 more, due only on regulatory approval, is not counted.'
+    data_tests:
+    - value_between:
+        arguments:
+          minimum: 0.0
+          maximum: null
+  - name: declared_cash
+    data_type: double
+    description: 'USD per share gone ex where the vendor''s dividend list lacks the payment (read 2026-12-25).
+      ARI 2026-10-30, a first liquidating distribution of 4.10: the company''s release of 9 October 2026
+      on apollocref.com, "Apollo Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating
+      Distribution".'
+    data_tests:
+    - value_between:
+        arguments:
+          minimum: 0.0
+          maximum: null
+  - name: starts_series
+    data_type: boolean
+    description: 'Whether the bar has no known return from the one before: a symbol''s first bar, one
+      more than 21 sessions after it, or a declared change of security. A ticker that comes back is often
+      another company or class. Calibrated on December 2024 to December 2026: returns over 50% are 1.2%
+      of rows after 6 to 21 sessions, as after 2 to 5, then 3% after 22 to 63 (FIG at 46 and SPCX at 48
+      are other securities) and 33% after 64 or more. Declared (read 2026-12-25): CTVA 2026-10-01, when
+      Corteva gave its holders Vylor''s shares, whose value no list here holds: 10-Q, sec.gov/Archives/edgar/data/1755672/000175567226000035;
+      RNA 2026-02-27, when Atrium Therapeutics took the ticker of Avidity Biosciences, whose holders were
+      bought out: 8-K, sec.gov/Archives/edgar/data/2093101/000119312526083227.'
+    data_tests:
+    - not_null
   - name: dividend
     data_type: double
     description: USD per share gone ex since the bar before.
@@ -52,3 +89,22 @@ models:
         columns:
         - symbol
         - day
+  - odcs_check:
+      name: odcs__int_daily_bar_events__declared_event_is_still_missing
+      description: No declared ratio has a listed split, nor any declared payment a listed dividend, of
+        the same symbol within ten bars. One that does could count twice, so remove the declaration once
+        the vendor lists the event. Counts those that do.
+      arguments:
+        measure_sql: select count(*) from (select declared_ratio, declared_cash, count(split_ratio) over
+          near as splits, count(dividend) over near as dividends from {object} window near as (partition
+          by symbol order by day rows between 10 preceding and 10 following)) where (declared_ratio is
+          not null and splits > 0) or (declared_cash is not null and dividends > 0)
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: int_daily_bar_events
+          rule: declared_event_is_still_missing
+          dimension: accuracy
+          column: null

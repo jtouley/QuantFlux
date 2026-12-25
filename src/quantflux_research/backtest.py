@@ -6,7 +6,11 @@
   the data: a sealed window that overlaps one any strategy has scored, on a
   universe that shares a symbol with it, is refused.
 - Decisions use point-in-time features at a day's close; trades fill at the
-  next day's close and pay the half-spread plus slippage on each side.
+  next day's close and pay a half-spread plus slippage on each side.
+- The half-spread is a declared assumption by dollar volume (trading_costs.py), at
+  three levels. Every score is judged under the one the table names, and the
+  report gives all three. A stock whose dollar volume is not known has no cost, so
+  it is never picked or bought.
 - Realized gains are taxed each year by holding period (FIFO lots), losses
   carried forward; open positions are liquidated and taxed at the end, for the
   strategy and the buy-and-hold benchmark alike.
@@ -41,8 +45,15 @@ import yaml
 from covenant.lake.store import publish
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext
+from quantflux_research.features import (
+    FEATURES,
+    Bar,
+    Bars,
+    FeatureContext,
+    check_known,
+)
 from quantflux_research.project import lake_root
+from quantflux_research.trading_costs import LEVELS, Level, trading_costs
 
 TRADING_DAYS = 252
 BLOCK_DAYS = 21
@@ -100,6 +111,8 @@ class Signal(Strict):
 
 class Costs(Strict):
     slippage_bps: float = Field(ge=5)
+    # No longer read: the half-spread is the table's (trading_costs.py). A strategy
+    # file that still sets it loads, and its report says it was not used.
     default_half_spread_bps: float | None = Field(default=None, ge=0)
 
 
@@ -121,8 +134,7 @@ class Research(Strict):
 
     @model_validator(mode="after")
     def known_feature(self) -> "Research":
-        if self.signal.feature not in FEATURES:
-            raise ValueError(f"Unknown feature {self.signal.feature}")
+        check_known(self.signal.feature)
         for change in self.grid:
             self.variant(change)
         return self
@@ -154,6 +166,12 @@ class StrategyFile(BaseModel):
 
 def load_strategy(path: Path) -> tuple[StrategyFile, str]:
     """The strategy and the SHA-256 of its file's bytes."""
+    if not path.is_file():
+        others = sorted(file.stem for file in path.parent.glob("*.yaml"))
+        raise ValueError(
+            f"No strategy {path.stem} is registered. The owner adds one as a file; "
+            f"there are: {', '.join(others) or 'none'}"
+        )
     raw = path.read_bytes()
     strategy = StrategyFile.model_validate(yaml.safe_load(raw))
     if path.stem != strategy.id:
@@ -178,7 +196,19 @@ class Lot:
 class Position:
     value: float = 0.0
     lots: list[Lot] = field(default_factory=list)
-    last_price: float = 0.0
+    # The last bar the position was valued at: also what a forced sale costs.
+    last: Bar | None = None
+    # The last day of the price series held: after it no return is known.
+    held_until: date | None = None
+
+
+def _revalue(position: Position, bar: Bar | None) -> None:
+    """Move a position to the day's close, where the stock traded."""
+    if bar is None:
+        return
+    if position.last is not None:
+        position.value *= bar.close / position.last.close
+    position.last = bar
 
 
 @dataclass
@@ -246,8 +276,27 @@ class Series:
     turnover: float = 0.0
     notes: list[str] = field(default_factory=list)
 
+    def add(self, part: "Series") -> None:
+        """Put a later window's days after this one's."""
+        self.days += part.days
+        self.returns += part.returns
+        self.costs += part.costs
+        self.taxes += part.taxes
+        self.turnover += part.turnover
+        self.notes += part.notes
+
 
 Targets = Callable[[date], dict[str, float]]
+
+
+def half_spread(bar: Bar, level: Level) -> float | None:
+    """The assumed half-spread in basis points, or None when it is not known."""
+    return trading_costs().half_spread(bar.dollar_volume, bar.raw_close, level)
+
+
+def tradable(bar: Bar | None) -> bool:
+    """Whether the stock traded that day and what it costs to trade is known."""
+    return bar is not None and half_spread(bar, "high") is not None
 
 
 def rebalance_days(calendar: list[date], every: str) -> set[date]:
@@ -271,8 +320,10 @@ def simulate(
     decision_days: set[date],
     costs: Costs,
     taxes: Taxes,
+    level: Level,
 ) -> Series:
-    """Daily returns of following `decide` over `calendar`, net of costs and taxes."""
+    """Daily returns of following `decide` over `calendar`, net of taxes and of the
+    costs assumed at `level`."""
     positions: dict[str, Position] = {}
     cash, equity = 1.0, 1.0
     ledger = Ledger()
@@ -281,24 +332,20 @@ def simulate(
 
     def trade(symbol: str, delta: float, day: date) -> None:
         nonlocal cash
-        bar = bars.on(symbol, day)
-        spread = (
-            bar.half_spread_bps if bar and bar.half_spread_bps is not None else None
-        )
-        spread = costs.default_half_spread_bps if spread is None else spread
+        position = positions.setdefault(symbol, Position())
+        # A purchase is priced on its own bar; a sale on the last one valued.
+        bar = bars.on(symbol, day) if delta > 0 else position.last
+        spread = half_spread(bar, level) if bar else None
         if spread is None:
-            raise ValueError(
-                f"No spread for {symbol} on {day} and no default: costs unmodelled"
-            )
+            raise ValueError(f"No dollar volume for {symbol} on {day}: no known cost")
         rate = (spread + costs.slippage_bps) / 10_000
         if delta > 0:
             delta /= 1 + rate  # the notional and its cost together fit the cash
         cost = abs(delta) * rate
-        position = positions.setdefault(symbol, Position())
-        if bar is not None:
-            position.last_price = bar.close
         if delta > 0:
+            position.last = bar
             _buy(position, delta, day)
+            position.held_until = bars.series_end(symbol, day)
         else:
             _sell(position, -delta, day, ledger)
         cash -= delta + cost
@@ -307,24 +354,21 @@ def simulate(
 
     for index, day in enumerate(calendar):
         for symbol, position in list(positions.items()):
-            bar = bars.on(symbol, day)
-            if bar is not None:
-                if position.last_price:
-                    position.value *= bar.close / position.last_price
-                position.last_price = bar.close
-            last = bars.last_day(symbol)
+            last = position.held_until
             if position.value and (last is None or last < day):
                 series.notes.append(
-                    f"{symbol} has no bars after {last}; sold at its last close"
+                    f"{symbol} has no known return after {last}; sold at its last close"
                 )
                 trade(symbol, -position.value, day)
+            _revalue(position, bars.on(symbol, day))
         if pending is not None:
             current = cash + sum(p.value for p in positions.values())
             deltas = {
                 symbol: pending.get(symbol, 0.0) * current
                 - positions.get(symbol, Position()).value
                 for symbol in sorted(set(pending) | set(positions))
-                if bars.on(symbol, day) is not None  # no bar today: no fill
+                # No bar today, or a cost nobody knows: no fill.
+                if tradable(bars.on(symbol, day))
             }
             # Sells first, so buys spend cash that exists.
             for symbol, delta in sorted(deltas.items(), key=lambda item: item[1]):
@@ -350,14 +394,24 @@ def simulate(
 
 
 def signal_targets(
-    bars: Bars, universe: frozenset[str], signal: Signal, context: FeatureContext
+    bars: Bars,
+    universe: frozenset[str],
+    signal: Signal,
+    context: FeatureContext,
+    known_cost_only: bool = False,
 ) -> Targets:
+    """The strategy's picks on a day, at equal weight.
+
+    `known_cost_only` leaves out a stock whose cost the table cannot give: the
+    backtester could not buy it, and would hold cash in its place.
+    """
     feature = FEATURES[signal.feature](context, signal.params)
 
     def decide(day: date) -> dict[str, float]:
         scored = []
         for symbol in sorted(universe):
-            if bars.on(symbol, day) is None:
+            bar = bars.on(symbol, day)
+            if bar is None or (known_cost_only and not tradable(bar)):
                 continue
             value = feature(symbol, day)
             if value is None or (
@@ -485,6 +539,14 @@ class Scores(Strict):
     beats_benchmark: bool
 
 
+class CostedScores(Strict):
+    """The same run under each assumed half-spread."""
+
+    low: Scores
+    middle: Scores
+    high: Scores
+
+
 def _percentiles(values: list[float]) -> tuple[float, float]:
     ordered = sorted(values)
     low = ordered[int(0.025 * (len(ordered) - 1))]
@@ -522,6 +584,16 @@ def deflated_sharpe(returns: list[float], trials: int) -> float:
     return normal.cdf((sr - threshold) * math.sqrt(n - 1) / math.sqrt(variance))
 
 
+def resample(rng: random.Random, n: int) -> list[int]:
+    """The days of one circular block-bootstrap draw of `n` days."""
+    block = min(BLOCK_DAYS, n)
+    index: list[int] = []
+    while len(index) < n:
+        start = rng.randrange(n)
+        index.extend((start + k) % n for k in range(block))
+    return index[:n]
+
+
 def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Scores:
     """Point estimates with paired circular block-bootstrap 95% intervals."""
     if strategy.days != benchmark.days:
@@ -532,13 +604,8 @@ def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Sc
     samples: dict[str, list[float]] = {
         k: [] for k in ("cagr", "sharpe", "dd", "bench", "excess")
     }
-    block = min(BLOCK_DAYS, n)
     for _ in range(RESAMPLES):
-        index: list[int] = []
-        while len(index) < n:
-            start = rng.randrange(n)
-            index.extend((start + k) % n for k in range(block))
-        index = index[:n]
+        index = resample(rng, n)
         rs, rb = [s[i] for i in index], [b[i] for i in index]
         samples["cagr"].append(cagr(rs))
         samples["sharpe"].append(sharpe(rs))
@@ -570,6 +637,7 @@ def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Sc
 class VariantResult(Strict):
     signal: Signal
     scores: Scores
+    by_cost: CostedScores
 
 
 class Fold(Strict):
@@ -589,9 +657,15 @@ class BacktestReport(Strict):
     universe: list[str] | None = None
     variants: list[VariantResult] = []
     folds: list[Fold] = []
+    # Judged under `judged_under`; by_cost gives all three. A sealed score recorded
+    # before the cost table reads as None in both.
     scores: Scores
+    judged_under: Level | None = None
+    by_cost: CostedScores | None = None
     notes: list[str]
     method: str
+    # Set on an answer, never in what is recorded: a proposal cites it.
+    result_id: str | None = None
 
 
 class Trial(Strict):
@@ -627,14 +701,28 @@ class Backtester:
         self.bars = bars
         self.context = FeatureContext(bars=bars, lake=lake)
         self.eval = lake / "eval"
+        # Runs whose feature passed the look-ahead check: it holds at every cost.
+        self._checked: set[tuple[str, Window]] = set()
 
-    def _run(self, signal: Signal, window: Window) -> Series:
+    def _run(
+        self, signal: Signal, window: Window, level: Level | None = None
+    ) -> Series:
+        """One variant over a window, under `level` or the one results are judged by."""
         calendar = trading_days(self.bars, self.research.benchmark, window)
-        decide = signal_targets(self.bars, self.strategy.universe, signal, self.context)
-        decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
-        check_lookahead(
-            self.bars, self.strategy.universe, signal, self.context, sorted(decisions)
+        decide = signal_targets(
+            self.bars,
+            self.strategy.universe,
+            signal,
+            self.context,
+            known_cost_only=True,
         )
+        decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
+        checked = (signal.model_dump_json(), window)
+        if checked not in self._checked:
+            days = sorted(decisions)
+            universe = self.strategy.universe
+            check_lookahead(self.bars, universe, signal, self.context, days)
+            self._checked.add(checked)
         return simulate(
             self.bars,
             calendar,
@@ -642,20 +730,46 @@ class Backtester:
             decisions,
             self.research.costs,
             self.research.taxes,
+            level or trading_costs().judge_under,
         )
 
-    def _benchmark(self, window: Window) -> Series:
+    def _benchmark(self, window: Window, level: Level) -> Series:
         calendar = trading_days(self.bars, self.research.benchmark, window)
         first = calendar[0]
 
         def hold(day: date) -> dict[str, float]:
             return {self.research.benchmark: 1.0}
 
+        if not tradable(self.bars.on(self.research.benchmark, calendar[1])):
+            raise ValueError(
+                f"The benchmark {self.research.benchmark} has no trailing dollar "
+                f"volume on {calendar[1]}, so its cost is not known: start the "
+                "window later"
+            )
         # Bought at the first close, as a strategy deciding the day before would.
-        series = simulate(
-            self.bars, calendar, hold, {first}, self.research.costs, self.research.taxes
+        return simulate(
+            self.bars,
+            calendar,
+            hold,
+            {first},
+            self.research.costs,
+            self.research.taxes,
+            level,
         )
-        return series
+
+    def _score(
+        self, runs: list[tuple[Signal, Window]], trials: int, notes: list[str]
+    ) -> CostedScores:
+        """Score one or more windows, end to end, under each assumed cost."""
+        scored = {}
+        for level in LEVELS:
+            ours, bench = Series([], []), Series([], [])
+            for signal, window in runs:
+                ours.add(self._run(signal, window, level))
+                bench.add(self._benchmark(window, level))
+            notes += ours.notes
+            scored[level] = score(ours, bench, trials)
+        return CostedScores(**scored)
 
     def _record_trials(
         self, signals: list[Signal], window: Window
@@ -754,21 +868,49 @@ class Backtester:
             end = days[-1 - embargo]
         return Window(start=self.research.split.train.start, end=end)
 
+    def chosen(self) -> Signal:
+        """The variant this strategy goes to market with: the one its sealed score
+        used, or before that the one best on everything ahead of the sealed window."""
+        path = self.eval / "sealed" / "scores" / f"{self.strategy.id}.json"
+        if path.exists():
+            scored = BacktestReport.model_validate_json(path.read_bytes())
+            if scored.strategy_sha256 == self.sha:
+                return scored.folds[0].signal
+        history = self.history(self.research.split.validation.end)
+        return max(
+            self.research.variants(),
+            key=lambda s: sharpe(self._run(s, history).returns),
+        )
+
+    def forward(self, calendar: list[date]) -> tuple[Signal, Targets, set[date]]:
+        """The chosen variant, its picks and its decision days, on days after its own
+        windows. The run is counted as a trial."""
+        if calendar[0] <= self.research.split.sealed.end:
+            raise ValueError(
+                f"The strategy's own windows run to {self.research.split.sealed.end}. "
+                "Days it was chosen or is still to be tested on cannot judge it"
+            )
+        signal = self.chosen()
+        self._record_trials([signal], Window(start=calendar[0], end=calendar[-1]))
+        universe = self.strategy.universe
+        decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
+        check_lookahead(self.bars, universe, signal, self.context, sorted(decisions))
+        targets = signal_targets(self.bars, universe, signal, self.context)
+        return signal, targets, decisions
+
     def train(self) -> BacktestReport:
         window = self.research.split.train
         self._guard(window)
         signals = self.research.variants()
         trials, notes = self._record_trials(signals, window)
-        bench = self._benchmark(window)
         results = []
         for signal in signals:
-            series = self._run(signal, window)
-            notes += series.notes
+            costed = self._score([(signal, window)], trials, notes)
             results.append(
-                VariantResult(signal=signal, scores=score(series, bench, trials))
+                VariantResult(signal=signal, scores=_judged(costed), by_cost=costed)
             )
         best = max(results, key=lambda r: r.scores.sharpe.estimate)
-        return self._report("train", window, best.scores, notes, variants=results)
+        return self._report("train", window, best.by_cost, notes, variants=results)
 
     def validation(self) -> BacktestReport:
         """Walk-forward by year: each year runs the variant best before it."""
@@ -777,8 +919,7 @@ class Backtester:
         signals = self.research.variants()
         trials, notes = self._record_trials(signals, window)
         folds: list[Fold] = []
-        strategy = Series(days=[], returns=[], notes=notes)
-        bench = Series(days=[], returns=[])
+        runs: list[tuple[Signal, Window]] = []
         for year in range(window.start.year, window.end.year + 1):
             fold = Window(
                 start=max(window.start, date(year, 1, 1)),
@@ -789,18 +930,9 @@ class Backtester:
             history = self.history(fold.start - timedelta(days=1))
             chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
             folds.append(Fold(year=year, signal=chosen))
-            for series, part in (
-                (strategy, self._run(chosen, fold)),
-                (bench, self._benchmark(fold)),
-            ):
-                series.days += part.days
-                series.returns += part.returns
-                series.costs += part.costs
-                series.taxes += part.taxes
-                series.turnover += part.turnover
-                series.notes += part.notes
-        scores = score(strategy, bench, trials)
-        return self._report("validation", window, scores, strategy.notes, folds=folds)
+            runs.append((chosen, fold))
+        scores = self._score(runs, trials, notes)
+        return self._report("validation", window, scores, notes, folds=folds)
 
     def sealed(self) -> BacktestReport:
         """Score unspent sealed data once, with the variant best before it."""
@@ -824,12 +956,11 @@ class Backtester:
         trials, notes = self._record_trials(signals, window)
         history = self.history(self.research.split.validation.end)
         chosen = max(signals, key=lambda s: sharpe(self._run(s, history).returns))
-        series = self._run(chosen, window)
         report = self._report(
             "sealed",
             window,
-            score(series, self._benchmark(window), trials),
-            series.notes + notes,
+            self._score([(chosen, window)], trials, notes),
+            notes,
             universe=sorted(self.strategy.universe),
             folds=[Fold(year=window.start.year, signal=chosen)],
         )
@@ -840,11 +971,19 @@ class Backtester:
         self,
         name: Literal["train", "validation", "sealed"],
         window: Window,
-        scores: Scores,
+        by_cost: CostedScores,
         notes: list[str],
         **extra: Any,
     ) -> BacktestReport:
         costs = self.research.costs
+        scores = _judged(by_cost)
+        table = trading_costs()
+        if costs.default_half_spread_bps is not None:
+            notes = [
+                *notes,
+                "default_half_spread_bps in the strategy file is not used: the "
+                "half-spread is the declared table's",
+            ]
         embargo = self.research.split.embargo_days
         embargo_line = (
             f" Embargo: the history each walk-forward or sealed variant is chosen "
@@ -860,10 +999,12 @@ class Backtester:
             end=window.end,
             benchmark=self.research.benchmark,
             scores=scores,
+            judged_under=table.judge_under,
+            by_cost=by_cost,
             notes=sorted(set(notes)),
             method=(
                 f"Decide at each {self.research.rebalance} close from point-in-time "
-                f"features; fill at the next close paying the half-spread plus "
+                f"features; fill at the next close paying a half-spread plus "
                 f"{costs.slippage_bps:g} bps per side; tax realized gains yearly by "
                 "holding period and liquidate at the end of each window (each "
                 "walk-forward year is its own window). Benchmark: buy and hold "
@@ -872,10 +1013,17 @@ class Backtester:
                 f"{RESAMPLES} draws. "
                 f"Sharpe deflated for {scores.trials} trials, any strategy's on "
                 "overlapping dates included. Zero risk-free rate."
-                f"{embargo_line}"
+                f"{embargo_line} The half-spread is an ASSUMPTION by dollar volume, "
+                f"not a measurement ({table.source.url}, 2013 data). These scores are "
+                f"judged under its {table.judge_under} level; by_cost has all three. A "
+                "stock with no trailing dollar volume is never bought."
             ),
             **extra,
         )
+
+
+def _judged(by_cost: CostedScores) -> Scores:
+    return getattr(by_cost, trading_costs().judge_under)
 
 
 def freeze(lake: Path, strategy_id: str, strategy_sha256: str) -> None:
@@ -892,8 +1040,8 @@ def freeze(lake: Path, strategy_id: str, strategy_sha256: str) -> None:
 def load_bars(lake: Path, symbols: set[str]) -> Bars:
     """Daily bars from marts.fct_daily_bars, once a bar source is built.
 
-    That mart's contract must give symbol, day, an adjusted close and the
-    day's half-spread in basis points.
+    That mart's contract must give symbol, day, an adjusted close, the traded close
+    and the trailing dollar volume.
     """
     from covenant.build.run import latest_build
 
@@ -916,17 +1064,20 @@ def load_bars(lake: Path, symbols: set[str]) -> Bars:
                 "source (spec: vendor bars) built into marts.fct_daily_bars."
             )
         rows = connection.execute(
-            "SELECT symbol, day, close, half_spread_bps FROM marts.fct_daily_bars "
+            "SELECT symbol, day, close, raw_close, dollar_volume_63, series_start "
+            "FROM marts.fct_daily_bars "
             "WHERE list_contains(?, symbol) ORDER BY symbol, day",
             [sorted(symbols)],
         ).fetchall()
     series: dict[str, list[Bar]] = {}
-    for symbol, day, close, spread in rows:
+    for symbol, day, close, raw, dollars, start in rows:
         series.setdefault(symbol, []).append(
             Bar(
                 day=day,
                 close=float(close),
-                half_spread_bps=None if spread is None else float(spread),
+                raw_close=float(raw),
+                dollar_volume=None if dollars is None else float(dollars),
+                series=start,
             )
         )
     return Bars(series)

@@ -1,11 +1,27 @@
 {
-  "test-imports": [],
+  "test-imports": [
+    "tests/test_scorecard_changes.py -> test_scorecard",
+    "tests/test_scorecard_changes.py -> test_scorecard_review",
+    "tests/test_scorecard_review.py -> test_scorecard"
+  ],
   "fixture-dupes": [
     "lake @ tests/test_13f_units.py",
+    "lake @ tests/test_cusip_changes.py",
     "lake @ tests/test_derived.py",
+    "lake @ tests/test_follow.py",
+    "lake @ tests/test_morning.py",
     "lake @ tests/test_prices.py",
+    "lake @ tests/test_scorecard.py",
+    "lake @ tests/test_scorecard_changes.py",
     "lake @ tests/test_screen.py",
     "lake @ tests/test_transform.py",
+    "paper @ tests/test_alpaca_actions.py",
+    "paper @ tests/test_alpaca_isolation.py",
+    "paper @ tests/test_alpaca_paper.py",
+    "paper @ tests/test_alpaca_review.py",
+    "paper @ tests/test_alpaca_stops.py",
+    "played @ tests/test_morning.py",
+    "played @ tests/test_scorecard.py",
     "unpaced @ tests/test_ingest.py",
     "unpaced @ tests/test_landing.py",
     "unpaced @ tests/test_prices.py",
@@ -14,9 +30,10 @@
     "world @ tests/test_exec_server.py",
     "world @ tests/test_protections.py",
     "world @ tests/test_reconcile.py",
+    "world @ tests/test_rehearsal.py",
     "world @ tests/test_sim_broker.py"
   ],
   "dead-code": [],
   "dead-fixtures": [],
-  "_settings_sha256": "9377176d464bb960fd515db3a4a2220a0b3098fc9165404ae92e90b2d7937f5a"
+  "_settings_sha256": "9873cdbc3ae4675084267e4986f39475055c2da3875f900c22f227e206c3e22f"
 }

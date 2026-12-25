@@ -171,7 +171,7 @@ def test_contracts_name_their_sources() -> None:
     for contract in tables().values():
         if contract.is_raw:
             adapter = catalog[contract.custom("catalogSource")].adapter
-            assert adapter in ("sec_dataset", "massive")
+            assert adapter in ("sec_dataset", "massive", "file")
 
 
 def test_index_links_are_checked() -> None:
@@ -266,16 +266,18 @@ def test_crowding_is_point_in_time(lake: Path) -> None:
     now = run_metric(lake, "crowding", CUSIP, datetime(2026, 10, 1, tzinfo=UTC))
     assert now.csv == (
         "period_of_report,holders,shares,value_usd,lines_without_shares,"
-        "lines_without_value_usd,holders_change,shares_change\n"
-        "2026-03-31,2,1500,150000,0,0,,\n"
-        "2026-06-30,3,10899,1089999,0,0,1,9399\n"
+        "lines_without_value_usd,filed_cusips,holders_change,shares_change\n"
+        "2026-03-31,2,1500,150000,0,0,000000AA0,,\n"
+        "2026-06-30,3,10899,1089999,0,0,000000AA0,1,9399\n"
     )
     # Manager A restated its report on 20 August, so the day before it still said this.
     noon = datetime(2026, 8, 20, 12, tzinfo=UTC)
     before = run_metric(lake, "crowding", CUSIP, noon)
-    assert before.csv.splitlines()[2] == "2026-06-30,3,2100,210000,0,0,1,600"
+    assert before.csv.splitlines()[2] == (
+        "2026-06-30,3,2100,210000,0,0,000000AA0,1,600"
+    )
     then = run_metric(lake, "crowding", CUSIP, datetime(2026, 8, 12, 12, tzinfo=UTC), 1)
-    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,0,0,,"]
+    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,0,0,000000AA0,,"]
 
 
 def test_an_answer_says_what_its_data_does_not_reach(lake: Path) -> None:
@@ -414,7 +416,7 @@ def test_tools_over_mcp(lake: Path) -> None:
             assert not crowding.isError
             body = crowding.structuredContent
             newest = body["csv"].splitlines()[2]
-            assert newest == "2026-06-30,3,10899,1089999,0,0,1,9399"
+            assert newest == "2026-06-30,3,10899,1089999,0,0,000000AA0,1,9399"
             assert len(body["result_id"]) == 64
             assert (lake / "results" / f"{body['result_id']}.json").exists()
             insider = await session.call_tool(
@@ -427,6 +429,10 @@ def test_tools_over_mcp(lake: Path) -> None:
             )
             assert not insider.isError
             assert insider.structuredContent["columns"][0] == "is_10b5_1"
+            for both in ({}, {"cusip": CUSIP, "ticker": "SYNA"}):
+                assert (await session.call_tool("get_crowding", both)).isError
+            unknown = await session.call_tool("get_crowding", {"ticker": "SYNA"})
+            assert unknown.isError and "Ask by CUSIP" in unknown.content[0].text
             future = await session.call_tool(
                 "get_crowding", {"cusip": CUSIP, "as_of": "2999-01-01T00:00:00Z"}
             )

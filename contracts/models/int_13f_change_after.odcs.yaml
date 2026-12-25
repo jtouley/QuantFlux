@@ -1,0 +1,69 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_change_after
+name: 'What each manager held after a possible CUSIP change'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Add up each manager's shares in the new CUSIP at the quarter end after the change.
+  usage: >-
+    Read through int_13f_change_positions.
+  limitations: >-
+    Managers buy and sell too, so one manager's change shows little; the middle of many does.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_change_lines}
+- property: filter
+  value: >-
+    changed_from IS NOT NULL
+- {property: grain, value: [filer_cik, old_cusip, new_cusip]}
+schema:
+- name: int_13f_change_after
+  physicalName: int_13f_change_after
+  physicalType: table
+  description: Positions after the change, per manager.
+  dataGranularityDescription: One row per manager and possible change.
+  properties:
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The filing manager's CIK.
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The old CUSIP.
+    customProperties:
+    - property: expression
+      value: >-
+        changed_from
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: >-
+      The new CUSIP.
+    customProperties:
+    - property: expression
+      value: >-
+        cusip
+  - name: shares
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: >-
+      Shares held after the change.
+    customProperties:
+    - property: expression
+      value: >-
+        sum(shares)

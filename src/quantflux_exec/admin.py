@@ -1,19 +1,27 @@
 """Owner commands that no MCP tool can reach."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
-from quantflux_exec.broker import SIM_HISTORY, SimHistory
+from quantflux_exec.alpaca import AlpacaPaperBroker
+from quantflux_exec.broker import SIM_HISTORY, BrokerError, OrderHistory, SimHistory
 from quantflux_exec.ledger import Ledger
+from quantflux_exec.models import load_limits
 from quantflux_exec.reconcile import (
     acknowledge,
     reconciliation_state,
+    record_adjustments,
+    recover_orders,
     run_reconciliation,
 )
+from quantflux_exec.server import ALPACA_PAPER, BROKER_VAR, Gateway, paper_account
 
 
 def clear_kill_switch(ledger: Ledger, reason: str, now: datetime) -> str:
@@ -39,7 +47,11 @@ def sim_run(lake: Path, run_id: str | None) -> tuple[Ledger, SimHistory]:
 
 
 def reconcile_run(
-    ledger: Ledger, history: SimHistory, as_of: datetime, clock: Callable[[], datetime]
+    ledger: Ledger,
+    history: OrderHistory,
+    as_of: datetime,
+    clock: Callable[[], datetime],
+    of: str | None = None,
 ) -> tuple[bool, str]:
     """Reconcile one run and record it. Returns whether entries may go on, and a report.
 
@@ -51,7 +63,7 @@ def reconcile_run(
     brokers = {history.name: history}
     event_id, result = run_reconciliation(ledger, brokers, as_of, clock)
     lines = [
-        f"Reconciliation {event_id} of simulator run {history.run_id}",
+        f"Reconciliation {event_id} of {of or f'simulator run {history.run_id}'}",
         f"matched: {len(result.matched)}, findings: {len(result.findings)}",
     ]
     lines += [json.dumps(finding.model_dump()) for finding in result.findings]
@@ -66,12 +78,77 @@ def reconcile_run(
     return not waiting, "\n".join(lines)
 
 
+def reconcile_paper(gateway: Gateway) -> tuple[bool, str]:
+    """Reconcile the paper account, then record the account's day.
+
+    The gateway given here never trades, so it holds no lock.
+    """
+    (history,), clock = gateway.brokers.values(), gateway.clock
+    record_adjustments(gateway.ledger, gateway.brokers, clock)
+    recover_orders(gateway.ledger, gateway.brokers, clock)
+    # Read now: an order recovered just now counts as recorded.
+    of = f"paper account {gateway.limits.accounts[history.name]}"
+    ok, text = reconcile_run(gateway.ledger, history, clock(), clock, of)
+    try:
+        day = gateway.note_day()
+    except BrokerError as exc:
+        return False, f"{text}\nToday's reading is NOT recorded, run this again: {exc}"
+    if day.day_start_equity <= 0:
+        text += (
+            "\nAlpaca does not show the last close yet. Run this again later today: "
+            "without it that day does not count."
+        )
+    return ok, text
+
+
+def accept_position(
+    ledger: Ledger, account: AlpacaPaperBroker, args: argparse.Namespace, now: datetime
+) -> str:
+    """Take what the broker shows of a position nobody could follow as reviewed."""
+    if not args.reason.strip():
+        raise ValueError("Accepting a position needs a reason")
+    if not re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", args.quantity):
+        raise ValueError("--quantity is the number of shares Alpaca shows, or 0")
+    review = account.review(args.symbol, Decimal(args.quantity))
+    payload = {"broker": account.name} | review.model_dump(mode="json")
+    event_id = ledger.append("adjustment", payload | {"reason": args.reason}, now)
+    return (
+        f"Accepted {review.added:f} {args.symbol} as the new starting point: "
+        f"{event_id}. It counts as a possible loss sale today. Check that it has "
+        "the stop you want."
+    )
+
+
 def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
     now = datetime.now(UTC)  # read before the broker's history is
     if args.command == "clear-kill-switch":
         event_id = clear_kill_switch(Ledger(lake), args.reason, now)
         return True, f"Kill switch cleared: {event_id}"
-    ledger, history = sim_run(lake, args.run)
+    if os.environ.get(BROKER_VAR) == ALPACA_PAPER:
+        if args.run is not None:
+            raise ValueError(
+                "--run names a simulator run; the paper account has one ledger"
+            )
+        limits, raw = load_limits(
+            Path(os.environ.get("QUANTFLUX_RISK_CONFIG", "config/risk.yaml"))
+        )
+        ledger, history = paper_account(lake, limits)
+        if args.command == "reconcile":
+            gateway = Gateway(
+                limits=limits,
+                limits_sha256=hashlib.sha256(raw).hexdigest(),
+                strategies={},
+                brokers={history.name: history},
+                ledger=ledger,
+                results_dir=lake / "results",
+            )
+            return reconcile_paper(gateway)
+    else:
+        ledger, history = sim_run(lake, args.run)
+    if args.command == "accept-position":
+        if not isinstance(history, AlpacaPaperBroker):
+            raise ValueError("Only a paper account has positions to accept")
+        return True, accept_position(ledger, history, args, now)
     if args.command == "reconcile":
         return reconcile_run(ledger, history, now, lambda: datetime.now(UTC))
     event_id = acknowledge(ledger, args.id, args.reason, now)
@@ -91,6 +168,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     review.add_argument("--id", required=True, help="The reconciliation you reviewed")
     review.add_argument("--reason", required=True)
+    accept = commands.add_parser(
+        "accept-position",
+        help="Accept what Alpaca shows of a position its fills do not explain",
+    )
+    accept.add_argument("--symbol", required=True)
+    accept.add_argument("--quantity", required=True, help="Shares Alpaca shows, or 0")
+    accept.add_argument("--reason", required=True)
+    accept.set_defaults(run=None)
     for command in (compare, review):
         command.add_argument("--run", help="Simulator run ID (default: the latest)")
     return parser
@@ -103,7 +188,7 @@ def main() -> None:
     lake = Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
     try:
         ok, text = _run(args, lake)
-    except ValueError as exc:
+    except (BrokerError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     print(text)
     if not ok:

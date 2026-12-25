@@ -19,7 +19,7 @@ research:
   grid:                                # other variants; every one run is counted
     - {count: 5}
   rebalance: monthly                   # daily, weekly or monthly
-  costs: {slippage_bps: 5}             # spreads come from the bars, or default_half_spread_bps
+  costs: {slippage_bps: 5}             # on top of the half-spread in control_plane/trading_costs.yaml
   taxes: {short_term_rate: 0.0, long_term_rate: 0.0}   # set your own rates
   split:
     train: {start: 2010-01-01, end: 2020-12-31}

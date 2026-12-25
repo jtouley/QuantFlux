@@ -1,28 +1,35 @@
-"""Calm or stressed, from FRED stress gauges, as of a cutoff.
+"""Calm or stressed, from the OFR Financial Stress Index, as of a cutoff.
 
-Each component is the latest observation in the newest snapshot retrieved by
-the cutoff, ranked against its own trailing history. Realized volatility from
-price bars is not included yet: no bar source is loaded.
+Each component is the latest day in the newest load retrieved by the cutoff,
+ranked against its own trailing history. What the publisher corrected, or the owner
+set aside, after the cutoff is therefore never read.
+
+A label is a limit on risk, not a tested signal (hard rule 10).
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
 import yaml
+from covenant.lake.store import Load, held_at
+from covenant.lake.typed import typed
+from covenant.quality import relation
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
-from quantflux_research.calendar import EXCHANGE
-from quantflux_research.fred import latest_series, read_series
-from quantflux_research.project import project
+from quantflux_research.calendar import EXCHANGE, sessions
+from quantflux_research.project import context, project
+from quantflux_research.registry import load_catalog
 
 
 class Component(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     source_id: str
-    max_staleness_days: int = Field(gt=0)
+    column: str  # the contract's column that is ranked
+    # Whole NYSE sessions after the latest day and before the day asked about.
+    max_sessions_behind: int = Field(ge=0)
 
 
 class RegimeRule(BaseModel):
@@ -38,8 +45,9 @@ class RegimeRule(BaseModel):
 
 class Reading(BaseModel):
     source_id: str
-    series_id: str
+    column: str
     observation_date: str
+    sessions_behind: int
     value: Decimal
     percentile: Decimal
     history: int
@@ -65,6 +73,27 @@ def load_rule() -> RegimeRule:
     return RegimeRule.model_validate(yaml.safe_load(text))
 
 
+def series(root: Path, entry: Load, component: Component) -> list[tuple[date, Decimal]]:
+    """The component's column of an accepted load by day, in day order, read from the
+    same typed table its contract was judged on (catalog: `judged: true`)."""
+    given = context(load_catalog()[component.source_id], root)
+    (table,) = given.tables
+    (key,), column = table.key, table.column(component.column)
+    with typed(given, entry) as con:
+        rows = con.execute(
+            f"select {key.name}, {column.name} from {relation(table)} order by 1"
+        ).fetchall()
+    return [(day, Decimal(str(value))) for day, value in rows]
+
+
+def _sessions_behind(observed: date, today: date) -> int:
+    """Sessions the reading has missed. Weekends and closures are not counted, so a
+    long weekend does not make it stale and a quiet week does not hide that it is."""
+    if observed >= today:
+        raise ValueError(f"The latest day, {observed}, is not before {today}")
+    return len(sessions(observed + timedelta(days=1), today - timedelta(days=1)))
+
+
 def query_regime(
     root: Path, as_of: datetime, now: datetime, rule: RegimeRule
 ) -> RegimeResult:
@@ -77,28 +106,31 @@ def query_regime(
     as_of_date = as_of.astimezone(EXCHANGE).date()
     readings = []
     for component in rule.components:
-        snapshot = latest_series(root, component.source_id, as_of)
+        snapshot = held_at(root, component.source_id, as_of)
         if snapshot is None:
             raise ValueError(f"No {component.source_id} snapshot by as_of. Refresh it.")
         age = as_of - snapshot.retrieved_at
         if age > timedelta(hours=rule.max_snapshot_age_hours):
             raise ValueError(f"{component.source_id} snapshot is too old. Refresh it.")
-        series = read_series(root, snapshot)
-        if not series:
-            raise ValueError(f"{component.source_id} has no observations")
-        observed, value = series[-1]
-        if (as_of_date - observed).days > component.max_staleness_days:
-            raise ValueError(f"{component.source_id} latest observation is stale")
+        values = series(root, snapshot, component)
+        observed, value = values[-1]
+        behind = _sessions_behind(observed, as_of_date)
+        if behind > component.max_sessions_behind:
+            raise ValueError(
+                f"{component.source_id} latest day, {observed}, is stale: "
+                f"{behind} sessions have ended since"
+            )
         start = observed - timedelta(days=rule.lookback_days)
-        history = [v for day, v in series if start <= day <= observed]
+        history = [v for day, v in values if start <= day <= observed]
         if len(history) < rule.min_history:
             raise ValueError(f"{component.source_id} has too little history")
         percentile = Decimal(sum(v <= value for v in history)) / len(history) * 100
         readings.append(
             Reading(
                 source_id=component.source_id,
-                series_id=snapshot.series_id,
+                column=component.column,
                 observation_date=observed.isoformat(),
+                sessions_behind=behind,
                 value=value,
                 percentile=percentile.quantize(Decimal("0.1")),
                 history=len(history),
@@ -116,8 +148,8 @@ def query_regime(
         stressed_components=stressed,
         components=readings,
         rule=rule,
-        method="Each component's latest observation, from the newest snapshot "
-        "retrieved by as_of, ranked within its trailing lookback. Stressed when "
-        "enough components reach the stress percentile. Excludes realized "
-        "volatility from price bars, which are not loaded yet.",
+        method="Each component's latest day, from the newest snapshot retrieved by "
+        "as_of, ranked within its trailing lookback. Stressed when enough "
+        "components reach the stress percentile. A limit on risk, not a tested "
+        "signal: it is not known to say anything about returns.",
     )

@@ -10,7 +10,7 @@ models:
     materialized: table
   meta:
     contract: int_13f_peer_prices
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: cusip
     data_type: varchar

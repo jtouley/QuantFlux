@@ -28,8 +28,8 @@ class Source(sources.Source):
     rate_limit_scope: str = Field(min_length=1)
     user_agent_required: bool
     # How often the source is to be loaded again; quantflux-status judges it.
-    # weekdays: once each trading session has closed.
-    refresh: Literal["weekdays", "quarterly"]
+    # weekdays: once each trading session has closed. daily: every day, at any hour.
+    refresh: Literal["daily", "weekdays", "twice-monthly", "quarterly"]
     row_grain: str = Field(min_length=1)
     caveats: tuple[str, ...] = Field(min_length=1)
 

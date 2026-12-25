@@ -24,9 +24,11 @@ from quantflux_research.query import (
     ScreenCondition,
     ScreenRank,
     ScreenResult,
+    SeveralEntities,
     _cell,
     check_one_declaration,
     load_metrics,
+    measure_by_entity,
     run_metric,
     run_screen,
     unpinned_non_additive,
@@ -62,6 +64,9 @@ def _trailing_days(document: dict) -> None:
     """The deliberate mistake: holdings filed in the last year, added together."""
     document["window"] = {"kind": "days", "default": 365, "maximum": 365}
     document.pop("compare_previous")
+    # Following a security across CUSIPs needs quarters, and is not what this is about.
+    document["entity"].pop("linked_cusips")
+    document["measures"]["shares"].pop("per_share_basis")
 
 
 def _filtered(op: str) -> Callable[[dict], None]:
@@ -304,7 +309,7 @@ def _prices(lake: Path, symbol: str = "AAAA", **kwargs: Any) -> MetricResult:
 def test_prices_are_point_in_time(lake: Path, past: Path) -> None:
     result = _prices(lake)
     rows = [line.split(",") for line in result.csv.splitlines()]
-    assert rows[0] == ["day", "unadjusted_close", "total_return_index"]
+    assert rows[0] == ["day", "unadjusted_close", "total_return_index", "series_start"]
     assert [r[0] for r in rows[1:]] == [d.isoformat() for d in DAYS[: KNOWN + 1]]
     assert float(rows[3][1]) == pytest.approx(5.2)  # as traded, after the split
     # The holder's return across the split, from the index's ratio.
@@ -509,7 +514,7 @@ def test_conditions_are_typed(bad: dict) -> None:
         "net_value",
         "insider_activity.signed_value",
         'insider_activity.net_value" OR 1=1',
-        "crowding.holders",  # 13F names CUSIPs, not tickers
+        "crowding.holders",  # counted per report quarter, not per trailing window
         "price_history.unadjusted_close",
     ],
 )
@@ -615,6 +620,34 @@ def test_insider_flow_never_reads_a_missing_value_as_zero(lake: Path) -> None:
     assert flow("EEEE", last) == 0  # nobody traded
     assert flow("XXXX", last) is None  # no price reported
     assert flow("NONE", last) is None  # two companies
+
+
+@pytest.mark.parametrize("measure", ["net_value", "shares_bought", "filings"])
+def test_every_entity_at_once_agrees_with_one_at_a_time(
+    lake: Path, measure: str
+) -> None:
+    several = 0
+    for day in (DAYS[0], DAYS[KNOWN], DAYS[-1]):
+        as_of = datetime.combine(day, time(16), NEW_YORK)
+        at_once = measure_by_entity(lake, "insider_activity", measure, as_of, 90)
+        for symbol in ("AAAA", "EEEE", "XXXX", "ZZZZ", "NONE"):
+            try:
+                one = run_metric(lake, "insider_activity", symbol, as_of, 90)
+            except SeveralEntities:
+                several += 1
+                assert at_once[symbol] is None
+                continue
+            row = one.csv.splitlines()[1].split(",")
+            cell = dict(zip(one.columns, row, strict=True))
+            if cell["transactions"] == "0":
+                assert symbol not in at_once
+            else:
+                assert _cell(at_once[symbol]) == cell[measure]
+    assert several
+    with pytest.raises(ValueError, match="no measure"):
+        measure_by_entity(lake, "insider_activity", "nope", AS_OF, 90)
+    with pytest.raises(ValueError, match="days must be"):
+        measure_by_entity(lake, "insider_activity", measure, AS_OF, 9999)
 
 
 def test_measures_agree_with_the_single_symbol_tool(lake: Path) -> None:

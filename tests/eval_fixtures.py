@@ -23,6 +23,8 @@ class Row:
     raw_close: float = 20.0
     volume: float = 1000.0
     available_at: datetime | None = None  # default: the day's close
+    series: date = date(2000, 1, 1)
+    dollar_volume: float | None = 1e9
 
 
 def weekdays(start: date, end: date) -> list[date]:
@@ -48,7 +50,8 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
         connection.execute(
             "CREATE TABLE marts.fct_daily_bars (symbol VARCHAR, day DATE, "
             "close DOUBLE, raw_close DOUBLE, total_return DOUBLE, volume DOUBLE, "
-            "half_spread_bps DOUBLE, available_at TIMESTAMP WITH TIME ZONE)"
+            "dollar_volume_63 DOUBLE, available_at TIMESTAMP WITH TIME ZONE, "
+            "series_start DATE)"
         )
         # One Arrow table, because a row at a time takes minutes.
         incoming = pyarrow.table(  # noqa: F841  (DuckDB reads it by name)
@@ -60,6 +63,12 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
                     [r.raw_close for r in rows], pyarrow.float64()
                 ),
                 "volume": pyarrow.array([r.volume for r in rows], pyarrow.float64()),
+                "dollar_volume_63": pyarrow.array(
+                    [r.dollar_volume for r in rows], pyarrow.float64()
+                ),
+                "series_start": pyarrow.array(
+                    [r.series for r in rows], pyarrow.date32()
+                ),
                 "available_at": pyarrow.array(
                     [(r.available_at or close_of(r.day)).astimezone(UTC) for r in rows],
                     pyarrow.timestamp("us", tz="UTC"),
@@ -68,7 +77,7 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
         )
         connection.execute(
             "INSERT INTO marts.fct_daily_bars SELECT symbol, day, close, raw_close, "
-            "NULL, volume, NULL, available_at FROM incoming"
+            "NULL, volume, dollar_volume_63, available_at, series_start FROM incoming"
         )
     manifest = BuildManifest(
         build_id=BUILD_ID,

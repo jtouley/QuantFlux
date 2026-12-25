@@ -1,4 +1,4 @@
-"""SEC bulk data sets (insider transactions, Form 13F): the adapter type.
+"""SEC bulk data sets (insiders, Form 13F, fails to deliver): the adapter type.
 
 The SEC moves these files between directories, so the link is read from the
 SEC's own index page each time, never built from a template. Each file is one
@@ -15,6 +15,7 @@ from covenant.lake.accept import accept_load
 from covenant.lake.formats import Format
 from covenant.lake.sources import AdapterType, Context, Get, Scope, Source, register
 from covenant.lake.store import Load, RawFetch, newest_per_period
+from pydantic import Field
 
 from quantflux_research.sec import sec_request
 
@@ -23,11 +24,15 @@ _HREF = re.compile(r'href="([^"]+\.zip)"')
 
 class SecDatasetConfig(Format):
     """The index page lists the files; file_pattern picks them out. Each is a zip of
-    tab-separated tables whose quotes are plain characters."""
+    tables, tab-separated unless its entry gives a delimiter, whose quotes are plain
+    characters."""
 
     file_pattern: str
     format: Literal["tsv"] = "tsv"
     zip: Literal[True] = True
+    # How long after the last day a held file covers the next one may take to appear.
+    # By default another whole quarter, and half of one more.
+    published_within_days: int = Field(default=137, gt=0, le=366)
 
 
 def links(source: Source, page: bytes) -> dict[str, str]:
@@ -76,9 +81,7 @@ def _accept(context: Context, scope: Scope, fetches: list[RawFetch]) -> Load:
 
 _QUARTER_FILE = re.compile(r"([0-9]{4})q([1-4])_")
 _RANGE_FILE = re.compile(r"([0-9]{2}[a-z]{3}[0-9]{4})-([0-9]{2}[a-z]{3}[0-9]{4})_")
-# How long after a quarter ends its file may still be unpublished: another whole
-# quarter, and half of one more.
-PUBLISHED_WITHIN = timedelta(days=137)
+_HALF_MONTH_FILE = re.compile(r"cnsfails([0-9]{4})([0-9]{2})([ab])[._]")
 
 
 def covered(name: str) -> tuple[date, date] | None:
@@ -90,6 +93,12 @@ def covered(name: str) -> tuple[date, date] | None:
     if span := _RANGE_FILE.match(name):
         first, last = (datetime.strptime(day, "%d%b%Y").date() for day in span.groups())
         return first, last
+    if half := _HALF_MONTH_FILE.match(name):
+        first = date(int(half[1]), int(half[2]), 1)
+        if half[3] == "a":
+            return first, first.replace(day=14)
+        following = (first + timedelta(days=31)).replace(day=1)
+        return first.replace(day=15), following - timedelta(days=1)
     return None
 
 
@@ -106,7 +115,8 @@ def _missing(context: Context, until: date) -> list[str]:
         for before, after in pairwise(held)
         if after[0] - before[1] > timedelta(days=1)
     ]
-    if held and until - held[-1][1] > PUBLISHED_WITHIN:
+    within = timedelta(days=context.config.published_within_days)
+    if held and until - held[-1][1] > within:
         gaps.append(f"after {held[-1][1]}")
     return gaps
 

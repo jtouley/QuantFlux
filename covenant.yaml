@@ -21,6 +21,7 @@ layers:
   intermediate: {dir: intermediate, schema: intermediate, prefix: int_}
   marts: {dir: marts, schema: marts, prefix: fct_}
 layer_exceptions:
+  int_13f_change_lines: "reads the mart fct_13f_holdings, where the holdings are judged; the change of CUSIP needs them so"
   int_forward_returns: "reads the mart fct_daily_bars, not int_daily_bars, which it could"
   int_insider_events: "reads the mart fct_insider_transactions; its columns belong in an int_ model"
 
@@ -59,10 +60,13 @@ remote:
   store: huggingface
   datasets:
     quantflux-lake-sec:
-      sources: [sec-form13f, sec-insider-transactions]
+      sources: [sec-form13f, sec-insider-transactions, sec-fails-to-deliver]
     quantflux-lake-massive:
       # Massive's terms: private, never shared, deleted within 30 days of the licence ending.
       sources: [massive-dividends, massive-splits, massive-stocks-daily]
+    quantflux-lake-regime:
+      # The OFR's own work, free of copyright. Kept because the OFR corrects past values and offers no older file.
+      sources: [ofr-fsi]
     quantflux-lake-records:
       # What cannot be fetched or built again: the trials and looks counted against each test, the sealed scores, and
       # which build was served when. Account records (the order ledger) are never backed up here.

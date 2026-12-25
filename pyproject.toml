@@ -27,6 +27,7 @@ quantflux-backtest = "quantflux_research.backtest:main"
 quantflux-evaluate = "quantflux_research.evaluate:main"
 quantflux-backup = "quantflux_research.backup:main"
 quantflux-ingest = "quantflux_research.ingest:main"
+quantflux-paper = "quantflux_research.paper:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
@@ -39,6 +40,7 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "catalog" = "quantflux_research/catalog"
+"control_plane" = "quantflux_research/control_plane"
 "semantic" = "quantflux_research/semantic"
 "contracts" = "quantflux_research/contracts"
 "calendars" = "quantflux_research/calendars"
@@ -48,6 +50,12 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Every test, both packages. CI adds its shards' data together and applies the floor to the whole suite; quantflux_exec's
+# gate.py has a floor of its own, 100% of branches (Makefile).
+[tool.coverage.run]
+source_pkgs = ["quantflux_research", "quantflux_exec"]
+branch = true
 
 # The gates are covenant's (`covenant lint`, run by the covenant-lint hook); what they look at here:
 [tool.complexipy]
@@ -68,7 +76,11 @@ ignore_missing_imports = true
 # it checked; put none on it.
 [[tool.mypy.overrides]]
 module = [
+    "quantflux_exec.admin",
+    "quantflux_exec.alpaca",
+    "quantflux_exec.alpaca_lots",
     "quantflux_exec.broker",
+    "quantflux_exec.evidence",
     "quantflux_exec.gate",
     "quantflux_exec.history",
     "quantflux_exec.models",
@@ -80,21 +92,32 @@ module = [
 ignore_errors = true
 
 [tool.check_sprawl]
+# Not "variable" or "attribute": here those are pydantic and dataclass fields, which a library reads.
 dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
 
 [tool.vulture]
 paths = ["src", "tests"]
 min_confidence = 60
-ignore_decorators = ["@pytest.fixture", "@*validator", "@mcp.*", "@server.*"]
-# covenant calls a remote store's methods (tests/test_backup.py has a made-up one).
-ignore_names = ["commit", "create_private", "owner"]
+ignore_decorators = ["@pytest.fixture", "@*validator", "@*serializer", "@server.tool"]
+# Called by name: pytest's hooks, http.server's log, and a remote store's methods, which covenant calls
+# (tests/test_backup.py has a made-up one).
+ignore_names = ["pytest_*", "log_message", "commit", "create_private", "owner"]
 
 # .claude/skills holds files copied unchanged from jtouley/odcs-skills.
 [tool.ruff]
 extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+# S608: writing SQL from the semantic layer is what this package does; covenant's guard parses what a contract gives, names
+# are quoted and a caller's values are bound. SIM905: a long list of words reads better as text.
+ignore = ["S608", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+# Made-up keys, seeded draws and fixed commands.
+"tests/**" = ["S101", "S105", "S311", "S603", "S607"]
+# Seeded resampling for the intervals. Never in quantflux_exec.
+"src/quantflux_research/**" = ["S311"]
 
 [tool.uv.sources]
 odcs-covenant = { git = "https://github.com/jtouley/covenant" }
@@ -109,6 +132,7 @@ cache-keys = [
     { file = "README.md" },
     { file = "src/**/*.py" },
     { file = "catalog/*.yaml" },
+    { file = "control_plane/*.yaml" },
     { file = "semantic/**/*.yaml" },
     { file = "contracts/**/*.yaml" },
     { file = "calendars/*.yaml" },

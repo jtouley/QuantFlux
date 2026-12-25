@@ -22,4 +22,5 @@ caveats:
   - "Same licence as massive-stocks-daily: personal use, store privately, never share; delete within 30 days of the licence ending."
   - "Fetched one ex-date month per file (about 1,000 rows a week), from 2024 to match the free plan's two years of bars. A month is fetched again until its file was retrieved a week after it ended, so late-recorded and newly declared dividends are picked up."
   - "Returns add the dividend on its ex-dividend date, before tax. Only USD cash dividends are used; others are listed but left out."
+  - "The list misses some payments and spin-offs: ARI's $4.10 liquidating distribution (2026-10-30) and Corteva's gift of Vylor shares (CTVA, 2026-10-01) are declared in int_daily_bar_events. Others that look like a price fall may be missing still."
   - A dividend is listed once declared, before its ex-date; the build uses it only on the ex-date itself.

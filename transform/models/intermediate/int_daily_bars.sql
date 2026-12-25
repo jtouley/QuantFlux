@@ -2,6 +2,7 @@
 select
   CAST(src."symbol" AS VARCHAR) AS "symbol",
   CAST((CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE)) AS DATE) AS "day",
+  CAST((dense_rank() over (order by CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE))) AS BIGINT) AS "session_number",
   CAST(src."high" AS DOUBLE) AS "high",
   CAST(src."low" AS DOUBLE) AS "low",
   CAST(src."close" AS DOUBLE) AS "close",

@@ -1,16 +1,33 @@
-# covenant moves dbt, DuckDB, Python and the tools for every repository on it; this moves the rest.
-# A release waits a week, so its problems surface first; security updates do not wait.
+# Dependabot version updates: weekly, one grouped PR per ecosystem (security updates stay separate). A release is
+# proposed only after a 7-day cooldown, so a just-published release gets a week for its problems to surface first;
+# security updates are not held back. As in health-data-registry.
+# Options: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
 version: 2
 updates:
-  - package-ecosystem: github-actions
-    directory: /
-    schedule: {interval: monthly}
-    cooldown: {default-days: 7}
+  # Actions are pinned to full commit SHAs with the tag in a comment; Dependabot bumps both.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
-      actions: {patterns: ["*"]}
-  - package-ecosystem: uv
-    directory: /
-    schedule: {interval: monthly}
-    cooldown: {default-days: 7}
+      github-actions:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Python: pyproject.toml + uv.lock (the uv ecosystem updates the lock file too). covenant chooses the versions of dbt,
+  # DuckDB, Python and the tools for every repository on it, so this moves the rest, and covenant itself.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
-      python: {patterns: ["*"]}
+      python-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      python-major:
+        applies-to: version-updates
+        update-types: ["major"]

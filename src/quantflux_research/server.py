@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant.lake.sources import adapter_type
+from covenant.lake.sources import adapter_type, refuse_barred
 from covenant.lake.store import manifest_by_version, manifests
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -20,6 +20,7 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.evaluate import EvaluationReport, Request
 from quantflux_research.evaluate import run as run_evaluation
+from quantflux_research.features import feature_list
 from quantflux_research.fundamentals import (
     FundamentalsResult,
     Revision,
@@ -52,10 +53,29 @@ Give conditions, rank_by or both. limit is 50 unless given, at most 500.
 The answer counts the symbols considered, passed, failed and left out. One with
 a missing value is left out and counted, never passed. Read newest_row: data
 that stops well before as_of leaves most of the window empty. 13F crowding is
-not here: 13F files name CUSIPs, and no reviewed source maps them to tickers.
+not here: it is counted per report quarter, so ask get_crowding, one ticker at a time.
 A passing symbol is a place to look, not a signal. Recorded under result_id.
 
 Measures:
+"""
+
+
+EVALUATE_SIGNAL = """Judge a feature's ranking before any portfolio is built.
+
+On each rebalance close, ranks a point-in-time universe by the feature
+and reports, per horizon in trading days (default 5, 21, 63): the mean
+rank IC against forward returns entered at the next close, each
+quantile's mean return less the universe's, the top-minus-bottom
+spread, turnover and rank autocorrelation, with block-bootstrap
+intervals. The universe is the universe_top symbols by trailing dollar
+volume at min_price or more, recomputed each rebalance, or a fixed
+list of symbols. Give a feature with start and end, or a strategy_id
+to evaluate its variants (default its train window; its sealed period
+is refused). Gross of costs. Every test run is counted, and each
+verdict is Bonferroni adjusted for that count. Returns statistics
+only, never prices; recorded under result_id.
+
+Features, with their params:
 """
 
 
@@ -90,6 +110,29 @@ def _ticker(symbol: str) -> str:
     """Upper case, unless the case is mixed: BACpK is a preferred share's ticker."""
     symbol = symbol.strip()
     return symbol.upper() if symbol.islower() else symbol
+
+
+def _read_regime(
+    root: Path, sources: dict[str, Source], as_of: datetime | None
+) -> RegimeResult:
+    rule = load_rule()
+    refuse_barred(sources[c.source_id] for c in rule.components)
+    now = datetime.now(UTC)
+    result = query_regime(root, as_of or now, now, rule)
+    # The gate reads records named get_regime. A reading of the past, chosen by the
+    # caller, would let a calm yesterday stand in for a stressed today.
+    name = "get_regime" if as_of is None else "get_regime_history"
+    result_id = record_result(root, name, result.model_dump(mode="json"))
+    return result.model_copy(update={"result_id": result_id})
+
+
+def _one_security(cusip: str | None, ticker: str | None) -> tuple[str, bool]:
+    """What was asked about, and whether it is a ticker."""
+    if cusip is not None and ticker is None:
+        return cusip.strip().upper(), False
+    if ticker is not None and cusip is None:
+        return ticker, True
+    raise ValueError("Give a ticker or a CUSIP, one of the two")
 
 
 def create_server(root: Path | None = None) -> FastMCP:
@@ -186,16 +229,16 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
-        """Calm or stressed as of a cutoff (default now), from FRED stress gauges.
+        """Calm or stressed as of a cutoff (default now), from OFR's stress index.
 
+        The index runs two business days behind; sessions_behind says how far. A
+        label is a limit on risk, not a tested signal.
         Each component reports its value, percentile within its trailing
         history and provenance. The result is recorded under result_id, which
-        an order proposal cites: the risk gate reads the regime from it.
+        an order proposal cites: the risk gate reads the regime from it. An answer
+        about an as_of you give is history: the gate does not take it.
         """
-        now = datetime.now(UTC)
-        result = query_regime(root, now if as_of is None else as_of, now, load_rule())
-        result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
-        return result.model_copy(update={"result_id": result_id})
+        return _read_regime(root, sources, as_of)
 
     def metric_tool(
         metric_id: str,
@@ -236,18 +279,32 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def get_crowding(
-        cusip: str,
+        cusip: str | None = None,
         as_of: AwareDatetime | None = None,
         periods: int | None = None,
+        ticker: str | None = None,
     ) -> MetricResult:
-        """13F holder count, shares and value in one CUSIP, per report quarter.
+        """13F holder count, shares and value in one security, per report quarter.
+
+        Ask by ticker or by CUSIP, one of the two. A company's CUSIP can change, and
+        its holders then vanish from the old one without selling, so the answer combines
+        every CUSIP proven to be the same security. `security` says which and why, and
+        which others had the ticker and are left out: name both when you use the answer.
+        Shares are blank where two CUSIPs' share counts cannot be compared.
 
         Covers the latest `periods` (default 4) quarters with filings available
         by as_of (default now), with the change from the quarter before. The
-        answer is CSV with the SQL that ran, the method, caveats and each raw
-        file's hash; it is recorded under result_id.
+        answer is CSV with the SQL that ran, the method and caveats. provenance
+        shows each source's newest file; the full answer is recorded under
+        result_id.
         """
-        return metric_tool("crowding", cusip.strip().upper(), as_of, periods, None)
+        asked, by_ticker = _one_security(cusip, ticker)
+        now = _not_future(as_of)
+        result = run_metric(root, "crowding", asked, now, periods, by_ticker=by_ticker)
+        result_id = record_result(root, "get_crowding", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={"result_id": result_id, "provenance": result.provenance.brief()}
+        )
 
     @server.tool(annotations=read_only)
     def get_insider_event_returns(
@@ -328,10 +385,11 @@ def create_server(root: Path | None = None) -> FastMCP:
     ) -> BacktestReport:
         """Run a registered strategy over its train or validation window.
 
-        Net of half-spread plus slippage and taxes, against buy-and-hold of the
+        Net of an assumed half-spread, slippage and taxes, against buy-and-hold of the
         strategy's benchmark, with block-bootstrap intervals and a Sharpe ratio
         deflated for every variant ever run. The sealed window is never run
         here: the owner freezes the strategy and scores it once from the CLI.
+        Recorded under result_id, which an order proposal cites.
         """
         if not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", strategy_id):
             raise ValueError("Not a strategy id")
@@ -339,10 +397,10 @@ def create_server(root: Path | None = None) -> FastMCP:
         symbols = set(strategy.universe) | {strategy.research.benchmark}
         tester = Backtester(root, strategy, sha, load_bars(root, symbols))
         report = tester.train() if window == "train" else tester.validation()
-        record_result(root, "backtest", report.model_dump(mode="json"))
-        return report
+        result_id = record_result(root, "backtest", report.model_dump(mode="json"))
+        return report.model_copy(update={"result_id": result_id})
 
-    @server.tool(annotations=read_only)
+    @server.tool(annotations=read_only, description=EVALUATE_SIGNAL + feature_list())
     def evaluate_signal(
         feature: str | None = None,
         params: dict[str, Any] | None = None,
@@ -356,21 +414,6 @@ def create_server(root: Path | None = None) -> FastMCP:
         horizons: list[int] | None = None,
         quantiles: int = 5,
     ) -> EvaluationReport:
-        """Judge a feature's ranking before any portfolio is built.
-
-        On each rebalance close, ranks a point-in-time universe by the feature
-        and reports, per horizon in trading days (default 5, 21, 63): the mean
-        rank IC against forward returns entered at the next close, each
-        quantile's mean return less the universe's, the top-minus-bottom
-        spread, turnover and rank autocorrelation, with block-bootstrap
-        intervals. The universe is the universe_top symbols by trailing dollar
-        volume at min_price or more, recomputed each rebalance, or a fixed
-        list of symbols. Give a feature with start and end, or a strategy_id
-        to evaluate its variants (default its train window; its sealed period
-        is refused). Gross of costs. Every test run is counted, and each
-        verdict is Bonferroni adjusted for that count. Returns statistics
-        only, never prices; recorded under result_id.
-        """
         report = run_evaluation(
             root,
             Request(

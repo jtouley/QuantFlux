@@ -1,0 +1,184 @@
+# Reviewed from the OFR's index page, its working papers 17-04 and 23-07, and the real file (2026-12).
+apiVersion: v3.2.0
+kind: DataContract
+id: ofr_fsi
+name: 'OFR Financial Stress Index: one row per day'
+version: 1.1.0
+status: active
+description:
+  purpose: How stressed global financial markets were each day, for get_regime.
+  usage: Rank a day against earlier days. Zero is average stress and higher is more.
+  limitations: The file is the history as the OFR gives it on the day it is fetched. Past values are
+    corrected now and then, so an older question needs the snapshot held at that time.
+customProperties:
+- property: catalogSource
+  value: ofr-fsi
+- property: member
+  value: file
+schema:
+- name: ofr_fsi
+  physicalName: ofr_fsi
+  physicalType: table
+  description: The OFR's whole file.
+  dataGranularityDescription: One row per day.
+  properties:
+  - name: day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The day the markets were observed.
+    customProperties:
+    - {property: sourceField, value: Date}
+  - name: ofr_fsi
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The index, the sum of the five categories.
+    customProperties:
+    - {property: sourceField, value: OFR FSI}
+  - name: credit
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What credit spreads add to the index.
+    customProperties:
+    - {property: sourceField, value: Credit}
+  - name: equity_valuation
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What stock valuations add.
+    customProperties:
+    - {property: sourceField, value: Equity valuation}
+  - name: safe_assets
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What valuations of safe assets add.
+    customProperties:
+    - {property: sourceField, value: Safe assets}
+  - name: funding
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What funding markets add.
+    customProperties:
+    - {property: sourceField, value: Funding}
+  - name: volatility
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What implied and realized volatility add.
+    customProperties:
+    - {property: sourceField, value: Volatility}
+  - name: united_states
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What US variables add; the three regions are another split of the same index.
+    customProperties:
+    - {property: sourceField, value: United States}
+  - name: other_advanced_economies
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What other advanced economies add, mainly the euro area and Japan.
+    customProperties:
+    - {property: sourceField, value: Other advanced economies}
+  - name: emerging_markets
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: What emerging markets add.
+    customProperties:
+    - {property: sourceField, value: Emerging markets}
+  quality:
+  - name: one_row_per_day
+    description: No day is listed twice.
+    metric: duplicateValues
+    arguments: {properties: [day]}
+    mustBe: 0
+    dimension: uniqueness
+    severity: error
+    businessImpact: A day counted twice shifts every percentile.
+  - name: categories_add_up
+    description: The five categories sum to the index. Over the whole file of 2026-12-24 (6,829 days) the
+      largest difference was 0.002, which is rounding. A shifted or cut column breaks this.
+    type: sql
+    query: select count(*) from {object} where abs(credit + equity_valuation + safe_assets + funding + volatility
+      - ofr_fsi) > 0.01
+    mustBe: 0
+    dimension: consistency
+    severity: error
+    businessImpact: The regime would be read from another column.
+  - name: weekdays_only
+    description: No row falls on a weekend; none did in 26 years.
+    type: sql
+    query: select count(*) from {object} where isodow(day) > 5
+    mustBe: 0
+    dimension: conformity
+    severity: error
+    businessImpact: Misread dates make an old value look new.
+  - name: two_business_days_behind
+    description: The last day is at least two weekdays before the New York day the file was fetched, as the
+      OFR's page says and as the file of 2026-12-24 (last day 2026-12-22) shows. A later day is misread.
+    type: sql
+    query: select count(*) from (select day, CAST(timezone('America/New_York', timezone('UTC', try_strptime(left(_snapshot_id,
+      14), '%Y%m%d%H%M%S'))) AS DATE) as fetched from {object}) where day > fetched - CASE
+      WHEN isodow(fetched) IN (1, 2, 7) THEN 4 WHEN isodow(fetched) = 6 THEN 3 ELSE 2 END
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: A date too late would hide how old the reading is.
+  - name: no_long_gap
+    description: No two days in a row are more than 7 days apart. The largest gap in the file is 7, after
+      11 September 2001.
+    type: sql
+    query: select coalesce(max(gap), 0) from (select day - lag(day) over (order by day) as gap from {object})
+    mustBeLessOrEqualTo: 7
+    dimension: completeness
+    severity: error
+    businessImpact: A hole in the history changes what a value is ranked against.
+  - name: no_missing_sessions
+    description: Nearly every NYSE session between the first and last day has a row. Two were missing from
+      2016 to December 2026 (2022-02-25 and 2024-02-14).
+    type: sql
+    query: select count(*) from {calendar} as c where c.day between (select min(day) from {object}) and (select
+      max(day) from {object}) and c.day not in (select day from {object})
+    mustBeLessOrEqualTo: 4
+    dimension: completeness
+    severity: error
+    businessImpact: Days dropped from the file change what a value is ranked against.
+  - name: no_feed_jump
+    description: The index moves by at most 7 from one day to the next. The largest move in the file is 3.5,
+      on 9 March 2020. A worse day than that holds the load, and then no entry passes until it is reviewed.
+    type: sql
+    query: select coalesce(max(abs(move)), 0) from (select ofr_fsi - lag(ofr_fsi) over (order by day) as move from {object})
+    mustBeLessOrEqualTo: 7
+    dimension: accuracy
+    severity: error
+    businessImpact: A misplaced decimal would set the regime.
+  - name: last_days_complete
+    description: No NYSE session is missing in the file's last 30 days. A missing one there may be a day under
+      a wrong date. The last one missing in the real file is 2024-02-14.
+    type: sql
+    query: select count(*) from {calendar} as c where c.day between (select max(day) - 30 from {object}) and (select
+      max(day) from {object}) and c.day >= (select min(day) from {object}) and c.day not in (select day from
+      {object})
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A day under a wrong date would hide how old the reading is.
+  - name: values_move
+    description: No day repeats the day before in the index and all five categories. None did in 6,829 days.
+    type: sql
+    query: select count(*) from (select abs(ofr_fsi - lag(ofr_fsi) over (order by day)) + abs(credit - lag(credit)
+      over (order by day)) + abs(equity_valuation - lag(equity_valuation) over (order by day)) + abs(safe_assets -
+      lag(safe_assets) over (order by day)) + abs(funding - lag(funding) over (order by day)) + abs(volatility -
+      lag(volatility) over (order by day)) as moved from {object}) where moved = 0
+    mustBe: 0
+    dimension: timeliness
+    severity: error
+    businessImpact: A stuck feed looks like calm.

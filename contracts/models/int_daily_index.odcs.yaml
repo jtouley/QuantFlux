@@ -1,0 +1,37 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_daily_index
+name: 'Daily total-return index by series'
+version: 1.0.0
+status: active
+description:
+  purpose: Compound each day's total return into an index, so later models can read a window of it.
+  usage: Feed fct_daily_bars, whose columns look back over the index. Take a ratio only within one series_start.
+  limitations: The index starts at 1 on the first bar of each series, so its level is arbitrary.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_daily_returns}
+schema:
+- name: int_daily_index
+  physicalName: int_daily_index
+  physicalType: table
+  description: One index level per symbol per trading day.
+  dataGranularityDescription: One row per symbol and trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - {name: series_start, physicalType: DATE, logicalType: date, required: true, description: The first day of the unbroken series the bar belongs to.}
+  - name: total_return_index
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The series' daily total returns compounded up to and including this day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
+        over (partition by src.symbol, src.series_start order by src.day rows between unbounded preceding and current row))
+  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
+  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}

@@ -9,6 +9,7 @@ select
   CAST(src."filing_date" AS DATE) AS "filing_date",
   CAST((timezone('America/New_York', CAST(filing_date + INTERVAL 1 DAY AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "available_at",
   CAST((timezone('America/New_York', CAST(replaced_on + INTERVAL 1 DAY AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "replaced_at",
+  CAST((timezone('America/New_York', CAST(greatest(filing_date + INTERVAL 1 DAY, period_of_report + INTERVAL 48 DAY) AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "verdict_at",
   CAST(src."is_common_long" AS BOOLEAN) AS "is_common_long",
   CAST((putcall) AS VARCHAR) AS "put_call",
   CAST(src."value_multiplier" AS BIGINT) AS "value_multiplier",

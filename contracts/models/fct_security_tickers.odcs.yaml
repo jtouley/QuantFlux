@@ -1,0 +1,122 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: fct_security_tickers
+name: 'Which ticker each CUSIP traded under, point in time'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Turn a ticker into the CUSIP that traded under it, and back, as the SEC's fails-to-deliver files listed
+    them.
+  usage: >-
+    Take rows whose available_at is at or before the as-of time. A ticker's security is the CUSIP with the
+    latest last_day. Check fct_cusip_changes before joining two CUSIPs of one ticker.
+  limitations: >-
+    A security is here only for the half months in which some of its shares failed to be delivered. Tickers are
+    reused by other companies, so one ticker can have several unrelated CUSIPs over time. Preferreds and share
+    classes are written without punctuation, such as BRKB and BACPRK.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_fails_sightings}
+- property: filter
+  value: >-
+    change_mark IS NULL
+schema:
+- name: fct_security_tickers
+  physicalName: fct_security_tickers
+  physicalType: table
+  description: CUSIP and ticker pairs by half-month file.
+  dataGranularityDescription: One row per ticker, CUSIP and file.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker, letters only.
+    quality:
+    - name: ticker_format
+      description: Every ticker is 1 to 11 capital letters (the longest seen has 11).
+      metric: invalidValues
+      arguments: {pattern: '[A-Z]{1,11}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The security's CUSIP.
+  - name: file
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: >-
+      The SEC's name for the file.
+  - name: issuer_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The company name on its last day in the file, cut by the SEC at 30 characters.
+    customProperties:
+    - property: expression
+      value: >-
+        substring(last_named, 10)
+  - name: first_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first settlement date the pair is listed on in the file.
+  - name: last_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last settlement date the pair is listed on in the file.
+  - name: days_seen
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: >-
+      Settlement dates the pair is listed on in the file.
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: >-
+      When the row may be used, midnight New York time after the file was published.
+    customProperties:
+    - property: expression
+      value: >-
+        timezone('America/New_York', CAST(published_on + INTERVAL 1 DAY AS TIMESTAMP))
+  quality:
+  - name: tickers_with_two_cusips
+    description: >-
+      In a half-month file, few tickers have two CUSIPs: those that changed that fortnight (0.11% of tickers on average,
+      1.9% at most, in June 2018, when a fund company renamed all its funds).
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where cusips > 1) / nullif(count(*), 0), 0)
+      from (select ticker, file, count(*) as cusips from {object} group by 1, 2)
+    unit: percent
+    mustBeLessOrEqualTo: 3
+    dimension: uniqueness
+    severity: error
+    businessImpact: A ticker would lead to another company's holders.
+  - name: fresh_files
+    description: >-
+      The newest settlement date is at most 75 days old. A half month is published 15 days after it ends, and the latest
+      one ever came 40 days after that. With no rows yet there is none to judge.
+    type: sql
+    query: select coalesce(date_diff('day', max(last_day), current_date), 0) from {object}
+    mustBeLessOrEqualTo: 75
+    dimension: timeliness
+    severity: warning

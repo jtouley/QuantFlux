@@ -1,0 +1,71 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_change_positions
+name: "Each manager's shares before and after a possible CUSIP change"
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Compare what each manager held in the old CUSIP with what it held in the new one.
+  usage: >-
+    Read through int_13f_change_evidence.
+  limitations: >-
+    A manager who sold out has no shares after.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_change_before}
+schema:
+- name: int_13f_change_positions
+  physicalName: int_13f_change_positions
+  physicalType: table
+  description: Positions on both sides of the change.
+  dataGranularityDescription: One row per manager and possible change.
+  properties:
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The filing manager's CIK.
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The old CUSIP.
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: >-
+      The new CUSIP.
+  - name: shares_after
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      Shares held in the new CUSIP after the change.
+    customProperties: [{property: from, value: int_13f_change_after.shares}]
+  - name: ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      Shares after over shares before.
+    customProperties:
+    - property: expression
+      value: >-
+        shares_after / shares
+  - name: usual_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The middle ratio of the managers who held both.
+    customProperties:
+    - property: expression
+      value: >-
+        median(shares_after / shares) over (partition by old_cusip, new_cusip)
