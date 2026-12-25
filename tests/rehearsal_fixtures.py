@@ -22,11 +22,12 @@ import yaml
 from alpaca_fake import KEY_ID, SECRET, FakeAlpaca
 from eval_fixtures import Row, weekdays, write_mart
 from exec_fixtures import ALIAS, LIMITS, YES, Clock
+from fsi_fixtures import fsi_csv, load_fsi
+from fsi_fixtures import today as new_york_today
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import ElicitResult
 from rehearsal_exec import HOST_HEADER
-from test_regime import calm_lake
 
 from quantflux_exec.ledger import Ledger
 
@@ -97,7 +98,7 @@ class World:
 
     def _files(self) -> None:
         today = datetime.now(UTC).date()
-        calm_lake(self.lake, today)
+        load_fsi(self.lake, fsi_csv(new_york_today()))
         days = weekdays(today - timedelta(days=120), today - timedelta(days=1))
         rows = [
             Row(symbol, day, 100 + number * (at % 5) + at / 10)

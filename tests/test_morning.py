@@ -9,38 +9,22 @@ from pathlib import Path
 import pytest
 import yaml
 from exec_fixtures import ALIAS, LIMITS
+from fsi_fixtures import fsi_csv, held_since, load_fsi
 from ingest_fixtures import no_pause
 from paper_weeks import FIRST, LAST, WEEKS, at, play, write_files, write_prices
-from test_regime import history, payload
 
 from quantflux_exec.admin import clear_kill_switch
 from quantflux_exec.alpaca import account_scope
 from quantflux_exec.ledger import Ledger
 from quantflux_research import morning
-from quantflux_research.fred import SeriesSnapshot
-from quantflux_research.registry import load_catalog
-from quantflux_research.store import new_version, publish, save_manifest
 
 NOW = at(LAST, 10)
 
 
-def gauges(lake: Path, latest: str = "50", hours: int = 2) -> None:
-    """The three stress gauges, as they were loaded some hours before NOW."""
-    import hashlib
-
-    fetched = NOW - timedelta(hours=hours)
-    for source_id, step in (("fred-vixcls", 1), ("fred-baa10y", 1), ("fred-nfci", 7)):
-        raw = payload(LAST - timedelta(days=1), history(latest), step)
-        sha = hashlib.sha256(raw).hexdigest()
-        publish(lake / "raw" / sha, raw)
-        entry = SeriesSnapshot(
-            source_url="https://api.stlouisfed.org/fred/series/observations",
-            retrieved_at=fetched,
-            raw_sha256=sha,
-            dataset_version=new_version(fetched),
-            series_id=source_id.removeprefix("fred-").upper(),
-        )
-        save_manifest(lake, load_catalog()[source_id].id, entry)
+def stress(lake: Path, latest: float = 3.0, hours: int = 2) -> None:
+    """The stress index as of LAST, as it was loaded some hours before NOW."""
+    entry = load_fsi(lake, fsi_csv(LAST, latest=latest))
+    held_since(lake, entry, NOW - timedelta(hours=hours))
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +41,7 @@ def played(tmp_path_factory) -> Path:
 @pytest.fixture
 def lake(played, tmp_path) -> Path:
     found = Path(shutil.copytree(played, tmp_path / "lake"))
-    gauges(found)
+    stress(found)
     return found
 
 
@@ -94,12 +78,12 @@ def test_a_closed_market(lake) -> None:
 def test_an_old_regime_reading(lake) -> None:
     shutil.rmtree(lake / "manifests")
     only(look(lake), "regime", "NOT READY", "quantflux-ingest")
-    gauges(lake, hours=72)
+    stress(lake, hours=72)
     only(look(lake), "regime", "NOT READY", "too old")
 
 
 def test_a_stressed_market(lake) -> None:
-    gauges(lake, latest="100", hours=1)
+    stress(lake, latest=4.9, hours=1)
     only(look(lake), "regime", "look", "refuses new entries")
 
 
