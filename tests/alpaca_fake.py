@@ -212,7 +212,7 @@ class FakeAlpaca(httpx.BaseTransport):
             item = {
                 "activity_type": kind,
                 "activity_sub_type": sub,
-                "id": f"{self.clock.now:%Y%m%d%H%M%S}000::{UUID(int=self._ids)}",
+                "id": self._activity_id(),
                 "status": "executed",
                 "symbol": symbol,
                 "qty": quantity,
@@ -222,6 +222,11 @@ class FakeAlpaca(httpx.BaseTransport):
             self.actions.append(item | changes)
             before = self.moved.get(symbol, Decimal(0))
             self.moved[symbol] = before + Decimal(quantity)
+
+    def _activity_id(self) -> str:
+        """New York time first, as in the reference's example of a fill."""
+        at = self.clock.now.astimezone(EXCHANGE_TIME)
+        return f"{at:%Y%m%d%H%M%S}000::{UUID(int=self._ids)}"
 
     def _asset(self, symbol: str) -> httpx.Response:
         if symbol not in self.prices:
@@ -388,7 +393,7 @@ class FakeAlpaca(httpx.BaseTransport):
         self.fills.append(
             {
                 "activity_type": "FILL",
-                "id": f"{self.clock.now:%Y%m%d%H%M%S}000::{UUID(int=self._ids)}",
+                "id": self._activity_id(),
                 "order_id": item["id"],
                 "symbol": item["symbol"],
                 "side": item["side"],

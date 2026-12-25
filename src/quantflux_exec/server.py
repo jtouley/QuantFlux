@@ -246,6 +246,8 @@ class Gateway:
         self.lock: Any = None
         # Positions that do not follow from their fills, as last read, by symbol.
         self.unexplained: dict[str, str] = {}
+        for broker in brokers.values():
+            broker.heed(ledger.kill_switch_on)
 
     @property
     def simulated(self) -> bool:
@@ -803,9 +805,23 @@ class Gateway:
 
         A stop the person agreed to with an entry comes back. Any other does not.
         """
-        if not any(report.cancels_first for report in reports):
+        asked = {order_id for report in reports for order_id in report.cancels_first}
+        gone = asked & self._cancelled_for_a_flatten()
+        if not gone:
             return ""
-        return self.finish_entries() + self.without_stop()
+        return (
+            f" Cancelled for it, and not brought back: {', '.join(sorted(gone))}. A "
+            f"stop among them works no more.{self.finish_entries()}"
+            f"{self.without_stop()}"
+        )
+
+    def _cancelled_for_a_flatten(self) -> set[str]:
+        """Orders this gateway cancelled itself, to make way for a flatten."""
+        return {
+            event["payload"]["broker_order_id"]
+            for event in self.ledger.events("cancel")
+            if event["payload"].get("proposal_id") and event["payload"]["cancelled"]
+        }
 
     def _route(self, final: Report, confirmation_id: str) -> Placement:
         """Send an order that has passed the gate and has been confirmed."""
@@ -958,11 +974,8 @@ class Gateway:
         filled = self._filled(placed.broker, placed.broker_order_id)
         if not filled or not self._untouched(placed):
             return ""
-        for item in placed_orders(self.ledger):
-            stop = records.get((item.broker, item.broker_order_id))
-            alive = stop is None or stop.status in ("open", "filled")
-            if item.follows == placed.proposal_id and item.broker_order_id and alive:
-                return ""
+        if self._has_its_stop(placed, records):
+            return ""
         self.portfolio()
         if self._lost_orders() or order.underlying in self.unexplained:
             return (
@@ -970,6 +983,24 @@ class Gateway:
                 "an earlier order or the position is not accounted for."
             )
         return self._guard(placed, filled, agreed)
+
+    def _has_its_stop(
+        self, placed: PlacedOrder, records: Mapping[tuple[str, str], OrderRecord]
+    ) -> bool:
+        """Whether an entry got its follow-up stop and is not owed another.
+
+        It is owed another when the broker rejected it, or when this gateway cancelled
+        it for a flatten. One that the owner or the broker cancelled stays cancelled.
+        """
+        ours = self._cancelled_for_a_flatten()
+        for item in placed_orders(self.ledger):
+            if item.follows != placed.proposal_id or item.broker_order_id is None:
+                continue
+            stop = records.get((item.broker, item.broker_order_id))
+            refused = stop is not None and stop.status == "rejected"
+            if not refused and item.broker_order_id not in ours:
+                return True
+        return False
 
     def _untouched(self, placed: PlacedOrder) -> bool:
         """Whether what an entry bought is all still there, in the same shares.
@@ -1033,11 +1064,12 @@ class Gateway:
         Only stops with a known end make way for another: whoever calls this has seen
         that none is at work and that no order is unaccounted for.
         """
-        earlier = {
-            item.proposal_id
-            for item in placed_orders(self.ledger)
-            if item.follows == placed.proposal_id
-        }
+        earlier = [
+            event["id"]
+            for event in self.ledger.events("proposal")
+            if event["payload"].get("follows") == placed.proposal_id
+            and self.ledger.read("intent", event["id"]) is not None
+        ]
         seed = f"{placed.proposal_id}:{len(earlier)}".encode()
         moment = placed.proposal_id.partition("-")[0]
         proposal_id = f"{moment}-{hashlib.sha256(seed).hexdigest()[:32]}"
@@ -1161,7 +1193,8 @@ class Gateway:
                 payload.get("broker_order_id"),
                 payload.get("stop_order_id"),
             ):
-                if payload.get("follows"):
+                sent = self.ledger.read("proposal", payload["proposal_id"])
+                if sent is not None and "follows" in sent["payload"]:
                     raise ValueError(
                         "This is the stop promised with an entry. It goes only when "
                         "its position is flattened."
@@ -1183,11 +1216,10 @@ class Gateway:
         return text + self.finish_entries() + self.without_stop()
 
     def switch_on(self, reason: str) -> None:
-        """Block new risk at once. It waits for nothing, an entry's wait included."""
-        payload = {"on": True, "reason": shown("reason", reason)}
+        """Block new risk at once. It waits for nothing, and a long reason is cut."""
+        text = _CONTROL.sub(" ", reason)[:MAX_SHOWN_CHARS]
+        payload = {"on": True, "reason": text}
         self.ledger.append("kill_switch", payload, self.clock())
-        for broker in self.brokers.values():
-            broker.hurry()
 
     def cancel_everything(self) -> str:
         """The second half of the kill switch, in words."""

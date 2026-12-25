@@ -424,7 +424,8 @@ def recover_orders(
             result = broker.find(proposal_id)
             if result is None:
                 continue
-            order = ledger.read("proposal", proposal_id)["payload"]["order"]
+            proposal = ledger.read("proposal", proposal_id)["payload"]
+            order = proposal["order"]
             payload = {
                 "proposal_id": proposal_id,
                 "broker": name,
@@ -435,6 +436,8 @@ def recover_orders(
                 "stop_order_id": result.stop_order_id,
                 "recovered": True,
             }
+            if "follows" in proposal:
+                payload["follows"] = proposal["follows"]
             ledger.append("order", payload, clock())
             found += 1
     return found
@@ -447,18 +450,18 @@ def record_adjustments(
 ) -> int:
     """Record each split and name change the ledger lacks, and each one taken back.
 
-    Only while a broker's positions follow from them. The first record of one that was
+    Only of stocks whose position follows from them. The first record of one that was
     taken back stays: another, marked withdrawn, comes after it.
     """
     added = 0
     for name, broker in sorted(brokers.items()):
-        shown = broker.adjustments()
-        if shown is None:
-            continue
+        shown, undecided = broker.adjustments()
         ours = {
             change.adjustment_id: change
             for change in recorded_adjustments(ledger)
-            if change.broker == name and change.kind != "review"
+            if change.broker == name
+            and change.kind != "review"
+            and not {change.from_instrument, change.to_instrument} & undecided
         }
         theirs = {change.adjustment_id: change for change in shown}
         for key in sorted(ours.keys() ^ theirs.keys()):

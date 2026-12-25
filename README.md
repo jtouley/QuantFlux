@@ -594,7 +594,8 @@ What differs from the simulator:
   price for one. Then, and for as long as part of an entry is open, the answers and
   the portfolio say how many shares have no stop. After a sale or a split in that stock
   no such stop is sent any more: its price was agreed for other shares. The model cannot
-  cancel this stop, and it comes back when a flatten that removed it is refused.
+  cancel this stop, and it comes back when a flatten that removed it is refused. When you
+  or Alpaca cancel it, it stays cancelled, and the warning stays.
 - While a stop rests it holds its shares, so the only way out for those is a market
   flatten of the whole position. The stop is cancelled first. If the flatten is then
   refused, the answer says that the position has no stop.

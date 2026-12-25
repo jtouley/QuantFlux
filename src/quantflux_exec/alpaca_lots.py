@@ -34,7 +34,9 @@ class Unread(NamedTuple):
 
     symbol: str
     what: str
-    at: datetime
+    # None when it does not say. It is then taken to come last, and a review of the
+    # position covers it whenever it was.
+    at: datetime | None
 
 
 class Walk(NamedTuple):
@@ -169,7 +171,14 @@ def walk(
     unread: Sequence[Unread] = (),
 ) -> Walk:
     walker = _Walker()
-    for step in timeline(fills, [*adjustments, *unread]):
+    reviewed = {
+        change.to_instrument for change in adjustments if change.kind == "review"
+    }
+    undated = [
+        item for item in unread if item.at is None and item.symbol not in reviewed
+    ]
+    dated = [item for item in unread if item.at is not None]
+    for step in (*timeline(fills, [*adjustments, *dated]), *undated):
         if isinstance(step, Adjustment):
             walker.adjust(step)
         elif isinstance(step, Unread):

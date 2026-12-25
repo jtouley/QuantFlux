@@ -202,15 +202,17 @@ class Broker(OrderHistory, Protocol):
     # guards each share as it fills.
     follow_up: str | None
 
-    def adjustments(self) -> tuple[Adjustment, ...] | None:
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
         """Splits and name changes behind the positions, oldest first.
 
-        None while the positions do not follow from them and the fills.
+        With them the instruments whose position does not follow yet, of which nothing
+        can be said either way.
         """
         ...
 
-    def hurry(self) -> None:
-        """Stop waiting for an entry to fill: the kill switch is on."""
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        """Take the kill switch to look at right before an entry is sent, and while
+        one is waited for."""
         ...
 
     def refusal(self, order: Order) -> str | None:
@@ -435,11 +437,11 @@ class SimBroker:
             positions=positions,
         )
 
-    def adjustments(self) -> tuple[Adjustment, ...] | None:
-        return ()
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
+        return (), frozenset()
 
-    def hurry(self) -> None:
-        return None
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        return None  # an order fills or rests at once, so there is no wait to end
 
     def refusal(self, order: Order) -> str | None:
         return None

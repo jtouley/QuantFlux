@@ -326,6 +326,19 @@ def test_the_owner_accepts_a_position_from_the_shell(
     assert admin(monkeypatch, *command, "40", "--reason", "x") == 1
 
 
+def test_starting_finishes_an_entry_an_earlier_run_left(account, capsys) -> None:
+    fake, regime = account
+    fake.part = "4"
+    gateway = gateway_from_environment()
+    gateway.brokers["alpaca"]._watch = lambda result: result
+    gateway.finish_entries = lambda: ""
+    place(gateway, regime, buy(attached_stop="95"))
+    unlock(gateway)
+    unlock(gateway_from_environment())
+    assert "A stop for the 4 that filled was sent" in capsys.readouterr().err
+    assert fake.orders[-1]["type"] == "stop"
+
+
 def test_reconciling_recovers_an_order_the_gateway_lost(
     account, monkeypatch, capsys
 ) -> None:

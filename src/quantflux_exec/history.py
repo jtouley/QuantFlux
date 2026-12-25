@@ -321,6 +321,8 @@ def stop_outs(
             stops.append(closed_by.get(entry, []))
         for stop in filter(None, stops):
             at = max(item.fill.filled_at for item in stop)
-            name = _name_since(placed.order.underlying, at, adjustments)
+            name = _name_since(
+                key_underlying(stop[-1].fill.instrument), at, adjustments
+            )
             found.append(StopOut(underlying=name, at=at, realised=_realised(stop)))
     return tuple(sorted(found, key=lambda stop: stop.at))

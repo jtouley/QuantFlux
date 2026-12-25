@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import anyio
@@ -16,6 +16,7 @@ from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca import FOLLOW_UP, _changes
 from quantflux_exec.alpaca_shapes import OtherActivity
 from quantflux_exec.broker import BrokerError
+from quantflux_exec.history import LedgerAdjustment, _name_since
 from quantflux_exec.reconcile import run_reconciliation
 from quantflux_exec.server import create_server
 
@@ -545,6 +546,7 @@ def test_an_entry_is_not_sent_once_the_kill_switch_is_on(paper):
     refused = gateway.execute(report, "shown", "elicitation")
     assert "kill switch" in refused.reason
     assert posts(paper) == []
+    assert list(paper.ledger.events("intent")) == []
 
 
 def test_one_bad_entry_does_not_hide_the_next(paper):
@@ -567,3 +569,375 @@ def test_a_lost_flatten_says_that_its_stop_is_gone(paper):
     paper.fake.fail("POST", "/v2/orders", httpx.ReadTimeout)
     with pytest.raises(BrokerError, match="not accounted for.*NO STOP works for 4"):
         place(paper.gateway, paper.regime, flatten("4"))
+
+
+# What the same review proved about the fixes -----------------------------------
+
+
+def stops(paper):
+    return [p for p in posts(paper) if p["type"] == "stop"]
+
+
+def accept(paper, quantity, symbol="ACME"):
+    review = paper.broker.review(symbol, Decimal(quantity))
+    payload = {"broker": "alpaca", "reason": "seen"} | review.model_dump(mode="json")
+    paper.ledger.append("adjustment", payload, paper.clock())
+
+
+def during(paper, path, act):
+    """Run `act` once, when the adapter next reads `path`."""
+    answer, done = paper.fake._answer, []
+
+    def hooked(request):
+        if request.url.path.startswith(path) and not done:
+            done.append(1)
+            act()
+        return answer(request)
+
+    paper.fake._answer = hooked
+
+
+def test_an_entry_is_not_sent_when_the_switch_goes_on_inside_submit(paper):
+    gateway = paper.gateway
+    report = gateway.check(gateway.propose(buy(), "t", [paper.regime], "p"))
+    # The adapter reads the clock after the gateway's last look at the switch.
+    during(paper, "/v2/clock", lambda: gateway.switch_on("stop"))
+    gateway.execute(report, "shown", "elicitation")
+    assert gateway.ledger.kill_switch_on()
+    assert posts(paper) == []
+
+
+def test_a_split_is_recorded_while_another_stock_is_unexplained(paper):
+    unguarded_part(paper)
+    next_day(paper)
+    paper.fake.prices["OTHR"] = Decimal(10)
+    paper.fake.moved["OTHR"] = Decimal(1)  # nobody can follow this one
+    paper.fake.post("SPLIT", "FSPLIT", ("ACME", "-4"), ("ACME", "16"))
+    paper.fake.prices["ACME"] = Decimal(25)
+    said = paper.gateway.finish_entries()
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained.keys() == {"OTHR"}
+    assert stops(paper) == [], said
+
+
+@pytest.mark.parametrize("how", ["no date", "garbled"])
+def test_an_accepted_position_stays_accepted(paper, how):
+    place(paper.gateway, paper.regime, buy())
+    next_day(paper)
+    changes = {"date": None} if how == "no date" else {"date": "yesterday"}
+    paper.fake.post("SPIN", "", ("ACME", "1"), **changes)
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained
+    accept(paper, "11")
+    paper.clock.now += timedelta(hours=1)
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained == {}
+
+
+def test_a_refused_flatten_says_that_an_exit_stop_is_gone(paper):
+    place(paper.gateway, paper.regime, buy())
+    guard = sell("10", order_type="stop", stop_price="90")
+    assert place(paper.gateway, paper.regime, guard).placed
+    paper.fake.fail("POST", "/v2/orders", 403)
+    placed = place(paper.gateway, paper.regime, flatten())
+    assert not placed.placed
+    assert paper.fake.orders[-1]["status"] == "canceled"
+    assert "stop" in placed.reason.lower(), placed.reason
+
+
+def test_a_recovered_follow_up_stop_cannot_be_cancelled(paper):
+    unguarded_part(paper)
+    paper.fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
+    paper.fake.fail("GET", "/v2/orders:by_client_order_id", 404, times=1)
+    find, calls = paper.broker.find, []
+
+    def lost(client_order_id):
+        calls.append(1)
+        return find(client_order_id) if len(calls) > 5 else None
+
+    paper.broker.find = lost
+    paper.gateway.finish_entries()
+    paper.broker.find = find
+    paper.gateway.finish_entries()  # finds it
+    stop = paper.fake.orders[-1]
+    assert (stop["type"], stop["status"]) == ("stop", "new")
+    assert any(e["payload"].get("recovered") for e in paper.ledger.events("order"))
+    try:
+        paper.gateway.cancel_answer(stop["id"])
+    except ValueError:
+        pass
+    assert stop["status"] == "new"
+
+
+def test_a_follow_up_lost_in_a_crash_is_sent_after_a_reconciliation(paper):
+    unguarded_part(paper)
+
+    class Died(BaseException):
+        pass
+
+    answer = paper.fake._answer
+
+    def die(request):
+        if request.method == "POST":
+            raise Died
+        return answer(request)
+
+    paper.fake._answer = die
+    with pytest.raises(Died):
+        paper.gateway.finish_entries()
+    paper.fake._answer = answer
+    paper.clock.now += timedelta(minutes=5)
+    gateway = paper.restart()
+    run_reconciliation(
+        paper.ledger, {"alpaca": paper.broker}, paper.clock(), paper.clock
+    )
+    said = gateway.finish_entries()
+    assert gateway.without_stop() == "", said
+
+
+def test_a_stop_out_after_a_name_change_is_under_the_new_name(paper):
+    enter(paper)
+    next_day(paper)
+    paper.fake.prices["ACMEQ"] = Decimal(100)
+    paper.fake.post("NC", "SNC", ("ACME", "-10"), ("ACMEQ", "10"))
+    paper.gateway.portfolio()
+    stop = paper.fake.orders[1]
+    stop["symbol"] = "ACMEQ"
+    paper.fake.fill(stop, price="94")
+    paper.gateway.portfolio()
+    (stopped,) = paper.gateway._ledger_history()["stop_outs"]
+    assert stopped.underlying == "ACMEQ"
+
+
+def test_a_follow_up_the_owner_cancelled_by_hand_does_not_come_back(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    paper.fake.end(paper.fake.orders[-1], "canceled")  # on Alpaca's dashboard
+    next_day(paper)
+    paper.gateway.finish_entries()
+    assert len(stops(paper)) == 1
+
+
+def test_refused_flattens_never_double_the_stop(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    for _ in range(3):
+        paper.fake.fail("POST", "/v2/orders", 403)
+        assert not place(paper.gateway, paper.regime, flatten("4")).placed
+        assert paper.fake._reserved("ACME") == 4
+    assert place(paper.gateway, paper.regime, flatten("4")).placed
+    assert paper.gateway.finish_entries() == ""
+    assert paper.fake._held("ACME") == paper.fake._reserved("ACME") == 0
+
+
+def test_a_waiting_flatten_is_not_doubled(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    paper.fake.is_open = False
+    placed = place(paper.gateway, paper.regime, flatten("4"))
+    assert placed.status == "open"
+    paper.gateway.finish_entries()
+    assert paper.fake._reserved("ACME") == 4
+
+
+@pytest.mark.parametrize("how", ["error", "cancelled"])
+def test_the_turn_is_given_back(paper, how):
+    server = create_server(paper.gateway)
+
+    async def run():
+        if how == "error":
+            with pytest.raises(Exception, match="Unknown"):
+                await server.call_tool(
+                    "check_order", {"proposal_id": f"{0:020d}-{0:032d}"}
+                )
+        else:
+            with anyio.move_on_after(0.001):
+                await server.call_tool("get_portfolio", {})
+        with anyio.fail_after(5):
+            await server.call_tool("get_portfolio", {})
+
+    anyio.run(run)
+
+
+def test_the_kill_switch_ends_an_entrys_wait(paper, monkeypatch):
+    paper.fake.fills_at_once = False
+    waits = []
+
+    def pause(seconds):
+        waits.append(seconds)
+        paper.gateway.switch_on("stop")
+
+    monkeypatch.setattr(alpaca_http, "_pause", pause)
+    assert enter(paper).status == "cancelled"
+    assert waits == [1.0]
+
+
+def test_a_long_reason_does_not_keep_the_kill_switch_off(paper):
+    paper.gateway.kill("x" * 5000)
+    assert paper.ledger.kill_switch_on()
+
+
+def test_tools_take_turns(paper, monkeypatch):
+    """Two orders at once would both pass the gate on the same position."""
+    inside, most = [], []
+
+    def slow(*args):
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.02)
+        inside.pop()
+        return real(*args)
+
+    real = paper.gateway.cancel_answer
+    monkeypatch.setattr(paper.gateway, "cancel_answer", slow)
+    server = create_server(paper.gateway)
+
+    async def call():
+        with pytest.raises(Exception, match="Unknown order"):
+            await server.call_tool("cancel_order", {"broker_order_id": "x"})
+
+    async def run():
+        async with anyio.create_task_group() as group:
+            for _ in range(4):
+                group.start_soon(call)
+
+    anyio.run(run)
+    assert most == [1, 1, 1, 1]
+
+
+def test_a_split_dated_with_a_time_is_followed(paper):
+    place(paper.gateway, paper.regime, buy())
+    next_day(paper)
+    entries = ("ACME", "-10"), ("ACME", "40")
+    paper.fake.post("SPLIT", "FSPLIT", *entries, date="2026-03-05T00:00:00Z")
+    assert paper.gateway.portfolio().positions[0].quantity == 40
+    assert paper.gateway.unexplained == {}
+
+
+def test_a_split_is_neither_recorded_nor_taken_back_while_in_doubt(paper):
+    place(paper.gateway, paper.regime, buy())
+    next_day(paper)
+    paper.fake.post("SPLIT", "FSPLIT", ("ACME", "-10"), ("ACME", "40"))
+    paper.gateway.portfolio()
+    paper.fake.moved["ACME"] += 1
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained
+    assert len(list(paper.ledger.events("adjustment"))) == 1
+
+
+def test_an_exit_before_a_name_change_moves_to_the_new_name_only(paper):
+    enter(paper)
+    paper.fake.fill(paper.fake.orders[1], "6", price="94")
+    next_day(paper)
+    paper.fake.prices["ACMEQ"] = Decimal(94)
+    paper.fake.post("NC", "SNC", ("ACME", "-4"), ("ACMEQ", "4"))
+    paper.gateway.portfolio()
+    (stopped,) = paper.gateway._ledger_history()["stop_outs"]
+    assert stopped.underlying == "ACMEQ"
+
+
+def test_a_sale_of_another_stock_does_not_end_the_agreement(paper):
+    unguarded_part(paper)
+    paper.fake.prices["OTHR"] = Decimal(10)
+    other = {"symbol": "OTHR", "qty": "1"}
+    paper.fake.fill(paper.fake.add(side="buy", **other))
+    paper.fake.fill(paper.fake.add(side="sell", **other))
+    assert "A stop for the 4" in paper.gateway.finish_entries()
+
+
+@pytest.mark.parametrize("how", ["not listed", "filled"])
+def test_a_stop_that_is_missing_or_done_is_not_sent_again(paper, how):
+    paper.fake.part = "4"
+    enter(paper)
+    if how == "filled":
+        paper.fake.fill(paper.fake.orders[-1], price="94")
+    else:
+        paper.fake.orders.pop()
+    assert paper.gateway.finish_entries() == ""
+    assert len(stops(paper)) == 1
+
+
+def test_an_unsent_stop_keeps_its_id(paper):
+    unguarded_part(paper)
+    paper.fake.trade_age = 5000
+    before = len(list(paper.ledger.events("proposal")))
+    assert "gate refused its stop" in paper.gateway.finish_entries()
+    assert len(list(paper.ledger.events("proposal"))) == before
+
+
+def test_other_stops_cover_shares_without_one_first(paper):
+    place(paper.gateway, paper.regime, buy("6"))
+    paper.leave_entries_open()
+    paper.fake.part = "4"
+    placed = enter(paper)
+    paper.fake.end(paper.fake.orders[1], "canceled")
+    by_hand = paper.fake.add(side="sell", qty="6", stop_price="90")
+    assert "NO STOP works for 4" in paper.gateway.without_stop()
+    by_hand["qty"] = "8"
+    assert "NO STOP works for 2" in paper.gateway.without_stop()
+    by_hand["qty"] = "10"
+    assert paper.gateway.without_stop() == ""
+    assert placed.broker_order_id
+
+
+def test_a_stop_cancelled_by_nobody_known_is_only_warned_about(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    paper.fake.end(paper.fake.orders[-1], "canceled")
+    assert paper.gateway.finish_entries() == ""
+    assert "NO STOP works for 4" in paper.gateway.without_stop()
+
+
+def test_an_outage_is_said_when_entries_are_looked_at(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    paper.fake.fail("GET", "/v2/orders", 500, times=9)
+    assert "is not known" in paper.gateway.finish_entries()
+
+
+def test_a_review_between_an_entry_and_its_stop_hides_the_result(paper):
+    enter(paper)
+    paper.fake.moved["ACME"] = Decimal(5)
+    accept(paper, "15")
+    paper.fake.fill(paper.fake.orders[1], price="94")
+    paper.gateway.portfolio()
+    (stopped,) = paper.gateway._ledger_history()["stop_outs"]
+    assert stopped.realised is None
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_review_covers_what_was_posted_before_it(paper, known):
+    place(paper.gateway, paper.regime, buy())
+    next_day(paper)
+    changes = {"date": None} | ({} if known else {"id": "unreadable"})
+    paper.fake.post("SPIN", "", ("ACME", "1"), **changes)
+    accept(paper, "11")
+    paper.clock.now += timedelta(hours=1)
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained == {}
+    paper.fake.post("SPIN", "", ("ACME", "0"), date=None)
+    paper.gateway.portfolio()
+    assert paper.gateway.unexplained  # this one came after
+
+
+def test_a_flatten_goes_for_the_stop_even_when_shares_read_as_free(paper):
+    enter(paper)
+    paper.fake.position_changes = {"qty_available": "10"}
+    assert place(paper.gateway, paper.regime, flatten()).placed
+    assert paper.fake.orders[1]["status"] == "canceled"
+
+
+def test_only_a_later_name_change_renames():
+    at = datetime(2026, 3, 5, tzinfo=UTC)
+    change = LedgerAdjustment(
+        adjustment_id="1",
+        kind="name_change",
+        from_instrument="ACME",
+        to_instrument="ACMEQ",
+        removed=1,
+        added=1,
+        at=at,
+        broker="alpaca",
+    )
+    assert _name_since("ACME", at - timedelta(days=1), [change]) == "ACMEQ"
+    assert _name_since("ACME", at + timedelta(days=1), [change]) == "ACME"

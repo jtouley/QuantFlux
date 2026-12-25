@@ -340,15 +340,27 @@ def _day_starts(day: date) -> datetime:
     return datetime.combine(day, time(), EXCHANGE_TIME)
 
 
+def _posted_at(activity_id: Any) -> datetime | None:
+    """When an entry was posted, from the front of its ID: New York time, to the
+    millisecond. None when that cannot be read."""
+    digits = str(activity_id)[:17]
+    if not re.fullmatch(r"[0-9]{17}", digits):
+        return None
+    try:
+        at = datetime.strptime(digits + "000", "%Y%m%d%H%M%S%f")
+    except ValueError:
+        return None
+    return at.replace(tzinfo=EXCHANGE_TIME)
+
+
 def _named(item: OtherActivity) -> list[Unread]:
     """An entry that cannot be followed, in words, if it says which stock."""
     if not SYMBOL.fullmatch(item.symbol or ""):
         return []
     kind = item.activity_type[:8] if item.activity_type.isalpha() else "unknown"
     what = f"Alpaca posted an entry of type {kind} for it on {item.date or 'no date'}"
-    # With no date it counts from now on, so for what is held.
-    at = datetime.max.replace(tzinfo=UTC) if item.date is None else None
-    return [Unread(item.symbol, what, at or _day_starts(item.date))]
+    at = _posted_at(item.id) if item.date is None else _day_starts(item.date)
+    return [Unread(item.symbol, what, at)]
 
 
 def _followable(item: OtherActivity) -> bool:
@@ -419,8 +431,7 @@ class AlpacaPaperBroker:
         self._alias = account_alias
         self._clock = clock
         self._identity: tuple[str, str] | None = None
-        # Set by the kill switch, to end the wait for an entry.
-        self._hurried = False
+        self._kill_switch_on: Callable[[], bool] = lambda: False
         # Shares each order had filled when it was last read.
         self._filled: dict[str, Decimal] = {}
         # The last trading day before a day, once looked up.
@@ -527,13 +538,14 @@ class AlpacaPaperBroker:
         changes, unread = _changes(others)
         return _Activity(ordered, changes, (*unread, *garbled))
 
-    def _garbled(self, value: Any) -> list[Unread]:
+    @staticmethod
+    def _garbled(value: Any) -> list[Unread]:
         """An entry that cannot be read is about its stock, if it names one."""
         symbol = value.get("symbol") if isinstance(value, dict) else None
         if not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol):
             return []  # should it move a share, the positions show it
         what = "Alpaca posted an entry for it that cannot be read"
-        return [Unread(symbol, what, self._clock())]
+        return [Unread(symbol, what, _posted_at(value.get("id")))]
 
     def _activity(self) -> _Activity:
         """Fills and corporate actions, once the fills cover what the orders say."""
@@ -562,15 +574,17 @@ class AlpacaPaperBroker:
         return walk(activity.fills, changes, activity.unread)
 
     @_sealed
-    def adjustments(self) -> tuple[Adjustment, ...] | None:
-        activity = self._activity()
-        if not activity.changes:
-            return ()
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
         _, history, unexplained = self._positions()
-        return None if unexplained else history.applied
+        applied = tuple(
+            change
+            for change in history.applied
+            if not {change.from_instrument, change.to_instrument} & unexplained.keys()
+        )
+        return applied, frozenset(unexplained)
 
-    def hurry(self) -> None:
-        self._hurried = True
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        self._kill_switch_on = kill_switch_on
 
     def _holdings(self) -> tuple[dict[str, Holding], dict[str, str]]:
         """Long US stocks, and what else the account holds, in our words."""
@@ -905,7 +919,6 @@ class AlpacaPaperBroker:
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
         """Send an order once, and find out what became of it."""
         cancelled: list[str] = []
-        self._hurried = False
         send_by = self._clock() + SEND_WITHIN
         problem: BrokerError | None = None
         try:
@@ -925,6 +938,8 @@ class AlpacaPaperBroker:
                     "Refused: Alpaca answered too slowly, so what was checked is old. "
                     "Nothing was sent."
                 )
+            if order.purpose == "entry" and self._kill_switch_on():
+                raise OrderRefused("Refused: the kill switch was turned on")
             result = self._send(order, client_order_id)
             if order.attached_stop is not None:
                 result = self._watch(result)
@@ -947,7 +962,7 @@ class AlpacaPaperBroker:
             for wait in ENTRY_WAITS:
                 if result.status != "open":
                     return result
-                if self._hurried:
+                if self._kill_switch_on():
                     break
                 alpaca_http._pause(wait)
                 result = self._read_back(result.broker_order_id)
@@ -1029,6 +1044,16 @@ class AlpacaPaperBroker:
             stop_works=not has_stop or any(leg.status not in DEAD for leg in stops),
         )
 
+    @staticmethod
+    def _attached_stops(records: Sequence[OrderRecord], symbol: str) -> list[str]:
+        return [
+            record.broker_order_id
+            for record in records
+            if record.status == "open"
+            and record.attached_to is not None
+            and symbol in record.quantities
+        ]
+
     def _free_shares(
         self, order: Order, cancelled: list[str], send_by: datetime
     ) -> None:
@@ -1050,14 +1075,9 @@ class AlpacaPaperBroker:
                 f"Refused: buy order {buys[0]} is still open in this stock. Cancel it "
                 "first, then close what is held."
             )
-        stops = [
-            record.broker_order_id
-            for record in records
-            if record.status == "open"
-            and record.attached_to is not None
-            and symbol in record.quantities
-        ]
-        if holding.qty_available >= order.quantity:
+        stops = self._attached_stops(records, symbol)
+        everything = order.purpose == "flatten" and order.quantity == holding.qty
+        if holding.qty_available >= order.quantity and not (stops and everything):
             return  # no stop needs these shares
         if not stops:
             raise OrderRefused(
