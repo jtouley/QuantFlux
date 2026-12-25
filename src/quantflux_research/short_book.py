@@ -48,6 +48,13 @@ class Short:
     held_until: date
 
 
+def _known[T](value: T | None, day: date) -> T:
+    """A bar or price the account cannot do its sums without."""
+    if value is None:
+        raise ValueError(f"A position on {day} has no bar or price to value it at")
+    return value
+
+
 def _moved(last: Bar, bar: Bar | None, extreme: float | None) -> float:
     """The growth from the last bar to one extreme of the day, in total return."""
     if bar is None:
@@ -58,9 +65,7 @@ def _moved(last: Bar, bar: Bar | None, extreme: float | None) -> float:
 
 
 def _price(last: Bar, bar: Bar | None, extreme: float | None) -> float:
-    price = last.raw_close if bar is None else extreme
-    assert price is not None  # a position is only opened at a known price
-    return price
+    return _known(last.raw_close if bar is None else extreme, last.day)
 
 
 class Book:
@@ -98,8 +103,7 @@ class Book:
     # Trades --------------------------------------------------------------------
 
     def buy(self, symbol: str, amount: float, day: date) -> None:
-        bar = self.bars.on(symbol, day)
-        assert bar is not None
+        bar = _known(self.bars.on(symbol, day), day)
         position = self.longs.setdefault(symbol, Position())
         position.last = bar
         _buy(position, amount, day)
@@ -109,16 +113,15 @@ class Book:
 
     def sell(self, symbol: str, amount: float, day: date) -> None:
         position = self.longs[symbol]
-        assert position.last is not None
         _sell(position, amount, day, self.ledger)
         self.cash += amount
-        self._pay(amount, position.last)
+        self._pay(amount, _known(position.last, day))
         if position.value <= DUST:
             del self.longs[symbol]
 
     def short(self, symbol: str, amount: float, day: date) -> None:
-        bar, end = self.bars.on(symbol, day), self.bars.series_end(symbol, day)
-        assert bar is not None and end is not None
+        bar = _known(self.bars.on(symbol, day), day)
+        end = _known(self.bars.series_end(symbol, day), day)
         held = self.shorts.setdefault(symbol, Short(0.0, 0.0, bar, end))
         held.owed += amount
         held.sold += amount
@@ -193,8 +196,7 @@ class Book:
             return
         equity, needed = self.cash, 0.0
         for symbol, position in self.longs.items():
-            bar, last = self.bars.on(symbol, day), position.last
-            assert last is not None
+            bar, last = self.bars.on(symbol, day), _known(position.last, day)
             low = bar.raw_low if bar else None
             value = position.value * _moved(last, bar, low)
             equity += value
@@ -240,10 +242,9 @@ class Book:
         """How much of the targets the account may open under its margin."""
         needed = 0.0
         for symbol, weight in targets.items():
-            bar = self.bars.on(symbol, day)
-            assert bar is not None and bar.raw_close is not None
+            bar = _known(self.bars.on(symbol, day), day)
             share = self.rules.long_share if weight > 0 else self.rules.short_share
-            kept = share(bar.raw_close)
+            kept = share(_known(bar.raw_close, day))
             needed += abs(weight) * max(self.rules.initial_margin, kept)
         return min(1.0, 1 / needed) if needed else 1.0
 
