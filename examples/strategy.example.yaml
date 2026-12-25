@@ -18,7 +18,12 @@ research:
     count: 10
   grid:                                # other variants; every one run is counted
     - {count: 5}
-  rebalance: monthly                   # daily, weekly or monthly
+  # To sell stocks short, add `short` to asset_classes and, in the signal:
+  #   long_share: 0.0                  # the account's share in the long picks
+  #   short: [{select: bottom, count: 10, share: 0.5}]   # one end, or both
+  #   min_dollar_volume: 20000000      # leave thinner names unranked
+  rebalance: monthly                   # daily, weekly, monthly, or a number of trading days
+                                       # (daily or a number, for a strategy with shorts)
   costs: {slippage_bps: 5}             # on top of the half-spread in control_plane/trading_costs.yaml
   taxes: {short_term_rate: 0.0, long_term_rate: 0.0}   # set your own rates
   split:

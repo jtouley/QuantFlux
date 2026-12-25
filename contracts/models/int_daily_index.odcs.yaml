@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_index
 name: 'Daily total-return index by series'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Compound each day's total return into an index, so later models can read a window of it.
@@ -33,5 +33,7 @@ schema:
         exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
         over (partition by src.symbol, src.series_start order by src.day rows between unbounded preceding and current row))
   - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
+  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: 'Highest trade price, unadjusted.'}
+  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: 'Lowest trade price, unadjusted.'}
   - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
   - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}

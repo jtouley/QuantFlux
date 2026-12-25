@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -56,6 +56,48 @@ jobs:
           uv run --no-sync quantflux-build
           uv run --no-sync quantflux-status
 
+  # The daily loop: every strategy decides on the evening's prices and sends simulated orders for the next session. It
+  # prints counts and states only. When a strategy halts, or an evening came too late, the job fails, so that GitHub
+  # tells the owner; the reason is in the private dataset.
+  loop:
+    needs: prices
+    if: github.ref == 'refs/heads/main' && (github.event.schedule == '43 1 * * 2-6' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HF_HUB_DISABLE_PROGRESS_BARS: "1" # they would show file names, and so the strategies' names
+      QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
+        with:
+          sync: --no-dev --extra backup
+      # Until the owner sets the loop up, neither dataset is there.
+      - run: uv run --no-sync quantflux-backup pull --if-there quantflux-lake-loop-owner quantflux-lake-loop
+      - id: set_up
+        name: Stop here unless the owner has set the loop up
+        run: |
+          if [ -d "$QUANTFLUX_LAKE/loop" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The loop is not set up: see \"The daily loop\" in the README"
+          fi
+      - if: steps.set_up.outputs.yes
+        run: uv run --no-sync quantflux-backup pull quantflux-lake-massive quantflux-lake-regime
+      - if: steps.set_up.outputs.yes
+        run: uv run --no-sync quantflux-build
+      - id: evening
+        name: Run the evening
+        if: steps.set_up.outputs.yes
+        run: uv run --no-sync quantflux-loop evening
+      # Kept when a strategy halted too: the others traded, and what is not kept did not happen.
+      - name: Keep what the evening did
+        if: always() && (steps.evening.outcome == 'success' || steps.evening.outcome == 'failure')
+        run: uv run --no-sync quantflux-backup push quantflux-lake-loop
+
   # The SEC files are loaded and checked here, and built where the research server runs: the 13F warehouse is over
   # 12 GB, more than this machine is promised.
   sec:
@@ -70,7 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -98,7 +140,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
           sync: --no-dev --extra backup
       - id: pull

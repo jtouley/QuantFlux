@@ -1,6 +1,5 @@
 """What a third review proved about splits, part fills and earlier fixes."""
 
-import json
 import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -9,9 +8,10 @@ from decimal import Decimal
 import anyio
 import httpx
 import pytest
-from alpaca_fake import Paper, buy, flatten, sell
-from exec_fixtures import TODAY, YES, place, refusals, result_file
+from alpaca_fake import buy, flatten, sell
+from exec_fixtures import TODAY, YES, place, refusals
 from mcp.shared.memory import create_connected_server_and_client_session
+from paper_desk import next_day, posts, rename_overnight
 
 from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca import FOLLOW_UP, _changes
@@ -20,21 +20,6 @@ from quantflux_exec.broker import BrokerError
 from quantflux_exec.history import LedgerAdjustment, _name_since
 from quantflux_exec.reconcile import run_reconciliation
 from quantflux_exec.server import create_server
-
-
-@pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
-
-
-def posts(paper):
-    return [json.loads(item.content) for item in paper.fake.sent("POST")]
-
-
-def next_day(paper):
-    paper.clock.now += timedelta(days=1)
-    at = (paper.clock.now - timedelta(hours=1)).isoformat()
-    paper.regime = result_file(paper.root, "get_regime", {"state": "calm", "as_of": at})
 
 
 def enter(paper, quantity="10", stop="95", **fields):
@@ -425,7 +410,7 @@ def test_a_failed_look_during_the_wait_does_not_lose_the_order(paper):
     assert paper.fake.orders[0]["status"] == "canceled"  # by finish_entries
 
 
-def test_a_review_needs_fills_that_stand_still_and_a_long_position(paper):
+def test_a_review_needs_fills_that_stand_still_and_a_known_side(paper):
     place(paper.gateway, paper.regime, buy())
     paper.fake.moved["ACME"] = Decimal(5)
     positions = paper.fake._positions
@@ -438,7 +423,7 @@ def test_a_review_needs_fills_that_stand_still_and_a_long_position(paper):
     with pytest.raises(BrokerError, match="filled while the position was read"):
         paper.broker.review("ACME", Decimal(14))
     paper.fake._positions = positions
-    paper.fake.position_changes = {"side": "short"}
+    paper.fake.position_changes = {"side": "neither"}
     with pytest.raises(BrokerError, match="cannot be accepted"):
         paper.broker.review("ACME", Decimal(14))
 
@@ -500,6 +485,7 @@ def test_a_new_name_already_held_is_not_followed(paper):
 
 def test_a_sale_nobody_can_follow_counts_as_a_loss(paper):
     paper.fake.fill(paper.fake.add(side="sell", qty="1"))
+    paper.fake.fills[-1]["side"] = "sell"
     assert [sale.underlying for sale in paper.broker.loss_sales(TODAY)] == ["ACME"]
 
 
@@ -694,10 +680,7 @@ def test_a_follow_up_lost_in_a_crash_is_sent_after_a_reconciliation(paper):
 
 def test_a_stop_out_after_a_name_change_is_under_the_new_name(paper):
     enter(paper)
-    next_day(paper)
-    paper.fake.prices["ACMEQ"] = Decimal(100)
-    paper.fake.post("NC", "SNC", ("ACME", "-10"), ("ACMEQ", "10"))
-    paper.gateway.portfolio()
+    rename_overnight(paper)
     stop = paper.fake.orders[1]
     stop["symbol"] = "ACMEQ"
     paper.fake.fill(stop, price="94")

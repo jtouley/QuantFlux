@@ -2,10 +2,10 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("filing_date"), ''), '.+\-.+\-[0-9]{4}')) AND NULLIF(trim("filing_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) END AS "filing_date",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_extract(NULLIF(trim("filing_date"), ''), '^[0-9]{1,2}\-.+\-([0-9]{4})$', 1) = lpad(CAST(year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) AS VARCHAR), 4, '0')) AND NULLIF(trim("filing_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) END AS "filing_date",
   NULLIF(trim("submissiontype"), '') AS "submissiontype",
   NULLIF(trim("cik"), '') AS "cik",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("periodofreport"), ''), '.+\-.+\-[0-9]{4}')) AND NULLIF(trim("periodofreport"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE) END AS "periodofreport",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_extract(NULLIF(trim("periodofreport"), ''), '^[0-9]{1,2}\-.+\-([0-9]{4})$', 1) = lpad(CAST(year(CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE)) AS VARCHAR), 4, '0')) AND NULLIF(trim("periodofreport"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("periodofreport"), ''), '%d-%b-%Y') AS DATE) END AS "periodofreport",
   "_snapshot_id",
   "_raw_sha256",
   "_period"

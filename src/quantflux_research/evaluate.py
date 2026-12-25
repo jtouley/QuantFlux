@@ -55,6 +55,7 @@ from quantflux_research.backtest import (
     BLOCK_DAYS,
     RESAMPLES,
     Interval,
+    Rebalance,
     Research,
     Strict,
     Window,
@@ -72,6 +73,7 @@ from quantflux_research.features import (
     check_known,
     close_of,
 )
+from quantflux_research.looks import counted
 from quantflux_research.project import lake_root, tables
 from quantflux_research.query import _check_warehouse, upstream_sources
 
@@ -83,7 +85,6 @@ NAMES_PER_QUANTILE = 2
 # Fewer scored days give counts only: with two names in a quantile, five days
 # pool ten rows of licensed prices, the floor a contract's derivedOutput sets.
 MIN_DAYS = 5
-Rebalance = Literal["daily", "weekly", "monthly"]
 
 RULE = (
     "Bonferroni. p_value is two-sided for a mean IC of zero: the mean over its "
@@ -103,8 +104,8 @@ CAVEATS = (
     "a buyout's final payment after that close is not in the return.",
     "With few bootstrap blocks the intervals are too narrow. Count the blocks "
     "before trusting an interval that just clears zero.",
-    "Tests are counted only when run through this tool on this lake. Looks "
-    "taken elsewhere make the adjusted verdict too generous.",
+    "Tests are counted only when run through this tool on this lake, or recorded "
+    "with quantflux-looks. Any other look makes the adjusted verdict too generous.",
 )
 
 
@@ -867,8 +868,9 @@ def _canonical(value: Any) -> str:
 def record_tests(lake: Path, spec: Spec) -> tuple[int, int]:
     """Record this evaluation's tests, then count every look on these days.
 
-    Returns the recorded tests whose window overlaps this one (these included)
-    and the distinct feature and parameter variants among them.
+    Returns the recorded tests whose window overlaps this one (these included, and
+    those recorded with quantflux-looks), and the distinct feature and parameter
+    variants run here among them.
     """
     directory = lake / "eval" / "evaluations"
     for variant in spec.variants:
@@ -893,7 +895,8 @@ def record_tests(lake: Path, spec: Spec) -> tuple[int, int]:
         and test.end >= spec.window.start
     ]
     variants = {(t.feature, _canonical(t.params)) for t in overlapping}
-    return len(overlapping), len(variants)
+    outside = counted(lake, spec.window.start, spec.window.end)
+    return len(overlapping) + outside, len(variants)
 
 
 # --- The report --------------------------------------------------------------

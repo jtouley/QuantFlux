@@ -32,10 +32,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # the gates compare with the merge base, and the scan reads the whole history
       # uv, Python and every engine and tool, at the versions all repositories on covenant run.
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
       # Every commit hook on every file, `covenant lint` among them: the code, the contracts, the generated files and the
       # contract versions, compared with the merge base.
-      - uses: jtouley/covenant/.github/actions/lint@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/lint@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
       - run: make dead-fixtures
       # This repository is public, and a key that reaches it stays in its history.
       - name: No secret in any commit
@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
       - name: This shard's test files, with coverage
         env:
           SHARD: ${{ matrix.shard }}
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
       # covenant comes from Git at a commit, which has no hash to require; what it depends on is audited here.
       - name: No known vulnerability in what runs
         run: |
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@e5a46dc6d711d97cc22634a5ebc97b23a330652d
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*

@@ -1,6 +1,8 @@
 """quantflux-backup: what goes to which private dataset, and the whole way there and
 back against a made-up store. No network. covenant's tests hold the rest."""
 
+import hashlib
+import logging
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -38,6 +40,10 @@ class Hub:
 
     def files(self, dataset: str, state: str) -> set[str]:
         return set(self.held[dataset])
+
+    def ids(self, dataset: str, state: str) -> dict[str, str]:
+        held = self.held[dataset].items()
+        return {name: hashlib.sha256(body).hexdigest() for name, body in held}
 
     def commit(
         self, dataset: str, files: Mapping[str, Path], message: str, after: str
@@ -90,3 +96,55 @@ def test_the_lake_goes_to_its_datasets_and_comes_back(
     with pytest.raises(SystemExit, match="is not private"):
         run(lake, "push")
     assert issubclass(NotPrivate, ValueError)
+
+
+def test_the_job_never_sends_what_the_owner_wrote() -> None:
+    owner, loop = (HELD[f"quantflux-lake-{name}"] for name in ("loop-owner", "loop"))
+    assert owner.files == ["loop/owner/**/*"] and not owner.fixed
+    assert loop.fixed and not loop.files
+    assert not any("owner" in pattern for pattern in loop.fixed)
+    text = Path(".github/workflows/refresh.yml").read_text()
+    assert "push quantflux-lake-loop\n" in text
+    assert "push quantflux-lake-loop-owner" not in text
+
+
+def test_a_loop_nobody_has_set_up_is_a_quiet_stop(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The job of a loop that is off stays green. One whose lake is gone does not."""
+    monkeypatch.setattr(remote, "open_store", lambda config: Hub())
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path / "lake"))
+    both = ("quantflux-lake-loop-owner", "quantflux-lake-loop")
+    pull = ["quantflux-backup", "pull", *both]
+    monkeypatch.setattr(sys, "argv", [*pull, "--if-there"])
+    backup.main()
+    assert capsys.readouterr().out.count("not there yet") == 2
+    assert not (tmp_path / "lake" / "loop").exists()
+    monkeypatch.setattr(sys, "argv", pull)
+    with pytest.raises(SystemExit, match="quantflux-lake-loop-owner is not there"):
+        backup.main()
+    steps = Path(".github/workflows/refresh.yml").read_text().splitlines()
+    passed_over = [line for line in steps if "--if-there" in line]
+    assert len(passed_over) == 1 and passed_over[0].endswith(
+        "pull --if-there quantflux-lake-loop-owner quantflux-lake-loop"
+    )
+
+
+def test_a_public_log_never_shows_a_path(tmp_path: Path, monkeypatch) -> None:
+    def fails(*args, **more) -> None:
+        raise OSError("no route to loop/accounts/secret-idea/x.json")
+
+    monkeypatch.setattr(remote, "open_store", fails)
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["quantflux-backup", "push"])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    try:
+        with pytest.raises(SystemExit, match="^Backup stopped: OSError$"):
+            backup.main()
+        # A library that warns of a retry says nothing either.
+        assert not logging.getLogger("huggingface_hub").isEnabledFor(logging.ERROR)
+    finally:
+        logging.disable(logging.NOTSET)
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    with pytest.raises(SystemExit, match="secret-idea"):
+        backup.main()

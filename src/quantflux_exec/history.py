@@ -6,14 +6,14 @@ never by its price: either the protective stop an entry carried, whose ID the
 order record holds, or a stop order the proposal calls an exit.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from pydantic import AwareDatetime
 
-from quantflux_exec.broker import Adjustment, timeline
+from quantflux_exec.broker import Adjustment, OptionEvent, timeline
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
     BrokerName,
@@ -39,6 +39,8 @@ class PlacedOrder(Frozen):
     order: Order
     # The entry whose filled part this order guards, by proposal.
     follows: str | None = None
+    # The stop this one took the place of, by broker order ID.
+    moves: str | None = None
 
 
 class LedgerFill(Frozen):
@@ -52,6 +54,7 @@ class LedgerFill(Frozen):
     # which is never earlier, so a wait measured from it is never shorter.
     filled_at: AwareDatetime
     recorded_at: AwareDatetime
+    event: OptionEvent | None = None
 
 
 class LedgerAdjustment(Adjustment):
@@ -92,9 +95,38 @@ def placed_orders(ledger: Ledger) -> tuple[PlacedOrder, ...]:
                 recorded_at=event["at"],
                 order=Order.model_validate(proposal["payload"]["order"]),
                 follows=proposal["payload"].get("follows"),
+                moves=proposal["payload"].get("moves"),
             )
         )
     return tuple(placed)
+
+
+def moved_stops(
+    orders: Iterable[PlacedOrder], statuses: Mapping[str, str] | None = None
+) -> dict[str, PlacedOrder]:
+    """The order that took each moved stop's place, by the old stop's ID.
+
+    `statuses` are the broker's own, by order ID. A broker can turn a move down after it
+    has answered: it took place once the old stop ended and the new one was not refused.
+    """
+    known = statuses or {}
+    found = {}
+    for item in orders:
+        if item.moves is None or item.broker_order_id is None:
+            continue
+        new = known.get(item.broker_order_id, item.status)
+        old = known.get(item.moves, "cancelled")
+        if new != "rejected" and old == "cancelled":
+            found[item.moves] = item
+    return found
+
+
+def where_moved(stop_id: str, moved: dict[str, PlacedOrder]) -> list[str]:
+    """A stop's ID, then the IDs it went on under, the last one last."""
+    chain = [stop_id]
+    while chain[-1] in moved:
+        chain.append(moved[chain[-1]].broker_order_id)
+    return chain
 
 
 def _ledger_fill(event: dict[str, Any]) -> LedgerFill:
@@ -108,6 +140,7 @@ def _ledger_fill(event: dict[str, Any]) -> LedgerFill:
         price=payload["price"],
         filled_at=payload.get("filled_at", event["at"]),
         recorded_at=event["at"],
+        event=payload.get("event"),
     )
 
 
@@ -150,7 +183,8 @@ def _adjust(book: Book, change: LedgerAdjustment) -> None:
     source = (change.broker, change.from_instrument)
     target = (change.broker, change.to_instrument)
     if change.kind == "review":
-        each = change.cost_basis / change.added if change.added else Decimal(0)
+        size = change.added * key_multiplier(change.to_instrument)
+        each = change.cost_basis / size if size else Decimal(0)
         book[target] = (change.added, each)
         return
     held, average = book.get(source, (Decimal(0), Decimal(0)))
@@ -301,6 +335,14 @@ def stop_outs(
         place = (item.fill.broker, item.fill.broker_order_id)
         closed_by.setdefault(place, []).append(item)
 
+    orders = tuple(orders)
+    moved = moved_stops(orders)
+
+    def stopped_by(broker: str, order_id: str) -> list[Exit]:
+        """Under every ID a stop has had: one that moves goes on under a new one."""
+        ids = where_moved(order_id, moved)
+        return [item for key in ids for item in closed_by.get((broker, key), [])]
+
     found = []
     for placed in orders:
         stops = []
@@ -308,7 +350,7 @@ def stop_outs(
         if placed.stop_order_id is not None:
             entered = by_order.get(entry, [])
             cost = _average_price(entered)
-            stopped = closed_by.get((placed.broker, placed.stop_order_id), [])
+            stopped = stopped_by(placed.broker, placed.stop_order_id)
             stops.append(
                 [
                     item.model_copy(
@@ -317,8 +359,11 @@ def stop_outs(
                     for item in stopped
                 ]
             )
-        if placed.order.purpose != "entry" and placed.order.order_type in STOP_TYPES:
-            stops.append(closed_by.get(entry, []))
+        # A moved stop was counted with the one it took the place of.
+        alone = placed.moves is None and placed.broker_order_id is not None
+        a_stop = placed.order.order_type in STOP_TYPES
+        if placed.order.purpose != "entry" and a_stop and alone:
+            stops.append(stopped_by(*entry))
         for stop in filter(None, stops):
             at = max(item.fill.filled_at for item in stop)
             name = _name_since(

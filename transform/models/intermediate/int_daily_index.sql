@@ -5,6 +5,8 @@ select
   CAST(src."series_start" AS DATE) AS "series_start",
   CAST((exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9))) over (partition by src.symbol, src.series_start order by src.day rows between unbounded preceding and current row))) AS DOUBLE) AS "total_return_index",
   CAST(src."close" AS DOUBLE) AS "close",
+  CAST(src."high" AS DOUBLE) AS "high",
+  CAST(src."low" AS DOUBLE) AS "low",
   CAST(src."total_return" AS DOUBLE) AS "total_return",
   CAST(src."volume" AS DOUBLE) AS "volume"
 from {{ ref('int_daily_returns') }} AS src

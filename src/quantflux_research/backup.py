@@ -4,15 +4,30 @@ A lost disk would take what no publisher sends again: files as they were on the 
 and the record of which tests were spent. `remote:` in covenant.yaml says which
 dataset holds what, and covenant.lake.remote does the work: a dataset that is not
 private is refused, raw bytes go before the manifests that name them, a pull
-overwrites nothing, and a log is never replaced by a shorter one.
+overwrites nothing, a log is never replaced by a shorter one, and the loop's ledger
+goes on from what is there or not at all.
+
+This repository is public, and so are its jobs' logs. There a fault is told by its
+kind, since its text can hold a file's path, and so a strategy's name.
 """
 
 import argparse
+import logging
+import os
 import sys
+import warnings
 
-from covenant.lake.remote import configured, run
+from covenant.lake.remote import AnotherLedger, Missing, NotPrivate, configured, run
 
 from quantflux_research.project import lake_root, project
+
+# What covenant says in these names a dataset and no file.
+SAID_ANYWHERE = (AnotherLedger, Missing, NotPrivate)
+
+
+def public_log() -> bool:
+    """Whether what is printed can be read by anyone."""
+    return os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def main() -> None:
@@ -20,9 +35,22 @@ def main() -> None:
     parser.add_argument("action", choices=("push", "pull"))
     held = ", ".join(configured(project()).datasets)
     parser.add_argument("datasets", nargs="*", help=f"Default: all of {held}")
+    parser.add_argument(
+        "--if-there",
+        action="store_true",
+        help="with pull: a dataset nobody has made yet is no fault",
+    )
     args = parser.parse_args()
+    if public_log():  # a retry's warning would show the address of a file
+        logging.disable(logging.CRITICAL)
+        warnings.simplefilter("ignore")
+    passed_over = args.if_there and args.action == "pull"
     try:
-        for line in run(project(), lake_root(), args.action, args.datasets):
+        for line in run(
+            project(), lake_root(), args.action, args.datasets, if_there=passed_over
+        ):
             print(line)
-    except (OSError, ValueError) as exc:
-        sys.exit(f"Backup stopped: {exc}")
+    except Exception as exc:
+        if isinstance(exc, SAID_ANYWHERE) or not public_log():
+            sys.exit(f"Backup stopped: {exc}")
+        sys.exit(f"Backup stopped: {type(exc).__name__}")

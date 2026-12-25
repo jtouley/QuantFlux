@@ -25,8 +25,10 @@ quantflux-build = "quantflux_research.build:main"
 quantflux-contract-versions = "quantflux_research.generate:versions_main"
 quantflux-backtest = "quantflux_research.backtest:main"
 quantflux-evaluate = "quantflux_research.evaluate:main"
+quantflux-looks = "quantflux_research.looks:main"
 quantflux-backup = "quantflux_research.backup:main"
 quantflux-ingest = "quantflux_research.ingest:main"
+quantflux-loop = "quantflux_research.loop_cli:main"
 quantflux-paper = "quantflux_research.paper:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
@@ -72,22 +74,31 @@ warn_redundant_casts = true
 module = ["yaml"]
 ignore_missing_imports = true
 
-# Written before there was a type gate, and left as they are by the move to it. Take a module off this list to have
-# it checked; put none on it.
+# Written before there was a type gate on main, and left as they are by the move to it. Take a module off this list to
+# have it checked; put none on it.
 [[tool.mypy.overrides]]
 module = [
     "quantflux_exec.admin",
     "quantflux_exec.alpaca",
     "quantflux_exec.alpaca_lots",
+    "quantflux_exec.alpaca_options",
     "quantflux_exec.broker",
+    "quantflux_exec.daybook",
+    "quantflux_exec.daybroker",
     "quantflux_exec.evidence",
     "quantflux_exec.gate",
     "quantflux_exec.history",
     "quantflux_exec.models",
+    "quantflux_exec.options",
     "quantflux_exec.reconcile",
     "quantflux_exec.server",
+    "quantflux_research.daybars",
+    "quantflux_research.dayrun",
+    "quantflux_research.decide",
     "quantflux_research.evaluate",
+    "quantflux_research.loop",
     "quantflux_research.server",
+    "quantflux_research.shorting",
 ]
 ignore_errors = true
 

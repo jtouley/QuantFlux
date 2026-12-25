@@ -1,6 +1,5 @@
 """Read-only stdio MCP server for market research."""
 
-import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -11,13 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
 
-from quantflux_research.backtest import (
-    Backtester,
-    BacktestReport,
-    load_bars,
-    load_strategy,
-    strategies_dir,
-)
+from quantflux_research.backtest import BacktestReport, load_tester, strategies_dir
 from quantflux_research.evaluate import EvaluationReport, Request
 from quantflux_research.evaluate import run as run_evaluation
 from quantflux_research.features import feature_list
@@ -381,7 +374,9 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def backtest(
-        strategy_id: str, window: Literal["train", "validation"]
+        strategy_id: str,
+        window: Literal["train", "validation"],
+        against: str | None = None,
     ) -> BacktestReport:
         """Run a registered strategy over its train or validation window.
 
@@ -389,13 +384,11 @@ def create_server(root: Path | None = None) -> FastMCP:
         strategy's benchmark, with block-bootstrap intervals and a Sharpe ratio
         deflated for every variant ever run. The sealed window is never run
         here: the owner freezes the strategy and scores it once from the CLI.
+        `against` names a second registered strategy, such as the owner's own rule:
+        rival then says whether this one beat it on the same days, and both bars.
         Recorded under result_id, which an order proposal cites.
         """
-        if not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", strategy_id):
-            raise ValueError("Not a strategy id")
-        strategy, sha = load_strategy(strategies_dir() / f"{strategy_id}.yaml")
-        symbols = set(strategy.universe) | {strategy.research.benchmark}
-        tester = Backtester(root, strategy, sha, load_bars(root, symbols))
+        tester = load_tester(root, strategies_dir(), strategy_id, against)
         report = tester.train() if window == "train" else tester.validation()
         result_id = record_result(root, "backtest", report.model_dump(mode="json"))
         return report.model_copy(update={"result_id": result_id})

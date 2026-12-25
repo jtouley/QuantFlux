@@ -51,7 +51,7 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
             "CREATE TABLE marts.fct_daily_bars (symbol VARCHAR, day DATE, "
             "close DOUBLE, raw_close DOUBLE, total_return DOUBLE, volume DOUBLE, "
             "dollar_volume_63 DOUBLE, available_at TIMESTAMP WITH TIME ZONE, "
-            "series_start DATE)"
+            "series_start DATE, raw_high DOUBLE, raw_low DOUBLE)"
         )
         # One Arrow table, because a row at a time takes minutes.
         incoming = pyarrow.table(  # noqa: F841  (DuckDB reads it by name)
@@ -77,7 +77,8 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
         )
         connection.execute(
             "INSERT INTO marts.fct_daily_bars SELECT symbol, day, close, raw_close, "
-            "NULL, volume, dollar_volume_63, available_at, series_start FROM incoming"
+            "NULL, volume, dollar_volume_63, available_at, series_start, "
+            "raw_close, raw_close FROM incoming"
         )
     manifest = BuildManifest(
         build_id=BUILD_ID,

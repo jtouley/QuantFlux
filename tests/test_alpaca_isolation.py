@@ -24,9 +24,13 @@ from exec_fixtures import (
     ALIAS,
     EXIT_PLAN,
     LIMITS,
+    NOW,
     Clock,
     admin,
+    contract,
     environment,
+    leg,
+    order,
     place,
     result_file,
 )
@@ -53,16 +57,20 @@ from quantflux_exec.server import (
 
 
 @pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
-
-
-@pytest.fixture
 def account(tmp_path, monkeypatch) -> tuple[FakeAlpaca, str]:
-    """The owner's environment for the paper account, on the real clock."""
-    regime = environment(tmp_path, monkeypatch)
+    """The owner's environment for the paper account, at an hour the test sets."""
+    environment(tmp_path, monkeypatch)
     clock = Clock()
-    clock.now = datetime.now(UTC)
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None) -> datetime:
+            return clock().astimezone(tz)
+
+    for module in ("admin", "alpaca", "server"):
+        monkeypatch.setattr(f"quantflux_exec.{module}.datetime", Now)
+    reading = {"state": "calm", "as_of": (NOW - timedelta(hours=1)).isoformat()}
+    regime = result_file(tmp_path / "lake", "get_regime", reading)
     fake = FakeAlpaca(clock)
     fake.trade_age = 5
     monkeypatch.setattr(alpaca_http, "_open_wire", lambda: fake)
@@ -326,6 +334,18 @@ def test_the_owner_accepts_a_position_from_the_shell(
     assert admin(monkeypatch, *command, "40", "--reason", "x") == 1
 
 
+def test_the_owner_accepts_a_short_from_the_shell(account, monkeypatch, capsys) -> None:
+    fake, regime = account
+    gateway = gateway_from_environment()
+    place(gateway, regime, order(leg("sell"), attached_stop="105"))
+    fake.moved["ACME"] = Decimal(4)
+    unlock(gateway)
+    command = ("accept-position", "--symbol", "ACME", "--reason", "x", "--quantity")
+    assert admin(monkeypatch, *command, "6") == 1
+    assert admin(monkeypatch, *command, "-6") == 0
+    assert "Accepted -6 ACME" in capsys.readouterr().out
+
+
 def test_starting_finishes_an_entry_an_earlier_run_left(account, capsys) -> None:
     fake, regime = account
     fake.part = "4"
@@ -342,18 +362,17 @@ def test_starting_finishes_an_entry_an_earlier_run_left(account, capsys) -> None
 def test_reconciling_recovers_an_order_the_gateway_lost(
     account, monkeypatch, capsys
 ) -> None:
-    fake, _ = account
+    fake, regime = account
+    # Two minutes after midnight in New York: the order was sent the day before.
+    midnight = datetime(2026, 3, 5, 5, tzinfo=UTC)
+    fake.clock.now = midnight - timedelta(minutes=3)
     gateway = gateway_from_environment()
-    past = datetime.now(UTC) - timedelta(minutes=5)
-    reading = {"state": "calm", "as_of": past.isoformat()}
-    regime = result_file(gateway.results_dir.parent, "get_regime", reading)
-    gateway.clock = lambda: past
-    fake.trade_age = 301
     fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
     fake.fail("GET", "/v2/orders:by_client_order_id", 404, times=5)
     with pytest.raises(BrokerError, match="not sent again"):
         place(gateway, regime, buy())
     fake.faults.clear()
+    fake.clock.now = midnight + timedelta(minutes=2)
     assert admin(monkeypatch, "reconcile") == 0, capsys.readouterr().out
     statuses = [e["payload"]["status"] for e in gateway.ledger.events("order")]
     assert statuses == ["error", "filled"]
@@ -366,7 +385,11 @@ def test_reconciling_recovers_an_order_the_gateway_lost(
 
 def test_a_recording_is_checked_against_the_same_shapes(paper) -> None:
     place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    symbol = paper.fake.list_option(contract(100), "4.9", "5.1", "0.5")
+    asked = httpx.QueryParams({"symbols": symbol, "feed": "opra"})
     bodies = {
+        "/v2/options/contracts": json.loads(paper.fake._contract(symbol).content),
+        "/v1beta1/options/snapshots": json.loads(paper.fake._snapshots(asked).content),
         "/v2/account": paper.fake._account(),
         "/v2/positions": paper.fake._positions(),
         "/v2/orders": [paper.fake.nested(paper.fake.orders[0])],
@@ -396,6 +419,8 @@ def test_every_check_that_shows_a_price_is_withheld(paper) -> None:
     assert names > PRICE_FREE_CHECKS
     assert names - PRICE_FREE_CHECKS == {
         "options_size",
+        "option_quotes",
+        "stop_move",
         "shorts",
         "margin",
         "crypto",

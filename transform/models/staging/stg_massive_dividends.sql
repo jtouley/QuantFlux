@@ -3,7 +3,7 @@
 select
   NULLIF(trim("dividend_id"), '') AS "dividend_id",
   NULLIF(trim("symbol"), '') AS "symbol",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("ex_dividend_date"), ''), '[0-9]{4}\-.+\-.+')) AND NULLIF(trim("ex_dividend_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE) END AS "ex_dividend_date",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) >= 1000 OR regexp_extract(NULLIF(trim("ex_dividend_date"), ''), '^([0-9]{4})\-[0-9]{1,2}\-[0-9]{1,2}$', 1) = lpad(CAST(year(CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE)) AS VARCHAR), 4, '0')) AND NULLIF(trim("ex_dividend_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("ex_dividend_date"), ''), '%Y-%m-%d') AS DATE) END AS "ex_dividend_date",
   TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("cash_amount"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("cash_amount"), '') END AS DOUBLE) AS "cash_amount",
   NULLIF(trim("currency"), '') AS "currency",
   NULLIF(trim("dividend_type"), '') AS "dividend_type",

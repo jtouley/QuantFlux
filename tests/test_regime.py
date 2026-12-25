@@ -424,8 +424,8 @@ def test_no_step_of_the_refresh_is_skipped_for_want_of_a_secret() -> None:
     flow = yaml.safe_load((ROOT / ".github/workflows/refresh.yml").read_text())
     for name, job in flow["jobs"].items():
         steps = job["steps"]
-        pulls = [i for i, step in enumerate(steps) if step.get("id") == "pull"]
-        assert len(pulls) == 1, name
+        pulls = [i for i, step in enumerate(steps) if "pull" in step.get("run", "")]
+        assert pulls, name
         assert not [step for step in steps[: pulls[0] + 1] if "if" in step], name
         assert not [step for step in steps if "continue-on-error" in step], name
 

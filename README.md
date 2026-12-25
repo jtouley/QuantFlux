@@ -164,6 +164,7 @@ in the repository.
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 - **The stress index behind `get_regime`, every day:** fetch it, check it against its
   contract and push. Needs `HF_TOKEN`.
+- **The daily loop, after the prices:** see "The daily loop". Needs `HF_TOKEN`.
 
 Run `quantflux-backup push` once before the first of them. It makes the datasets, and a
 pull of one that is not there is refused.
@@ -599,8 +600,29 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   strategy has scored, on a universe sharing a symbol with it, is refused: wait
   for new data, or seal a window that does not overlap. A score recorded without
   its universe covers every symbol.
-- Shorts, options, margin and crypto are refused until their costs are
-  modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
+- `rebalance` may be a number of trading days. Such a rule has that many start
+  days: the report gives them all with the best, middle and worst, and is judged on
+  the middle one.
+- A strategy may sell one or both ends of its ranking `short`, each with its own
+  count and share of the account, beside its long picks or with `long_share: 0`.
+  It owes the dividends that go ex. Margin follows Alpaca's published table
+  (`control_plane/shorting.yaml`) and is checked with every short at the day's high
+  and every long at its low: an account under it buys all its shorts back at those
+  highs, and one worth nothing or less has ended. A stock that stops trading while
+  short is closed at the higher of its last close and its sale price, and counted.
+- Nobody here knows what a stock cost to borrow, or whether it could be borrowed.
+  The report shows a short strategy at 0%, 25%, 100% and 300% a year, says that
+  the fee decides the answer, and is judged under 300% (`judge_fee`, the owner's
+  to change). The paper scorecard does not compare shorts yet.
+- `--against <strategy>` (the `backtest` tool's `against`) also compares the
+  judged run with a second registered strategy on the same days, such as the
+  owner's own rule, and says whether it beats both that and the benchmark. The
+  second one has no grid, and its own sealed period is never read.
+- `quantflux-looks` records tests run outside these tools, such as in a script:
+  how many, on which features and dates. They count in every evaluation and
+  backtest on overlapping dates, and a sealed window they read is refused to a
+  strategy on the same feature.
+- Options and crypto are refused until their costs are modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
 
 The research server's `backtest` tool runs `train` and `validation` only.
 
@@ -626,26 +648,33 @@ Quotes keep the timestamps you give them, so the freshness check refuses old one
 | --- | --- |
 | `get_portfolio` | Positions, cash and margin use, keyed by account alias |
 | `propose_order` | Records a thesis, cited research result IDs, the order and an exit plan. Places nothing. |
+| `propose_stop_move` | Records a proposal to move a resting stop: up under a long, down over a short, for the same shares. Moves nothing. |
 | `check_order` | Runs the gate and returns each check, the max loss and the broker it routes to |
 | `place_order` | Re-checks, asks the person to confirm every field, re-checks again, then routes |
 | `cancel_order` | Cancels an open order this gateway placed |
 | `kill_switch` | Cancels open orders and blocks new risk |
 
-The gate runs 21 checks: kill switch, reconciliation, account, closing orders,
-instrument, option cover, option premium, shorts, margin, crypto, order type,
+The gate runs 24 checks: kill switch, reconciliation, account, closing orders,
+instrument, leverage, option cover, option premium, option quotes, stop moves, shorts, margin, crypto, order type,
 position size, daily loss, drawdown, cooldown, stoploss guard, order budget, day
 trades, data freshness, wash sales and regime. A missing quote, delta, strategy or regime reading fails the check. An
 entry needs a cited `get_regime` result no older than the regime freshness limit.
 
 The option check runs on the book as it would be after the fill, for exits as
 well as entries, so closing the long leg of a spread or the shares under a
-covered call is refused while the short leg is open. The total premium cap counts
+covered call is refused while the short leg is open. A closing order is never refused
+for what it costs, unless it raises what short puts need, as selling the long put of a
+spread does. The total premium cap counts
 a held spread at the larger of what its long legs cost and its worst loss at
 expiry.
 
 An exit must fit in what resting exits leave of the position, so two full-size
 exits cannot both rest; the refusal names the orders to cancel first. An entry's
-attached stop does not count, so it can sit beside a target. A flatten cancels the
+attached stop does not count, so it can sit beside a target. Shares that have a stop
+take no second one: move the first with `propose_stop_move`. The old stop rests until
+the new one has taken its place, so there is no moment without one. A move is refused
+while the market is closed and once a part of the stop has filled. When Alpaca has not
+confirmed a move yet, the answer says `NOT CONFIRMED`. A flatten cancels the
 resting orders that would close the same position, hand-placed ones included,
 records each cancel and passes the gate again before it is sent. If a cancel is
 not confirmed, the flatten is refused. A single-leg order has ratio 1; its
@@ -693,9 +722,13 @@ uv run --locked quantflux-exec-admin reconcile   # --run <run id> for an earlier
 uv run --locked quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. For the simulator
-only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
-prompt and records that in the ledger.
+A client that cannot show an elicitation prompt is refused. On paper only, you can
+let orders go without the question: `unattended_paper_orders: true` in
+`config/risk.yaml`. No tool, prompt or environment variable can set it. Both gate
+checks, the stops, the kill switch, reconciliation and the ledger stay. The ledger
+records such an order as `unattended`, never as your yes, and the scorecard counts
+them. The gateway does not start with it unless `mode` is `paper` and every account is
+the simulator or proven to be a paper one, and it checks again at each order.
 
 For a stdio MCP client, set the command to `uv`, the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "quantflux-exec"]`,
@@ -705,15 +738,22 @@ server needs the same `QUANTFLUX_LAKE`, because an order cites results stored th
 ## Trade an Alpaca paper account
 
 The same gate, confirmation and ledger, over an account that outlives a restart.
-Long US stocks and ETFs only: options, shorts, crypto and borrowed money are
-refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
+US stocks and ETFs, long, or short with a stop, and their options: bought calls and
+puts, spreads, covered calls and cash-secured puts. Crypto, borrowed money and shorting
+anything that is not easy to borrow are refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
 real paper account can prove.
 
 1. Sign up at Alpaca. A paper-only account needs just an email address. Open a **new**
    paper account for QuantFlux, funded with about what you would trade live, and
    place nothing in it by hand. The adapter follows every fill from the first.
-2. In that account's settings, turn short selling off and set the margin multiplier
-   to 1. Check that the market data use you declare covers automated trading.
+2. Decide whether this account may sell short.
+   **No:** in its settings turn short selling off and set the margin multiplier to 1,
+   and leave both `shorts` limits at 0. Any one of the three refuses every short.
+   **Yes:** it needs $2,000 of equity or more, short selling on and a multiplier of 2
+   or more. In `config/risk.yaml` set both `shorts` limits above 0, and add `short`
+   (beside `stock`) to the strategy's `asset_classes`. A multiplier of 2 lends you
+   nothing here: every entry, a short too, must still fit in the account's own cash.
+   Either way, check that the market data use you declare covers automated trading.
 3. Generate the paper account's API keys. The key ID starts with `PK`.
 4. Set your own limits in `config/risk.yaml`. The template's zeros refuse every
    order. For long stock the ones that matter are `mode: paper`, the `alpaca` alias
@@ -758,7 +798,8 @@ What differs from the simulator:
 - The model sees verdicts, quantities and cash, but no price, equity or percentage
   worked out from one: Alpaca's data terms keep those from an MCP server. You see
   them in the confirmation. A verdict still says a little about the price, so the
-  model may propose six orders a day in one stock. Stops and market flattens do not
+  model may propose six orders a day in one stock, and
+  look at the verdict on each six times. Stops and market flattens do not
   count.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
@@ -780,6 +821,48 @@ What differs from the simulator:
   queue behind other tools: it blocks new entries at once and ends an entry's wait.
 - A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
   plain one as a possible wash trade.
+- **Options.** To allow them, set the four `options` limits in `config/risk.yaml` above 0
+  and put `option` in the strategy's `asset_classes`. The account's options level must be
+  1 for covered calls and cash-secured puts, 2 to buy, 3 for spreads; a paper account has
+  them on. Entries are limit orders for the day, on whole standard contracts of 100
+  shares, never on an option's last day, and only when bid and ask stand no further apart
+  than `max_spread_pct`. An option carries no stop: the confirmation shows the most it can
+  lose instead. The cash behind a sold put or a credit spread counts as spent.
+- **Which option quotes.** Alpaca's free ones are "indicative": it says that they are not
+  the exchanges' own. Without its paid feed every option entry is refused, unless you set
+  `indicative_quotes: true`. Then each confirmation, the portfolio, `reconcile` and the
+  scorecard say so, and no result there is worth more than those quotes.
+- A spread is closed whole, in one order. A covered call goes call first, then the shares.
+  A close may end over the position cap when what is left can only lose a known amount;
+  the confirmation says what is left, that amount and what to close next. Orders nobody
+  is asked about may do that with stock only as a flatten.
+- **Close options before their last day.** The portfolio and `reconcile` say
+  `EXPIRES SOON` from two weekdays before. On the day itself Alpaca can close them from
+  3:30 PM New York time at any price, a spread's sold leg alone, and exercises what is
+  worth a cent or more.
+- A sold option can be exercised against you on any day. A covered call then sells your
+  shares at the strike, most likely the day before a dividend. A call spread leaves you
+  SHORT the stock: the portfolio says `YOU ARE SHORT`, and to buy the shares back first.
+- On paper Alpaca posts what became of an option only the day after, though the position
+  changes at once. Until then entries wait. The rest can still be flattened.
+- The backtester has no options, and there is no history of option prices here. The eight
+  weeks below cannot judge an options strategy.
+- **A short can lose more than it can earn, without limit.** Its confirmation says so
+  beside what the stop would lose at its price, and a price that jumps past the stop
+  loses more. It also says whether Alpaca lists the stock as easy to borrow. That is
+  asked again right before the order goes out, and a stock that no longer is stops it.
+- While you are short, a dividend that goes ex is owed by you. The lender can ask for
+  the shares back, and Alpaca can then buy them at any price without asking. If the
+  stock turns hard to borrow, `get_portfolio` and `reconcile` say
+  `BORROWING HAS CHANGED`; nothing is closed for you, and a cover is always allowed. A
+  purchase Alpaca makes itself shows up as an order nobody here sent. If the short's
+  stop is still there, the answers say `A STOP IS LARGER THAN WHAT IS HELD`: cancel it.
+- **A paper short's profit is not a real one's.** The paper account charges neither the
+  borrowing fee nor the dividend. The portfolio, `reconcile` and the scorecard say so
+  whenever a short is or was held. The backtester has no shorts at all, so the eight
+  weeks below cannot judge a strategy that sells short.
+- An entry never works against what you hold: no short of a stock you own, and no buy
+  of one you are short. Close that first. A cover never buys more than you owe.
 - After a lost answer the gateway looks for the order and never sends it twice. If it
   cannot be found, everything but a flatten waits: reconcile after two minutes. If it
   is found later, orders proposed before that must be proposed again.
@@ -907,6 +990,115 @@ last close, cash, margin requirement, holdings and shares without their stop
 (`start`). They are in `lake/ledger/paper-<alias>/`, like the rest of the ledger, and
 `quantflux-backup` never sends the ledger. **Copy that folder somewhere safe yourself:
 if it is lost, the eight weeks are lost.**
+
+## The daily loop: strategies that trade by themselves, simulated
+
+`quantflux-loop evening` runs every strategy you gave it, once, after the evening's
+prices are built. Each has a simulated account of its own, with the same cash. For each
+it settles the last session, works out what the account is worth, decides, and sends the
+orders for the next session through the exec gateway and your limits. Nobody is asked,
+and no language model runs in it. It reaches no broker.
+
+**What fills.** An order written to the ledger before a session opens can fill in it, and
+one written later never does. Entries are limits, one session long. At the open come the
+sales, then stops and targets the open has already passed, at the open's price. During the
+day a stop comes before a target when both were touched. Every fill pays the half-spread
+the declared table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
+`slippage_bps`. A stock whose cost is not known is never bought.
+A swap sells one day and buys the next, whole, because the gate counts only cash held now. A
+target works from the session after its entry on.
+
+**Shorts** follow the backtester's rules (`control_plane/shorting.yaml`): margin at each
+day's worst prices, with every short bought back when it fails; the declared borrow fee for
+every night; dividends owed; and an account worth nothing ends there. A stop buys at the
+worse of its price and the open. Nobody here knows what could be borrowed, so every stock is
+assumed to be, at that fee, and each order says so. The tests give the day book and the
+backtester's short account the same trades and get the same money. Their results still
+differ, because the backtest resizes every position at each rebalance, trades at closes,
+has no stop, buys back at its last close a stock that had no price that day, and keeps its
+N-session calendar when the loop misses an evening. Cash that is still borrowed after a
+forced purchase pays no interest in either. In
+your limits, `shorts` must allow them and the strategy's `asset_classes` must name `short`.
+
+**What it keeps.** The account is worked out from its ledger alone: the cash it opened
+with, every order, and every session with the prices it was settled at. Any machine gets
+the same account, and a price the vendor corrects later changes nothing that happened. A
+second run in one evening trades nothing. An evening nobody ran is settled later, takes
+no decision, and is counted. Splits and dividends are followed. A held stock without a
+price for five sessions is sold at its last close, as in the backtester. So
+is one whose ticker passed to another company.
+
+**When it stops.** A strategy halts, and no other does, when its file has changed (give
+the new one an ID of its own), the prices do not reach the last close, or its orders and
+fills disagree. Entries wait when `get_regime` has no reading.
+
+**Kinds of strategy** (`research` in its file):
+
+- Ranked: the backtester's own. The loop trades one variant, so take the `grid` out and
+  write the one you chose as the `signal`. Signals made from prices only: the job loads
+  no SEC data, and `insider_flow` would read its absence as zero. It rebalances daily,
+  weekly, monthly or every so many sessions. Its `short` legs are sold short, and then
+  the file needs `loop: {short_stop_pct: 40}`: the gate lets no short go without a stop.
+- `kind: threshold`: a fixed list. Buy at so much under the highest close of the last
+  days, sell at a target, with an optional stop and time limit, a cap on buying the same
+  fall again and a cap on how many are held.
+- `kind: hold`: buy a list once and keep it, such as an index fund to beat.
+
+A decision is one function for the backtest (`dayrun.backtest`), for the book a paper
+account is compared with, and for the loop. The tests replay a synthetic past through the
+loop, each evening on a build that ends that evening, and get the backtest's trades.
+
+**Who wins.** Every strategy is measured against an index fund and against your own rule,
+on the same sessions, after costs. Nobody is judged before 126 sessions, and then every
+63, with a 99% interval. `compete.py` has the measurements behind that: forty days cannot
+tell two strategies apart, and after a year only a difference of about 67% a year to the
+index shows four times in five. A strategy that has lost `drop_loss_pct` of its cash, or
+is worse than your rule at a look, sells and buys no more. One that beats both has earned
+more money: the loop says so, and moves none itself.
+
+**What you do once**, with this on `main` and `HF_TOKEN` a secret there (it may write):
+
+1. Copy `examples/loop/` to `lake/loop/owner/` and write your settings, limits and strategies there.
+2. Run `uv sync --locked --no-editable --extra backup`, then `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+3. Nothing else: the job runs every weekday evening. Later edits are the same push, or on huggingface.co.
+
+In the limits, `leverage` must name every stock a strategy may buy: 1 for an ordinary
+one. They hold for the loop only. The job reads these files and never writes them.
+
+**When GitHub mails you that the job failed**, the log holds only counts. Then:
+
+```sh
+uv run --no-sync quantflux-backup pull quantflux-lake-loop-owner quantflux-lake-loop
+ls lake/loop/evenings                    # the newest says which strategy, and why
+uv run --no-sync quantflux-loop standings
+```
+
+The states that fail the job: `halted`, `missed` (it ran after the open), `blocked` (every
+order a strategy ever wanted was refused, so the limits are not right yet) and `locked`
+(your drawdown limit set the kill switch tonight; later evenings say `still locked` and do
+not fail). So does an order that met an error rather than a refusal. A locked strategy still sells. It can buy again once its value is back within
+`max_drawdown_pct` of its highest and you have cleared the switch:
+
+```sh
+QUANTFLUX_LAKE="$PWD/lake/loop/accounts/<id>" uv run --no-sync quantflux-exec-admin clear-kill-switch --reason "reviewed"
+uv run --no-sync quantflux-backup push quantflux-lake-loop
+```
+
+A push is refused when the dataset holds records your copy lacks: pull into a fresh lake
+and start again.
+
+**What it cannot see.** A held stock that opens 40% lower or 70% higher with no split
+listed halts its strategy for up to three sessions, and is then taken as a real move; one
+not held is not bought for as long. A listed split that does not fit the price halts it
+until the list is right. If you have looked it up and the list is right, say so in
+`settings.yaml`, under `account:`, with `looked_up: {ACME: 2026-08-03}`. A split of under
+6-for-5 that is wrong or late, or a single stock's price that comes a day late, is settled
+as it stood, and stays so. A loss limit crossed on an evening nobody ran acts on the next
+evening after it is settled. A stock
+that stops trading is sold at its last close, which flatters an account when it would have
+reopened lower. While a strategy is halted its value
+stands still, and nobody is judged on days it lacks. Each new ID starts with fresh cash, so
+`standings` says how many were tried.
 
 ## Develop
 

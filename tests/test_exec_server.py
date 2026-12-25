@@ -19,7 +19,6 @@ from exec_fixtures import (
     YES,
     admin,
     arguments,
-    build_world,
     environment,
     leg,
     order,
@@ -38,11 +37,6 @@ from quantflux_exec.redact import REDACTED, redact
 from quantflux_exec.server import Gateway
 
 
-@pytest.fixture
-def world(tmp_path: Path):
-    return build_world(tmp_path)
-
-
 def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
     gateway, broker, _, regime, _ = world
 
@@ -51,6 +45,7 @@ def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
         assert tools == {
             "get_portfolio",
             "propose_order",
+            "propose_stop_move",
             "check_order",
             "place_order",
             "cancel_order",
@@ -139,7 +134,7 @@ def test_unconfirmed_order_is_not_placed(world, answer) -> None:
     assert confirmation["payload"]["confirmed"] is False
 
 
-def test_client_that_cannot_ask_is_refused(world, monkeypatch) -> None:
+def test_client_that_cannot_ask_is_refused(world) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
@@ -149,13 +144,13 @@ def test_client_that_cannot_ask_is_refused(world, monkeypatch) -> None:
         assert refused.isError
         assert broker.holdings == {}
 
-        monkeypatch.setenv(exec_server.PAPER_AUTOCONFIRM_VAR, "1")
+        gateway.limits = LIMITS.model_copy(update={"unattended_paper_orders": True})
         placed = await session.call_tool("place_order", proposal)
         assert placed.structuredContent["placed"] is True
 
     run(gateway, journey)
     (confirmation,) = gateway.ledger.events("confirmation")
-    assert confirmation["payload"]["method"] == "owner_env_paper"
+    assert confirmation["payload"]["method"] == exec_server.UNATTENDED
 
 
 def test_gate_failure_is_refused_without_asking(world) -> None:

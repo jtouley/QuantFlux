@@ -14,14 +14,15 @@ from rehearsal_fixtures import Rehearsal, World
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def two_servers(tmp_path, monkeypatch):
     no_pause(monkeypatch)
     found = World(tmp_path)
     yield found
     found.close()
 
 
-def test_one_trade_goes_all_the_way_across_both_servers(world) -> None:
+def test_one_trade_goes_all_the_way_across_both_servers(two_servers) -> None:
+    world = two_servers
     asyncio.run(Rehearsal(world).run())
     # What the owner sees of it afterwards.
     code, card = world.owner("quantflux-paper", "scorecard", "swing")

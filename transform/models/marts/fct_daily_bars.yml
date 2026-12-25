@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_daily_bars
-    contract_version: 2.0.0
+    contract_version: 2.1.0
   columns:
   - name: symbol
     data_type: varchar
@@ -39,6 +39,16 @@ models:
   - name: raw_close
     data_type: double
     description: The last trade price as traded.
+    data_tests:
+    - not_null
+  - name: raw_high
+    data_type: double
+    description: The highest trade price as traded. A backtest checks a short position's margin at it.
+    data_tests:
+    - not_null
+  - name: raw_low
+    data_type: double
+    description: The lowest trade price as traded.
     data_tests:
     - not_null
   - name: total_return
