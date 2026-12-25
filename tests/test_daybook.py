@@ -20,6 +20,7 @@ def opens(n: int) -> datetime:
 
 
 def bar(o, h, low, c, **more) -> DayBar:
+    more = {"cost_bps": 0, "next_cost_bps": 0} | more
     return DayBar(open=o, high=h, low=low, close=c, **more)
 
 
@@ -58,9 +59,9 @@ def sent(n: int, name: str, late: timedelta | None = None, **fields) -> Sent:
     return Sent(order_id=name, proposal_id=name, order=item, at=at, for_session=target)
 
 
-def book(*items, cash=10_000, cost=0) -> DayBook:
+def book(*items, cash=10_000) -> DayBook:
     """Orders and sessions, played in the order they are given."""
-    found = DayBook(cash=D(cash), cost_bps=D(cost))
+    found = DayBook(cash=D(cash))
     found.settle(session(0, ACME=bar(100, 100, 100, 100)))
     for item in items:
         found.send(item) if isinstance(item, Sent) else found.settle(item)
@@ -134,7 +135,7 @@ def test_late_means_missed_for_good(late, kind) -> None:
     items = [sent(2, "x", late, kind=kind, **fields)]
     start = [] if kind == "entry" else [sent(1, "e", limit=101)]
     days = [session(n, ACME=bar(100, 100, 100, 100)) for n in range(4)]
-    found = rebuild(D(10_000), D(0), [*start, *items], [], days)
+    found = rebuild(D(10_000), [*start, *items], [], days)
     assert len(found.fills) == len(start)
     assert found.orders["x"].status == "cancelled"
 
@@ -155,11 +156,33 @@ def test_a_flatten_goes_at_the_open_before_the_stop() -> None:
 
 def test_costs_are_in_the_price_and_the_cash() -> None:
     found = book(
-        sent(1, "e", limit=101), session(1, ACME=bar(100, 100, 100, 100)), cost=10
+        sent(1, "e", limit=101),
+        session(1, ACME=bar(100, 100, 100, 100, cost_bps=10, next_cost_bps=90)),
     )
     assert prices(found) == [D("100.1")]
     assert found.cash == D(10_000) - D("1001")
     assert found.marks[day(1)] == D(10_000) - D(1)
+
+
+def test_a_stock_nobody_knows_the_cost_of_is_not_bought_and_can_be_sold() -> None:
+    unknown = {"cost_bps": None, "next_cost_bps": None}
+    found = DayBook(cash=D(10_000))
+    found.send(sent(1, "e", limit=101))
+    found.settle(session(1, ACME=bar(100, 100, 100, 100, **unknown)))
+    assert found.fills == [] and found.orders["e"].status == "rejected"
+    found = book(
+        sent(1, "e", limit=101),
+        session(1, ACME=bar(100, 100, 100, 100, cost_bps=0, next_cost_bps=50)),
+        sent(2, "f", kind="flatten"),
+        session(2, ACME=bar(100, 100, 100, 100, **unknown)),
+    )
+    assert prices(found) == [100, D("99.5")]
+
+
+def test_a_ticker_that_passes_on_ends_what_was_held_and_ordered() -> None:
+    other = bar(5, 200, 4, 150, new_series=True)
+    found = held(sent(2, "e2", limit=101), session(2, ACME=other))
+    assert prices(found) == [100, 100] and found.held == {} and found.open() == []
 
 
 def test_money_that_is_not_there_buys_nothing() -> None:

@@ -10,7 +10,10 @@ at what price, follows from four numbers a day: open, high, low and close.
   and not at their own price, then entries whose limit the open meets.
 - During the day a stop comes before a target when both were touched, and an entry that
   fills at its limit can still be stopped out that day, never sold at a target.
-- Every fill pays the declared cost, within its price.
+- Every fill pays the stock's declared cost, within its price, as it was known at the
+  close before. What costs nobody knows how much is not bought.
+- A ticker that passes to another company ends the position at its last close, and every
+  order on it: between the two there is no known return.
 - A stock held without a price for `GONE_AFTER` sessions in a row trades no more. It is
   sold at its last close, as the backtester does.
 - A split changes every share, stop, target and limit alike. A dividend is paid in cash
@@ -46,6 +49,12 @@ class DayBar(Frozen):
     # New shares for each old one, and cash for each share held.
     split: Positive = ONE
     dividend: Decimal = ZERO
+    # What a trade costs a side, in basis points, as known at the close before and at
+    # this one. None is not known.
+    cost_bps: Decimal | None = None
+    next_cost_bps: Decimal | None = None
+    # Whether an unbroken series of prices starts here, so that none leads up to it.
+    new_series: bool = False
 
 
 class Session(Frozen):
@@ -137,9 +146,10 @@ def _kind_of(order: Order) -> str:
 @dataclass
 class DayBook:
     cash: Decimal
-    cost_bps: Decimal
     held: dict[str, Holding] = field(default_factory=dict)
     closes: dict[str, Decimal] = field(default_factory=dict)
+    # The last known cost of trading each stock, in basis points a side.
+    costs: dict[str, Decimal] = field(default_factory=dict)
     orders: dict[str, _Resting] = field(default_factory=dict)
     fills: list[Fill] = field(default_factory=list)
     changes: list[Adjustment] = field(default_factory=list)
@@ -202,7 +212,12 @@ class DayBook:
             raise ValueError("Sessions are settled once, in order")
         self._day, self._opens_at = session.session, session.opens_at
         self._late(session)
+        self._moment = session.opens_at - timedelta(minutes=2)
         for symbol, bar in sorted(session.bars.items()):
+            if bar.new_series:
+                self._end_series(symbol)
+            if bar.cost_bps is not None:
+                self.costs[symbol] = bar.cost_bps
             self._change_shares(symbol, bar, session)
         self._moment = session.opens_at
         self._at_the_open(session.bars)
@@ -212,6 +227,8 @@ class DayBook:
         self._gone(session.bars)
         for symbol, bar in session.bars.items():
             self.closes[symbol] = bar.close
+            if bar.next_cost_bps is not None:
+                self.costs[symbol] = bar.next_cost_bps
         for item in self.open("entry", "flatten"):
             if item.for_session <= session.session:
                 item.status = "cancelled"
@@ -223,8 +240,18 @@ class DayBook:
         for symbol, holding in list(self.held.items()):
             holding.silent = 0 if symbol in bars else holding.silent + 1
             if holding.silent == GONE_AFTER:
-                size, last = holding.quantity, self.closes[symbol]
-                self._reduce(f"gone-{symbol}", symbol, holding, size, last)
+                self._end_series(symbol)
+
+    def _end_series(self, symbol: str) -> None:
+        """Sell at the last close known, and take every order on the stock away."""
+        holding = self.held.get(symbol)
+        if holding is not None:
+            size, last = holding.quantity, self.closes[symbol]
+            self._reduce(f"gone-{symbol}", symbol, holding, size, last)
+        for item in self.open():
+            if item.symbol == symbol:
+                item.status = "cancelled"
+        self.costs.pop(symbol, None)
 
     def _late(self, session: Session) -> None:
         for item in self.open("entry", "flatten"):
@@ -298,7 +325,7 @@ class DayBook:
     def _fill(self, order_id: str, symbol: str, quantity: Decimal, price: Decimal):
         """Record a fill at a price that holds its cost. Returns the money moved."""
         sign = 1 if quantity > 0 else -1
-        paid = (price * (1 + sign * self.cost_bps / 10_000)).quantize(TICK)
+        paid = (price * (1 + sign * self.costs[symbol] / 10_000)).quantize(TICK)
         self._moment += timedelta(microseconds=1)
         self.fills.append(
             Fill(
@@ -315,8 +342,8 @@ class DayBook:
 
     def _enter(self, item: _Resting, price: Decimal) -> _Resting | None:
         """Buy, and rest the stop the entry carried."""
-        worst = item.quantity * price * (1 + self.cost_bps / 10_000)
-        if worst > self.cash:
+        cost = self.costs.get(item.symbol)
+        if cost is None or item.quantity * price * (1 + cost / 10_000) > self.cash:
             item.status = "rejected"
             return None
         paid = self._fill(item.order_id, item.symbol, item.quantity, price)
@@ -415,13 +442,12 @@ def _record(item: _Resting) -> OrderRecord:
 
 def rebuild(
     cash: Decimal,
-    cost_bps: Decimal,
     sent: Iterable[Sent],
     cancelled: Iterable[tuple[datetime, str]],
     sessions: Iterable[Session],
 ) -> DayBook:
     """The account that these orders and these sessions make."""
-    book = DayBook(cash=cash, cost_bps=cost_bps)
+    book = DayBook(cash=cash)
     steps = [(item.at, 0, item) for item in sent]
     steps += [(at, 1, order_id) for at, order_id in cancelled]
     steps.sort(key=lambda step: step[:2])

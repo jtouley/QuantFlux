@@ -12,7 +12,7 @@ a sale still to come: a swap sells one day and buys the next.
 
 from collections.abc import Iterable, Mapping
 from datetime import date
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import NamedTuple
 
 from quantflux_exec.daybook import DayBook, Sent, Session
@@ -38,9 +38,9 @@ class Evening(NamedTuple):
     orders: tuple[Order, ...]
 
 
-def tick(price: Decimal) -> Decimal:
-    """A price US stocks trade in, never rounded up."""
-    return price.quantize(CENT if price >= 1 else PENNY_TICK, rounding=ROUND_DOWN)
+def tick(price: Decimal, rounding: str = ROUND_DOWN) -> Decimal:
+    """A price US stocks trade in, rounded down unless told otherwise."""
+    return price.quantize(CENT if price >= 1 else PENNY_TICK, rounding=rounding)
 
 
 def view_of(
@@ -83,10 +83,10 @@ def _order(terms: Terms, symbol: str, side: str, **fields: object) -> Order:
 
 def _entries(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> list[Order]:
     cash, equity, found = book.cash, book.equity, []
-    cost = 1 + book.cost_bps / 10_000
     for symbol, share in plan.buy:
-        if symbol not in book.closes:
+        if symbol not in book.closes or symbol not in book.costs:
             continue
+        cost = 1 + book.costs[symbol] / 10_000
         limit = tick(book.closes[symbol] * (1 + terms.room_pct / 100))
         money = min(equity * Decimal(str(share)), cash)
         shares = (money / (limit * cost)).to_integral_value(rounding=ROUND_DOWN)
@@ -121,6 +121,9 @@ def _targets(
         if rule.target_pct is None or symbol in set(leaving):
             continue
         price = tick(holding.average * (1 + Decimal(str(rule.target_pct)) / 100))
+        # The close may be past it already, and the gate lets no sale ask much less.
+        least = book.closes[symbol] * (1 - terms.room_pct / 100)
+        price = max(price, tick(least, ROUND_UP))
         old = resting.get(symbol)
         if old and (old.quantity, tick(old.price)) == (holding.quantity, price):
             continue
@@ -167,14 +170,13 @@ def backtest(
     bars: Bars,
     days: Mapping[date, Session],
     cash: Decimal,
-    cost_bps: Decimal,
     terms: Terms,
 ) -> DayBook:
     """A strategy over past sessions, through the loop's own decision and day book.
 
     It decides after the first session and has nothing to settle in it.
     """
-    book = DayBook(cash=cash, cost_bps=cost_bps)
+    book = DayBook(cash=cash)
     memory: tuple[str, ...] | None = None
     since: date | None = None
     for number, (day, session) in enumerate(sorted(days.items())):

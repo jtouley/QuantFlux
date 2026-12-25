@@ -49,9 +49,9 @@ def house(tmp_path, monkeypatch):
 
 def replay(house: House, name: str, days):
     """The same days through the backtest, on the whole build at once."""
-    write_market(house.lake, house.prices)
+    write_market(house.lake, house.prices, **house.breaks)
     rule = load_rule(house.folder.strategies / f"{name}.yaml").rule
-    prices = daybars.DayPrices(house.lake, NAMES, days[0], days[-1])
+    prices = daybars.DayPrices(house.lake, NAMES, days[0], days[-1], Decimal(5))
     over = {item.session: item for item in prices.over(days[0], days[-1])}
     room = OPEN_LIMITS.order.max_limit_distance_pct
     return dayrun.backtest(
@@ -59,7 +59,6 @@ def replay(house: House, name: str, days):
         load_bars(house.lake, set(NAMES)),
         over,
         Decimal(100000),
-        Decimal(10),
         dayrun.Terms(name, "loop-paper", room),
     )
 
@@ -107,6 +106,43 @@ def test_splits_dividends_and_a_stock_that_goes(house, kind) -> None:
     assert looped.marks == tested.marks
     assert "DUNE" not in looped.held
     assert looped.changes
+
+
+@pytest.mark.parametrize("kind", ["threshold", "hold"])
+def test_a_ticker_that_passes_to_another_company(house, kind) -> None:
+    prices, on = market(), DAYS[START + 12]
+    for day in DAYS[START + 12 :]:
+        bar = prices["BOLT"][day]
+        prices["BOLT"][day] = Bar(*(round(value / 20, 2) for value in bar[:4]))
+    rule = threshold(max_held=4)
+    if kind == "hold":
+        rule = {"kind": "hold", "symbols": ["ACME", "BOLT"]}
+    home, days = house(prices, swing=rule), DAYS[START:]
+    home.breaks["BOLT"] = on
+    for day in days:
+        (found,) = home.evening(day)
+        assert found.state in ("traded", "idle") and not found.refused, home.why()
+    looped, tested = book_of(home.ledger("swing")), replay(home, "swing", days)
+    assert trades(looped) == trades(tested) and looped.marks == tested.marks
+    if kind == "hold":
+        (left,) = [f for f in looped.fills if f.broker_order_id == "gone-BOLT"]
+        assert left.filled_at.date() == on and left.price > 20
+
+
+def test_a_target_passed_before_it_was_set_still_sells(house) -> None:
+    prices, day = market(move=0.001), DAYS[START]
+    flat = {on: Bar(50, 50, 50, 50) for on in DAYS}
+    flat[day] = Bar(50, 50, 40, 40)
+    flat |= {on: Bar(40, 60, 40, 60) for on in DAYS[START + 1 : START + 2]}
+    flat |= {on: Bar(58, 60, 57, 57) for on in DAYS[START + 2 :]}
+    prices["ACME"] = flat
+    home = house(
+        prices, swing=threshold(symbols=["ACME"], max_adds=0, add_fall_pct=None)
+    )
+    assert [found.refused for found in few(home, START, 3)] == [0, 0, 0]
+    bought, sold = book_of(home.ledger("swing")).fills
+    assert (bought.quantity, sold.quantity) == (-sold.quantity, -bought.quantity)
+    assert sold.filled_at.date() == DAYS[START + 2]
 
 
 def few(home: House, start: int, count: int) -> list:
@@ -227,11 +263,6 @@ def test_what_it_cannot_settle_it_does_not_guess(house) -> None:
     before = home.files("swing")
     assert home.run()[0].state == "halted"  # that evening's prices are not there
     assert "do not reach" in home.why()[0]
-    assert home.files("swing") == before
-    broken = DAYS[START + 3]
-    write_market(home.lake, home.prices, broken, ACME=broken)
-    assert home.run()[0].state == "halted"
-    assert home.why() == ["a stock it holds has a break in its prices"]
     assert home.files("swing") == before
 
 

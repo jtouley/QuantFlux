@@ -15,9 +15,9 @@ The rules are declared before the first trade and are the same for all:
   account keeps the same.
 
 Calibrated on the noise of 36 real strategies, 18 ranked and 18 threshold ones, over the
-380 sessions to 2026-12-24: 400 runs of two years each, with every true difference taken
-out. How often one strategy is called better by mistake at any look, against the index
-fund and against a threshold rule:
+380 sessions to 2026-12-24, each trade paying a flat 10 basis points: 400 runs of two
+years each, with every true difference taken out. How often one strategy is called
+better by mistake at any look, against the index fund and against a threshold rule:
 
     first look    40 (one look)    63         126        252 sessions
     at 95%        14%, 9%          18%, 12%   12%, 8%    9%, 6%

@@ -56,9 +56,8 @@ class Settings(Strict):
     """loop/settings.yaml: the owner's, private, the same for every strategy."""
 
     cash: Decimal = Field(gt=0)
-    # What each trade costs, in basis points of its value. The scorecard's flat 10,
-    # until the declared cost table is there.
-    cost_bps: Decimal = Field(default=Decimal(10), ge=0, le=1000)
+    # Paid on each side on top of the declared half-spread (`trading_costs`).
+    slippage_bps: Decimal = Field(default=Decimal(5), ge=5, le=1000)
 
 
 class Halt(ValueError):
@@ -128,7 +127,7 @@ class Account:
         if first is None:
             payload = {
                 "cash": str(self.settings.cash),
-                "cost_bps": str(self.settings.cost_bps),
+                "slippage_bps": str(self.settings.slippage_bps),
                 "strategy_id": self.rule.id,
                 "strategy_sha256": self.rule.sha256,
                 "session": day.isoformat(),
@@ -144,6 +143,11 @@ class Account:
         (opening,) = self.ledger.events("opening")
         return date.fromisoformat(opening["payload"]["session"])
 
+    def prices(self, names: set[str], first: date, last: date) -> DayPrices:
+        (opening,) = self.ledger.events("opening")
+        slippage = Decimal(opening["payload"]["slippage_bps"])
+        return DayPrices(self.folder.lake, names, first, last, slippage)
+
     # Settling -----------------------------------------------------------------
 
     def settle(self, last: date) -> int:
@@ -155,8 +159,7 @@ class Account:
         if not due:
             return 0
         known = {item.symbol for item in book.orders.values()} | book.held.keys()
-        first = min(due[0], book.last.session) if book.last else due[0]
-        prices = DayPrices(self.folder.lake, known, first, last)
+        prices = self.prices(known, due[0], last)
         if prices.newest is None or prices.newest < last:
             raise Halt(f"the prices do not reach {last} yet")
         for day in due:
@@ -166,11 +169,6 @@ class Account:
 
     def _settle(self, book: DayBook, day: date, prices: DayPrices) -> None:
         names = book.held.keys() | {item.symbol for item in book.open()}
-        traded = prices.bars.get(day, {})
-        for name in sorted(book.held.keys() & traded.keys()):
-            before = book.last and prices.series.get((book.last.session, name))
-            if before is not None and before != prices.series[day, name]:
-                raise Halt("a stock it holds has a break in its prices")
         session = prices.session(day, names)
         payload = session.model_dump(mode="json")
         self.ledger.append(
@@ -325,9 +323,9 @@ class Desk:
 
     def price(self, names: Iterable[str]) -> None:
         names = set(names)
-        prices = DayPrices(self.account.folder.lake, names, self.day, self.day)
+        prices = self.account.prices(names, self.day, self.day)
         for name, bar in prices.bars.get(self.day, {}).items():
-            self.broker.price(name, bar.close)
+            self.broker.price(name, bar)
 
 
 def last_closed(now: datetime) -> date:

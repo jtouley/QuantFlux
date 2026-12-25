@@ -846,7 +846,9 @@ and no language model runs in it. It reaches no broker.
 **What fills.** An order written to the ledger before a session opens can fill in it, and
 one written later never does. Entries are limits, one session long. At the open come the
 sales, then stops and targets the open has already passed, at the open's price. During the
-day a stop comes before a target when both were touched. Every fill pays `cost_bps`.
+day a stop comes before a target when both were touched. Every fill pays the half-spread the declared
+table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
+`slippage_bps`. A stock whose cost is not known is never bought.
 A swap sells one day and buys the next, because the gate counts only cash held now. A
 target works from the session after its entry on.
 
@@ -855,10 +857,11 @@ with, every order, and every session with the prices it was settled at. Any mach
 the same account, and a price the vendor corrects later changes nothing that happened. A
 second run in one evening changes nothing. An evening nobody ran is settled later, takes
 no decision, and is counted. Splits and dividends are followed. A held stock without a
-price for five sessions is sold at its last close, as in the backtester.
+price for five sessions is sold at its last close, as in the backtester. So
+is one whose ticker passed to another company.
 
 **When it stops.** A strategy halts, and no other does, when its file has changed (give
-the new one an ID of its own), a held stock's prices have a break, the prices do not reach
+the new one an ID of its own), the prices do not reach
 the last close, or its orders and fills disagree. It is `locked` when your drawdown limit
 has set its kill switch. Entries wait when `get_regime` has no reading.
 

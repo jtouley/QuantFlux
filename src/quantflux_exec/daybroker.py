@@ -25,7 +25,7 @@ from quantflux_exec.broker import (
     OrderRecord,
     OrderRefused,
 )
-from quantflux_exec.daybook import DayBook, Sent, Session, rebuild, stop_id
+from quantflux_exec.daybook import DayBar, DayBook, Sent, Session, rebuild, stop_id
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
     Borrow,
@@ -46,7 +46,6 @@ class Opening:
             raise BrokerError(f"The ledger holds {len(events)} openings, and needs one")
         self.payload: dict[str, Any] = events[0]["payload"]
         self.cash = Decimal(self.payload["cash"])
-        self.cost_bps = Decimal(self.payload["cost_bps"])
 
 
 def recorded_sessions(ledger: Ledger) -> list[Session]:
@@ -95,7 +94,6 @@ def book_of(ledger: Ledger) -> DayBook:
     opening = Opening(ledger)
     return rebuild(
         opening.cash,
-        opening.cost_bps,
         recorded_orders(ledger),
         recorded_cancels(ledger),
         recorded_sessions(ledger),
@@ -130,11 +128,14 @@ class DayBroker:
     def _committed(self) -> dict[str, tuple[Decimal, Decimal]]:
         """Shares and money of entries that wait for the open, by stock."""
         found: dict[str, tuple[Decimal, Decimal]] = {}
+        if not self.committed_counts:
+            return found
         for item in self.book_now.open("entry"):
             shares, money = found.get(item.symbol, (Decimal(0), Decimal(0)))
-            pays = item.quantity * item.price * (1 + self.book_now.cost_bps / 10_000)
+            cost = self.book_now.costs[item.symbol]
+            pays = item.quantity * item.price * (1 + cost / 10_000)
             found[item.symbol] = (shares + item.quantity, money + pays)
-        return found if self.committed_counts else {}
+        return found
 
     def book(self, account_alias: str, today: date) -> Book:
         now = self.book_now
@@ -165,10 +166,14 @@ class DayBroker:
             positions=tuple(positions),
         )
 
-    def price(self, symbol: str, close: Decimal) -> None:
-        """The last close of a stock that is not held."""
-        if symbol not in self.book_now.held:
-            self.book_now.closes[symbol] = close
+    def price(self, symbol: str, bar: DayBar) -> None:
+        """The last close and cost of a stock that is not held."""
+        if symbol in self.book_now.held:
+            return
+        self.book_now.closes[symbol] = bar.close
+        self.book_now.costs.pop(symbol, None)
+        if bar.next_cost_bps is not None:
+            self.book_now.costs[symbol] = bar.next_cost_bps
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]:
         last = self.book_now.last
@@ -229,6 +234,8 @@ class DayBroker:
             return "This account trades single stocks and ETFs only."
         if order.purpose == "entry" and order.legs[0].side != "buy":
             return "This account does not sell short."
+        if order.purpose == "entry" and order.underlying not in self.book_now.costs:
+            return "What it costs to trade this stock is not known."
         return None
 
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:

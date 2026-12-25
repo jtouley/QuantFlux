@@ -24,7 +24,12 @@ from typing import Any, Literal, NamedTuple, Protocol
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from quantflux_research.backtest import Research, load_strategy, signal_targets
+from quantflux_research.backtest import (
+    Research,
+    load_strategy,
+    signal_targets,
+    tradable,
+)
 from quantflux_research.calendar import sessions
 from quantflux_research.features import Bars, FeatureContext
 
@@ -66,6 +71,11 @@ class Plan(NamedTuple):
     # Shares of the account to put into each stock, best first.
     buy: tuple[tuple[str, float], ...]
     memory: tuple[str, ...]
+
+
+def _tradable(view: View, symbol: str) -> bool:
+    """Whether it traded that day, and what a trade in it costs is known."""
+    return symbol in view.closes and tradable(view.bars.on(symbol, view.day))
 
 
 def rotate(
@@ -135,7 +145,11 @@ class Ranked:
         if self._due(view):
             context = FeatureContext(bars=view.bars, lake=None)
             targets = signal_targets(
-                view.bars, self.symbols, self.research.signal, context
+                view.bars,
+                self.symbols,
+                self.research.signal,
+                context,
+                known_cost_only=True,
             )
             wanted = tuple(targets(view.day))
         else:
@@ -183,7 +197,7 @@ class Threshold(Strict):
         return len(sessions(held.opened_on, view.day)) >= self.max_days
 
     def _adds(self, view: View, symbol: str, held: Held) -> bool:
-        if held.entries > self.max_adds or symbol not in view.closes:
+        if held.entries > self.max_adds or not _tradable(view, symbol):
             return False
         return view.closes[symbol] <= held.last_entry * (1 - self.add_fall_pct / 100)
 
@@ -198,7 +212,7 @@ class Threshold(Strict):
         fallen = [
             name
             for name, fall in falls.items()
-            if fall is not None and fall >= self.fall_pct and name in view.closes
+            if fall is not None and fall >= self.fall_pct and _tradable(view, name)
         ]
         # The deepest fall first, and by name where two are alike.
         fallen.sort(key=lambda name: (-falls[name], name))

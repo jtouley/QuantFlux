@@ -66,7 +66,7 @@ def _sql(value: object) -> str:
 
 TABLES = {
     "marts.fct_daily_bars": "symbol VARCHAR, day DATE, close DOUBLE, "
-    "raw_close DOUBLE, half_spread_bps DOUBLE, series_start DATE",
+    "raw_close DOUBLE, dollar_volume_63 DOUBLE, series_start DATE",
     "staging.stg_massive_daily_bars": "symbol VARCHAR, bar_start_ms BIGINT, "
     "open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE",
     "intermediate.int_split_events": "symbol VARCHAR, day DATE, split_ratio DOUBLE",
@@ -80,10 +80,12 @@ def _rows(name: str, bars: dict[date, Bar], through: date, since: date | None):
     for day, bar in bars.items():
         if day > through:
             continue
+        # Each stock costs something else, and a little more as time passes.
+        volume = 1e6 * (1 + NAMES.index(name)) * (100 - DAYS.index(day))
         start = since if since and day >= since else FIRST
         midnight = datetime.combine(day, time(0), EXCHANGE)
         ms = int(midnight.timestamp() * 1000)
-        yield 0, (name, day, index[day], bar.close, 1.0, start)
+        yield 0, (name, day, index[day], bar.close, volume, start)
         yield 1, (name, ms, bar.open, bar.high, bar.low, bar.close)
         if bar.split != 1:
             yield 2, (name, day, bar.split)
@@ -189,7 +191,7 @@ class House:
         self.lake, self.prices, self.clock = lake, prices, Clock()
         self.folder = loop.Folder(lake)
         self.folder.strategies.mkdir(parents=True)
-        settings = {"account": {"cash": 100000, "cost_bps": 10}}
+        settings = {"account": {"cash": 100000, "slippage_bps": 5}}
         (self.folder.owner / "settings.yaml").write_text(yaml.safe_dump(settings))
         self.limits(OPEN_LIMITS)
         for name, research in rules.items():
@@ -197,6 +199,7 @@ class House:
         self.regime = "calm"
         monkeypatch.setattr(loop, "query_regime", self._regime)
         self.dropped: dict[str, str] = {}
+        self.breaks: dict[str, date] = {}
 
     def limits(self, limits) -> None:
         (self.folder.owner / "risk.yaml").write_text(limits.model_dump_json())
@@ -230,7 +233,7 @@ class House:
 
     def evening(self, day: date, build: bool = True) -> list[loop.Outcome]:
         if build:
-            write_market(self.lake, self.prices, day)
+            write_market(self.lake, self.prices, day, **self.breaks)
         self.at(day)
         return self.run()
 
