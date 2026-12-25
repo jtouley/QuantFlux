@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_daily_index
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: symbol
     data_type: varchar
@@ -37,6 +37,16 @@ models:
   - name: close
     data_type: double
     description: Last trade price, unadjusted.
+    data_tests:
+    - not_null
+  - name: high
+    data_type: double
+    description: Highest trade price, unadjusted.
+    data_tests:
+    - not_null
+  - name: low
+    data_type: double
+    description: Lowest trade price, unadjusted.
     data_tests:
     - not_null
   - name: total_return
