@@ -336,9 +336,8 @@ def simulate(
             pending = None
         final = index == len(calendar) - 1
         if final and close_out:
-            for symbol, position in list(positions.items()):
-                if position.value:
-                    trade(symbol, -position.value, day)
+            for symbol in [name for name, held in positions.items() if held.value]:
+                trade(symbol, -positions[symbol].value, day)
         if final or calendar[index + 1].year != day.year:
             owed = ledger.tax(taxes)
             cash -= owed

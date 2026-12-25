@@ -19,7 +19,7 @@ Alpaca's prices, which are not for a model.
 from collections.abc import Iterable, Mapping, Set
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import duckdb
 
@@ -205,6 +205,58 @@ def _verdict(failures: list[str], missing: list[str]) -> Verdict:
     return "not yet" if missing else "passed"
 
 
+class _Tracked(NamedTuple):
+    """The days since the first fill, and how they compare with the backtest."""
+
+    days: list[date]
+    covered: list[date]
+    comparison: Comparison | None
+    failures: list[str]
+    missing: list[str]
+
+
+def _unread(
+    evidence: Evidence, closed: datetime, closes: Mapping[date, float]
+) -> list[str]:
+    """Whether the last session went by with nobody looking after it."""
+    if evidence.last_reconciled is None or evidence.last_reconciled < closed:
+        return [f"nothing was reconciled since the {closed.date()} close"]
+    if closed.date() not in closes:
+        return [f"the {closed.date()} close is not recorded yet"]
+    return []
+
+
+def _tracked(
+    lake: Path, strategy: StrategyFile, sha: str, evidence: Evidence, closed: datetime
+) -> _Tracked:
+    first_fill = evidence.trades[0].filled_at
+    traded = {trade.instrument for trade in evidence.trades}
+    days = sessions(new_york_day(first_fill), closed.date())
+    closes, missing = closes_of(evidence.readings, first_fill)
+    covered = _covered(evidence, days, closes)
+    unread = _unread(evidence, closed, closes)
+    if missing:
+        return _Tracked(days, covered, None, [], missing + unread)
+    comparison, missing = _compared(lake, strategy, sha, closes, traded)
+    missing += unread
+    if comparison is None:
+        return _Tracked(days, covered, None, [], missing)
+    covered = [day for day in covered if day <= comparison.end]
+    if comparison.end < max(closes):
+        missing.append(
+            f"prices reach {comparison.end} only, and the account's closes "
+            f"{max(closes)}"
+        )
+    failures: list[str] = []
+    if len(covered) >= DAYS_NEEDED:
+        end = covered[DAYS_NEEDED - 1]
+        failures, problems = _judged(
+            lake, strategy, sha, closes, traded, end, comparison
+        )
+        missing += problems
+    return _Tracked(days, covered, comparison, failures, missing)
+
+
 def scorecard(
     lake: Path,
     ledger: Ledger,
@@ -225,33 +277,10 @@ def scorecard(
     if not evidence.trades:
         missing.append("no order has filled, so no trading day counts yet")
     else:
-        first_fill = evidence.trades[0].filled_at
-        traded = {trade.instrument for trade in evidence.trades}
-        closed = last_close(now)
-        days = sessions(new_york_day(first_fill), closed.date())
-        closes, problems = closes_of(evidence.readings, first_fill)
-        missing += problems
-        if evidence.last_reconciled is None or evidence.last_reconciled < closed:
-            missing.append(f"nothing was reconciled since the {closed.date()} close")
-        elif closed.date() not in closes:
-            missing.append(f"the {closed.date()} close is not recorded yet")
-        if not problems:
-            comparison, problems = _compared(lake, strategy, sha, closes, traded)
-            missing += problems
-        covered = _covered(evidence, days, closes)
-        if comparison is not None:
-            covered = [day for day in covered if day <= comparison.end]
-            if comparison.end < max(closes):
-                missing.append(
-                    f"prices reach {comparison.end} only, and the account's closes "
-                    f"{max(closes)}"
-                )
-            if len(covered) >= DAYS_NEEDED:
-                end = covered[DAYS_NEEDED - 1]
-                judged, problems = _judged(
-                    lake, strategy, sha, closes, traded, end, comparison
-                )
-                missing += problems
+        found = _tracked(lake, strategy, sha, evidence, last_close(now))
+        missing += found.missing
+        covered, days = found.covered, found.days
+        comparison, judged = found.comparison, found.failures
     if len(covered) < DAYS_NEEDED:
         missing.append(f"{len(covered)} of {DAYS_NEEDED} trading days are covered")
     failures += judged
