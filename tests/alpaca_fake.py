@@ -240,6 +240,7 @@ class FakeAlpaca(httpx.BaseTransport):
             "fractionable": True,
             "shortable": True,
             "borrow_status": "easy_to_borrow",
+            "name": "Synthetic Company Inc. Common Stock",
         }
         return httpx.Response(200, json=item | self.asset_changes)
 

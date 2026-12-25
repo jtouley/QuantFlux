@@ -233,6 +233,11 @@ class Broker(OrderHistory, Protocol):
 
     def borrow(self, symbol: str) -> Borrow | None: ...
 
+    def leverage(self, symbol: str) -> Decimal | None:
+        """How many times a fund moves what it follows, 1 for any other stock. None
+        when it is not known."""
+        ...
+
     def day_trades_5d(self, today: date) -> int: ...
 
     def loss_sales(self, since: date) -> tuple[LossSale, ...]: ...
@@ -307,6 +312,7 @@ class SimBroker:
         cash: Decimal,
         quotes: dict[str, Quote] | None = None,
         borrow: dict[str, Borrow] | None = None,
+        leverage: dict[str, Decimal] | None = None,
         name: BrokerName = "alpaca",
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         history_dir: Path | None = None,
@@ -318,6 +324,7 @@ class SimBroker:
         self.day = clock().astimezone(EXCHANGE_TIME).date()
         self.market = dict(quotes or {})
         self.borrowable = dict(borrow or {})
+        self.multiples = dict(leverage or {})
         self.holdings: dict[str, _Holding] = {}
         self.open_orders: dict[str, Order] = {}
         self.protective: set[str] = set()
@@ -349,6 +356,7 @@ class SimBroker:
                 key: Borrow.model_validate(b)
                 for key, b in state.get("borrow", {}).items()
             },
+            {key: Decimal(value) for key, value in state.get("leverage", {}).items()},
             history_dir=history_dir,
         )
 
@@ -465,6 +473,9 @@ class SimBroker:
 
     def borrow(self, symbol: str) -> Borrow | None:
         return self.borrowable.get(symbol)
+
+    def leverage(self, symbol: str) -> Decimal | None:
+        return self.multiples.get(symbol, Decimal(1))
 
     def day_trades_5d(self, today: date) -> int:
         return sum(0 <= (today - day).days <= 6 for day in self.day_trades)

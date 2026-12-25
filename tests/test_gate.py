@@ -60,7 +60,7 @@ def test_a_plain_entry_passes_every_check() -> None:
     checks = gate.run_gate(order(), context())
     assert [check.name for check in checks if check.status != "pass"] == []
     assert gate.passed(checks)
-    assert len({check.name for check in checks}) == len(gate.CHECKS) == 21
+    assert len({check.name for check in checks}) == len(gate.CHECKS) == 22
 
 
 def test_one_failure_fails_the_gate() -> None:

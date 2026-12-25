@@ -168,6 +168,8 @@ class Asset(Shape):
     shortable: StrictBool
     # Alpaca leaves it out for anything that is not a US stock.
     borrow_status: str | None = None
+    # Its listing name, which says how leveraged a fund is.
+    name: str | None = None
 
 
 class MarketClock(Shape):

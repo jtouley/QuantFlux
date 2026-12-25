@@ -64,6 +64,7 @@ from quantflux_exec.broker import (
     OrderRefused,
     OrderStatus,
 )
+from quantflux_exec.leverage import stated_multiple
 from quantflux_exec.models import (
     EXCHANGE_TIME,
     Alias,
@@ -430,6 +431,7 @@ class AlpacaPaperBroker:
         self._prices = Line(DATA_HOST, {"GET"}, credentials)
         self._alias = account_alias
         self._clock = clock
+        self._multiples: dict[tuple[str, date], Decimal | None] = {}
         self._identity: tuple[str, str] | None = None
         self._kill_switch_on: Callable[[], bool] = lambda: False
         # Shares each order had filled when it was last read.
@@ -769,6 +771,15 @@ class AlpacaPaperBroker:
             shortable=asset.shortable,
             easy_to_borrow=asset.borrow_status == "easy_to_borrow",
         )
+
+    @_sealed
+    def leverage(self, symbol: str) -> Decimal | None:
+        """From the name Alpaca lists it under, looked up once a day."""
+        key = (symbol, self._clock().astimezone(EXCHANGE_TIME).date())
+        if key not in self._multiples:
+            asset = self._asset(symbol) if SYMBOL.fullmatch(symbol) else None
+            self._multiples[key] = stated_multiple(asset.name if asset else None)
+        return self._multiples[key]
 
     @_sealed
     def day_trades_5d(self, today: date) -> int:

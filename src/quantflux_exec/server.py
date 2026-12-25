@@ -101,6 +101,7 @@ PRICE_FREE_CHECKS = frozenset(
         "account",
         "closes_position",
         "instrument",
+        "leverage",
         "options_defined_risk",
         "cooldown",
         "stoploss_guard",
@@ -475,6 +476,22 @@ class Gateway:
         except (ArithmeticError, KeyError, TypeError, ValueError):
             return dict.fromkeys(("last_exits", "stop_outs", "reconciliation"))
 
+    def _leverage(self, order: Order, portfolio: Portfolio) -> dict[str, Decimal]:
+        """How leveraged each fund in play is. Nothing is asked for a closing order."""
+        if order.purpose != "entry":
+            return {}
+        kinds = {p.underlying: p.asset_class for p in portfolio.positions}
+        kinds[order.underlying] = order.legs[0].asset_class
+        found = {}
+        for symbol, kind in sorted(kinds.items()):
+            if kind == "crypto":
+                found[symbol] = Decimal(1)
+                continue
+            known = [broker.leverage(symbol) for broker in self.brokers.values()]
+            if any(known):
+                found[symbol] = max(filter(None, known))
+        return found
+
     def _context(self, order: Order, result_ids: list[str]) -> GateContext:
         now = self.clock()
         today = now.astimezone(EXCHANGE_TIME).date()
@@ -515,6 +532,7 @@ class Gateway:
             portfolio=portfolio,
             quotes=quotes,
             borrow=borrow,
+            leverage=self._leverage(order, portfolio),
             regime=self._regime(result_ids),
             orders_today=len(placed_today),
             day_trades_5d={

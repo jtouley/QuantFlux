@@ -612,7 +612,9 @@ real paper account can prove.
 4. Set your own limits in `config/risk.yaml`. The template's zeros refuse every
    order. For long stock the ones that matter are `mode: paper`, the `alpaca` alias
    (one new alias for each paper account), `margin.max_gross_exposure_ratio`,
-   `position_max_per_underlying_pct`, `order.llm_orders_per_day`, the loss limits,
+   `position_max_per_underlying_pct` (a 3x fund counts three times against both, by
+   the name Alpaca lists it under; `leverage` holds your word where a name does not
+   say), `order.llm_orders_per_day`, the loss limits,
    `freshness.llm_quote_seconds` and `day_trades`. Alpaca no longer counts day
    trades, so whether to add it to `exempt_brokers` is yours to decide.
 5. Register at least one strategy with `stock` and its symbols in `strategies/`.
