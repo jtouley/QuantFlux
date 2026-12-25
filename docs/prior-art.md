@@ -168,9 +168,9 @@ general terms. But the API may be used only with a credential FINRA issues
 Next step: the owner opens a free individual account, then a connector goes
 through the API only, never the files.
 
-## What a trade costs: a proposal
+## What a trade costs
 
-Measured 2026-12-25: `half_spread_bps` has a median of 12 to 18 basis points in every size group, from stocks trading
+Measured 2026-12-25: `half_spread_bps`, the Abdi-Ranaldo estimate the price table once held, had a median of 12 to 18 basis points in every size group, from stocks trading
 over $1bn a day to those under $200,000. Its rank correlation across symbols is 0.93 with volatility and -0.01 with
 dollar volume. A simulated price with no spread at all, moving 1% to 3% a day, gives a mean of 12 to 33 and zero on half
 the days. Over 21 bars the estimate is noise around volatility, so no filter mends it.
@@ -189,15 +189,14 @@ effective spread, in basis points, as the range over the five price groups:
 | $1bn to $2bn | $5.3m to $10.3m | 4 to 10 | 4 to 12 |
 | $2bn to $5bn | $13.6m to $20.6m | 2 to 11 | 3 to 11 |
 
-**Proposal.** A declared table of half-spread by trailing median dollar volume, read from these figures, never below half
-a cent over the price (half the one-cent tick). Three columns, set before any result is seen: low (the median of the
-least costly price group), middle (the mean of the middle one), high (twice the middle). It is an assumption, labelled so in every report, and a
-strategy passes only if it passes under the high one.
+**Adopted.** `control_plane/trading_costs.yaml` declares a half-spread by trailing median dollar volume from these figures,
+never below half a cent over the price (half the one-cent tick), at three levels fixed before any strategy was run under
+them: low (the median of the least costly price group), middle (the mean of the $10.00 to $19.99 group) and high (twice
+the middle). Results are judged under high unless the owner changes it. The estimate's column was removed.
 
-Its limits: the figures are from 2013, for US companies of $2 a share or more and up to $5bn, so not for funds or the
-largest stocks, where the tick floor would stand alone; they hold for small orders; and a dollar of volume then is not a
-dollar now. A measured source exists in the monthly Rule 605 reports, which give effective spreads per stock, but each
-market center publishes its own and each site's terms need a review first.
+Its limits are listed in the file: nothing measured above $5bn of market value, where the top row is kept, nor for
+funds; 2013 figures; small orders. A measured source exists in the monthly Rule 605 reports, which give effective
+spreads per stock, but each market center publishes its own and each site's terms need a review first.
 
 ## Longer price history waits for the owner
 

@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_daily_bars
-    contract_version: 1.4.1
+    contract_version: 2.0.0
   columns:
   - name: symbol
     data_type: varchar
@@ -49,18 +49,36 @@ models:
     description: Shares traded.
     data_tests:
     - not_null
-  - name: half_spread_bps
+  - name: dollar_volume_63
     data_type: double
-    description: NOT a usable cost. Half the Abdi-Ranaldo spread estimate in basis points, from the last
-      21 bars' spread terms, floored at zero. It follows volatility (rank correlation 0.93 across 5,003
-      symbols trading over $2m a day) and not liquidity (-0.01 with dollar volume), and a simulated price
-      with no spread at all gives the same values (measured 2026-12-25; docs/prior-art.md proposes a replacement);
-      null before a series' second bar.
+    description: Median of traded price times shares over the last 63 bars of the series, this day's included;
+      null until the series has 63. The trading-cost table (control_plane/trading_costs.yaml) and the
+      liquid universe of quantflux-evaluate read the same measure.
     data_tests:
     - value_between:
         arguments:
           minimum: 0.0
           maximum: null
+  - name: volatility_63
+    data_type: double
+    description: Sample standard deviation of the last 63 daily total returns of the series, times the
+      square root of 252; null until there are 63. features.py's volatility with 63 days is its negative,
+      so that quiet names rank high.
+    data_tests:
+    - value_between:
+        arguments:
+          minimum: 0.0
+          maximum: null
+  - name: distance_from_high_252
+    data_type: double
+    description: 'The total-return index over its highest close of the last 252 bars of the series, this
+      day''s included: 1 at a new high; null until the series has 252. The same as features.py''s distance_from_high
+      with 252 days.'
+    data_tests:
+    - value_between:
+        arguments:
+          minimum: 0.0
+          maximum: 1.0
   - name: available_at
     data_type: timestamp with time zone
     description: When the bar is final, 4 pm New York time on its day.

@@ -1,0 +1,32 @@
+# What a backtest charges for crossing the spread (trading_costs.py): a declared ASSUMPTION, never a measurement.
+# Daily bars do not show a spread, so the figures are an SEC staff paper's, for 2013.
+source:
+  title: A characterization of market quality for small capitalization US equities (Charles Collver, September 2014)
+  url: https://www.sec.gov/files/marketstructure/research/small_cap_liquidity.pdf
+  tables: Table 4 (relative effective spread, median and mean) and Table 5 (median daily dollar volume)
+  terms: "sec.gov: information on the site may be copied or further distributed without the SEC's permission."
+  reviewed: 2026-12-25
+# Which of the three a result is judged under. It is the owner's policy: every report shows all three, and no
+# strategy may be run to choose between them.
+judge_under: high
+# The paper groups stocks by market value and by five price ranges. Per market-value group, in basis points, half of
+# the relative effective spread (which the paper defines as twice the distance from the midpoint):
+#   low     the median of the least costly price range
+#   middle  the mean of the $10.00 to $19.99 range
+#   high    twice the middle
+# These rules were fixed before any strategy was run under them. A group's figures apply from the smallest median
+# dollar volume a day among its price ranges, so a stock between two groups pays the dearer one's.
+half_spread_bps:
+  - {from_dollar_volume: 13559000, low: 2.25, middle: 3.70, high: 7.40}    # $2bn to $5bn
+  - {from_dollar_volume: 5258000, low: 3.60, middle: 4.40, high: 8.80}     # $1bn to $2bn
+  - {from_dollar_volume: 1696000, low: 4.95, middle: 6.95, high: 13.90}    # $500m to $1bn
+  - {from_dollar_volume: 573000, low: 8.35, middle: 13.35, high: 26.70}    # $250m to $500m
+  - {from_dollar_volume: 178000, low: 17.95, middle: 31.25, high: 62.50}   # $100m to $250m
+  - {from_dollar_volume: 0, low: 49.60, middle: 74.95, high: 149.90}       # under $100m
+# Half of the one-cent tick, in dollars: no half-spread is less than this over the price.
+floor_dollars: 0.005
+limits:
+  - The paper measured nothing above $5bn of market value. Larger stocks keep the top row, which probably charges them too much; a lower guess would flatter results.
+  - It covers US companies at $2 a share or more. Funds, foreign companies and cheaper stocks are charged by the same table without evidence.
+  - The figures are for 2013, and a dollar of volume then is not a dollar now. The spread is for small orders, with no market impact.
+  - In the two top rows the paper's mean for $2.00 to $5.99 stocks (11 to 12 basis points) is above high, and only the floor covers it, up to about $4.50 a share.

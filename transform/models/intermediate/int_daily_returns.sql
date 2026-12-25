@@ -5,6 +5,5 @@ select
   CAST(src."close" AS DOUBLE) AS "close",
   CAST(src."volume" AS DOUBLE) AS "volume",
   CAST((max(case when src.starts_series then src.day end) over (partition by src.symbol order by src.day rows between unbounded preceding and current row)) AS DATE) AS "series_start",
-  CAST((case when not src.starts_series then (src.close * coalesce(src.split_ratio, src.declared_ratio, 1) + coalesce(src.dividend, src.declared_cash, 0)) / lag(src.close) over (partition by symbol order by day) - 1 end) AS DOUBLE) AS "total_return",
-  CAST((case when not src.starts_series then 4 * (ln(lag(src.close) over (partition by symbol order by day)) - (ln(lag(src.high) over (partition by symbol order by day)) + ln(lag(src.low) over (partition by symbol order by day))) / 2) * (ln(lag(src.close) over (partition by symbol order by day)) - ln(coalesce(src.split_ratio, src.declared_ratio, 1)) - (ln(src.high) + ln(src.low)) / 2) end) AS DOUBLE) AS "chl_term"
+  CAST((case when not src.starts_series then (src.close * coalesce(src.split_ratio, src.declared_ratio, 1) + coalesce(src.dividend, src.declared_cash, 0)) / lag(src.close) over (partition by symbol order by day) - 1 end) AS DOUBLE) AS "total_return"
 from {{ ref('int_daily_bar_events') }} AS src

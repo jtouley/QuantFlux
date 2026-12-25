@@ -271,11 +271,12 @@ uv run --locked --no-editable quantflux-build
   return as (close x split ratio + dividend) / previous close - 1, using only
   corporate actions on or before that day, and compounds them into an index:
   `close` in the mart is that index, `raw_close` the traded price.
-- `half_spread_bps` is the Abdi-Ranaldo close-high-low estimate over the last
-  21 bars, floored at zero, and it does not measure the spread: it follows
-  volatility, not liquidity. The backtester still charges it on top of its 5 bps
-  minimum slippage, and says so next to every net result, until it is replaced
-  (`docs/prior-art.md`, "What a trade costs").
+- `dollar_volume_63`, `volatility_63` and `distance_from_high_252` look back over
+  the bars of the stock's own series and are null until it has them all. They
+  equal the backtester's features of the same name, and `screen_stocks` reads them.
+- No column says what trading costs, because daily bars do not show it. An
+  Abdi-Ranaldo column once did and was removed: it followed volatility, not
+  liquidity.
 - A stock often has no trade on the day it splits or goes ex-dividend. The split
   or dividend then counts in its next bar.
 - A return across more than 21 sessions without a bar is not known, because the
@@ -437,7 +438,7 @@ Price features: `momentum`, `reversal` (the negative of the last `days` return),
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the
 `research` section of `strategies/<id>.yaml` (see
 `examples/strategy.example.yaml`). Decisions use point-in-time features at a
-day's close and fill at the next close, paying the half-spread plus at least
+day's close and fill at the next close, paying a half-spread plus at least
 5 bps per side. Realized gains are taxed yearly by holding period, and both the
 strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
 
@@ -446,6 +447,13 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   drops that many trading days from the end of the history each choice is made
   on, so returns still correlated with the scored window do not pick the
   variant. The default, 0, drops none.
+- The half-spread is an assumption, never a measurement: a table by median dollar
+  volume from an SEC staff paper on 2013 (`control_plane/trading_costs.yaml`),
+  never under half a cent over the price. It has a low, a middle and a high level.
+  Results are judged under the one `judge_under` names, high by default, which is
+  the owner's policy, and every report gives all three. A stock with no trailing
+  dollar volume has no known cost, so it is never picked or bought. The benchmark
+  needs one too, so a window starts at least 63 bars into the price history.
 - Scores carry 95% paired block-bootstrap intervals, and the Sharpe ratio is
   deflated for every variant ever run for the strategy, and for every other
   strategy's variants run on overlapping dates (recorded in

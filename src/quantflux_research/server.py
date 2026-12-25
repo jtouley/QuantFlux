@@ -326,7 +326,7 @@ def create_server(root: Path | None = None) -> FastMCP:
     ) -> BacktestReport:
         """Run a registered strategy over its train or validation window.
 
-        Net of half-spread plus slippage and taxes, against buy-and-hold of the
+        Net of an assumed half-spread, slippage and taxes, against buy-and-hold of the
         strategy's benchmark, with block-bootstrap intervals and a Sharpe ratio
         deflated for every variant ever run. The sealed window is never run
         here: the owner freezes the strategy and scores it once from the CLI.
