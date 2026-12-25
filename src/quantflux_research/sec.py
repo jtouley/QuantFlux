@@ -2,23 +2,15 @@
 
 import json
 import re
-from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Literal
 
+from covenant.lake.sources import AdapterType, Context, Get, Request, Scope, register
+from covenant.lake.store import RawFetch, RawPayload, new_version, save_manifest
+from covenant.project import Strict
 from pydantic import HttpUrl
 
-from quantflux_research.registry import (
-    AdapterType,
-    Get,
-    Request,
-    Scope,
-    Source,
-    Strict,
-    register,
-)
-from quantflux_research.store import RawFetch, RawPayload, Snapshot, save_snapshot
+from quantflux_research.store import Snapshot
 
 _CONTACT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 
@@ -44,15 +36,15 @@ class HttpsJsonConfig(Strict):
     document: Literal["companyfacts", "submissions"]
 
 
-def sec_request(source: Source, env: Mapping[str, str]) -> Request:
-    user_agent = env.get("QUANTFLUX_SEC_USER_AGENT", "")
+def sec_request(context: Context) -> Request:
+    user_agent = context.env.get("QUANTFLUX_SEC_USER_AGENT", "")
     check_user_agent(user_agent)
     return Request(headers={"User-Agent": user_agent, "Accept-Encoding": "identity"})
 
 
-def _jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+def _jobs(context: Context, asked: Any) -> list[Scope]:
     if not asked.items:
-        raise ValueError(f"{source.id} needs one or more CIKs")
+        raise ValueError(f"{context.source.id} needs one or more CIKs")
     return [{"cik": normalize_cik(cik)} for cik in asked.items]
 
 
@@ -81,23 +73,22 @@ def _archive_names(payload: dict, cik: str) -> list[str]:
     return filenames
 
 
-def _pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+def _pages(context: Context, scope: Scope, get: Get) -> list[RawFetch]:
     """The document, then each older archive a Submissions document lists."""
     cik = normalize_cik(scope["cik"])
+    source = context.source
     fetches = [get(source.endpoint_template.format(cik=cik))]
-    if source.source.document == "submissions":
+    if context.config.document == "submissions":
         for name in _archive_names(_object(fetches[0].content), cik):
             fetches.append(get(f"https://{source.host}/submissions/{name}"))
     return fetches
 
 
-def _accept(
-    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
-) -> Snapshot:
+def _accept(context: Context, scope: Scope, fetches: list[RawFetch]) -> Snapshot:
     cik = normalize_cik(scope["cik"])
     main, older = fetches[0], fetches[1:]
     payload = _object(main.content)
-    if source.source.document == "companyfacts":
+    if context.config.document == "companyfacts":
         if type(payload.get("cik")) is not int or payload["cik"] != int(cik):
             raise ValueError("SEC Company Facts response has the wrong CIK")
         if not isinstance(payload.get("facts"), dict):
@@ -117,15 +108,17 @@ def _accept(
         )
         for f in older
     )
-    return save_snapshot(
-        root,
-        cik,
-        HttpUrl(main.url),
-        main.retrieved_at,
-        main.content,
-        source_id=source.id,
+    if main.retrieved_at.utcoffset() is None:
+        raise ValueError("Retrieval timestamp requires a timezone")
+    snapshot = Snapshot(
+        cik=cik,
+        source_url=HttpUrl(main.url),
+        retrieved_at=main.retrieved_at.astimezone(UTC),
+        raw_sha256=main.sha256,
+        dataset_version=new_version(main.retrieved_at),
         archives=archives,
     )
+    return save_manifest(context.lake, context.source.id, snapshot)
 
 
 register(
@@ -137,7 +130,7 @@ register(
         jobs=_jobs,
         pages=_pages,
         accept=_accept,
-        expected=lambda source: 1 if source.source.document == "companyfacts" else None,
+        expected=lambda source: 1 if source.config.document == "companyfacts" else None,
     )
 )
 
@@ -162,7 +155,7 @@ def acceptance_columns(recent: dict) -> dict[str, datetime]:
             "SEC filing accession and timestamp columns have different lengths"
         )
 
-    accepted = {}
+    accepted: dict[str, datetime] = {}
     for accession, timestamp in zip(accessions, timestamps, strict=True):
         if not isinstance(accession, str) or not isinstance(timestamp, str):
             raise ValueError("Invalid SEC filing accession or acceptance timestamp")

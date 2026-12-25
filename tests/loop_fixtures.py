@@ -9,12 +9,13 @@ from typing import NamedTuple
 
 import duckdb
 import yaml
+from covenant.build.manifest import sha256_file
+from covenant.build.run import BuildManifest
 from eval_fixtures import BUILD_ID
 from exec_fixtures import LIMITS
 
 from quantflux_exec.ledger import Ledger
 from quantflux_research import loop
-from quantflux_research.build import BuildManifest, file_sha256
 from quantflux_research.calendar import EXCHANGE, sessions
 
 NAMES = ("ACME", "BOLT", "CORK", "DUNE")
@@ -123,7 +124,7 @@ def write_market(
         built_at=datetime(2020, 1, 1, tzinfo=UTC),
         contracts={},
         inputs={},
-        warehouse_sha256=file_sha256(path),
+        warehouse_sha256=sha256_file(path),
     )
     (folder / "manifest.json").write_text(manifest.model_dump_json())
     (lake / "builds" / "LATEST").write_text(build + "\n")

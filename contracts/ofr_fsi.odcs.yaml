@@ -3,7 +3,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: ofr_fsi
 name: 'OFR Financial Stress Index: one row per day'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: How stressed global financial markets were each day, for get_regime.
@@ -14,7 +14,7 @@ customProperties:
 - property: catalogSource
   value: ofr-fsi
 - property: member
-  value: fsi.csv
+  value: file
 schema:
 - name: ofr_fsi
   physicalName: ofr_fsi

@@ -31,12 +31,28 @@ A change that breaks one of these is wrong, whatever its evidence.
 11. **No secrets, market data, strategies or owner limits in Git.** Tests use
     synthetic fixtures only.
 
+## Built on covenant
+
+`covenant` (github.com/jtouley/covenant) does the shared work: ingestion, the lake,
+generated dbt, quality rules, builds, serving, backup and the code gates. Its settings
+are in `covenant.yaml`.
+
+- Something every data repository could use belongs in covenant. When it lacks
+  something, open an issue there. Do not write it here, patch covenant, or import
+  its internals. The `boundary` gate of `covenant lint` refuses the usual ways of
+  doing so; what it cannot see is still against this rule.
+- If work cannot wait, list the file under `workarounds:` in `covenant.yaml` with
+  the issue's number and the reason. Remove it when the issue is done.
+- Never change the version of dbt, DuckDB, Python or a tool here. covenant chooses
+  them for every repository.
+
 ## Data rules
 
-- Ingestion saves first and checks after. Only `ingest.load` and
-  `ingest.reparse` accept a load, by writing its manifest. A source's settings
-  live in its catalog entry's `source:` block; a new adapter is a registered
-  `AdapterType`, never a branch on the adapter's name.
+- Ingestion saves first and checks after. Only covenant's `ingest.load` and
+  `ingest.reparse` accept a load, by writing its manifest. No file is loaded by hand:
+  its provenance would name a publisher who did not send it (`ingest.by_hand: refuse`).
+  A source's settings live in its catalog entry's `source:` block; a new adapter is
+  a registered `AdapterType`, never a branch on the adapter's name.
 - Every table's shape lives in its ODCS contract under `contracts/`. Never edit
   `transform/models/`: change the contract and run `quantflux-contracts`.
 - Quality rules live in each contract's ODCS `quality` block, never in hand-written
@@ -44,14 +60,14 @@ A change that breaks one of these is wrong, whatever its evidence.
   threshold from measured real data and record the calibration in its
   description. Do not loosen a failing rule to pass a build: find the bad data.
 - Data products live in `products/*.odps.yaml`. Contracts and products must
-  validate against the official schemas in `standards/`.
+  validate against the official schemas, which covenant ships.
 - Metrics live in `semantic/metrics/`; tools compile them in `query.py`. Callers
   pass values only, bound as parameters, never SQL.
 - A measure that adds rows up declares `non_additive`: the column it is never added
   across, with a reason, or `false`. A missing value stays missing: it never passes
   a screen and is never read as zero.
 - A contract change carries the version bump its class in
-  `contracts/_change_classes.yaml` requires; `make contract-versions` checks it.
+  covenant's `change_classes.yaml` requires; `make contract-versions` checks it.
 - Every row carries `available_at`; a query reads only rows available by its
   `as_of`. A build that fails a test never becomes LATEST. LATEST moves only
   through `release.serve`, and the serving log is append-only.

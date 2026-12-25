@@ -2,10 +2,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from covenant.lake.fetch import FetchRefused
+from covenant.lake.ingest import Refused
 from ingest_fixtures import SEC_ENV, landing_docs, no_pause
 
 from quantflux_research import ingest
-from quantflux_research.fetch import FetchRefused
 from quantflux_research.registry import load_catalog
 from quantflux_research.sec import filing_acceptances
 from quantflux_research.store import SOURCE_ID, latest_snapshot
@@ -49,7 +50,7 @@ def test_refused_requests_store_nothing(
 def test_a_response_that_fails_its_check_is_kept_and_never_a_snapshot(
     tmp_path: Path, body: bytes
 ) -> None:
-    with pytest.raises(ingest.Refused):
+    with pytest.raises(Refused):
         fetch_facts(tmp_path, 200, {}, body)
     assert latest_snapshot(tmp_path) is None
     assert not (tmp_path / "manifests").exists()

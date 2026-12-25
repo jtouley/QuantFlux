@@ -1,22 +1,19 @@
 """Contract SQL is one read-only read of the contract's own columns."""
 
 import re
-from pathlib import Path
 
 import pytest
-import yaml
+from contract_fixtures import document, table
+from covenant.contracts import ContractError, Table, Tables
+from covenant.generate import Resolver, generate
+from covenant.guard import ContractSqlRefused, guard
 
-from quantflux_research.contracts import Contract, load_contracts
-from quantflux_research.sql_guard import ContractSqlRefused, guard
-from quantflux_research.transform_gen import Resolver, generate
-
-CHECKOUT = Path(__file__).resolve().parents[1]
+from quantflux_research.project import project, tables
 
 
-def _with_query(query: str) -> Contract:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    document["schema"][0]["quality"] = [
+def _with_query(query: str) -> Table:
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"] = [
         {
             "name": "r",
             "description": "A rule.",
@@ -27,7 +24,7 @@ def _with_query(query: str) -> Contract:
             "severity": "error",
         }
     ]
-    return Contract.model_validate(document)
+    return table(changed)
 
 
 @pytest.mark.parametrize(
@@ -41,7 +38,7 @@ def _with_query(query: str) -> Contract:
     ],
 )
 def test_a_read_of_the_contracts_own_columns_passes(query: str) -> None:
-    guard(_with_query(query), None)
+    guard(_with_query(query), tables(), None)
 
 
 @pytest.mark.parametrize(
@@ -68,29 +65,31 @@ def test_a_read_of_the_contracts_own_columns_passes(query: str) -> None:
         ("select count(nope) from {object}", "nope"),
         ("select max(split_to) from {object}", "no number for a table with no rows"),
         ("select count(*), 1 from {object}", "no number"),
-        ("select count(*) from {object} where '{{ x }}' = ''", "template"),
     ],
 )
 def test_anything_else_is_refused(query: str, message: str) -> None:
     with pytest.raises(ContractSqlRefused, match=re.escape(message)) as refused:
-        guard(_with_query(query), None)
+        guard(_with_query(query), tables(), None)
     assert "massive_splits.r" in str(refused.value)
 
 
-def _with_expression(expression: str, key: str = "expression") -> dict[str, Contract]:
-    contracts = load_contracts(CHECKOUT / "contracts")
-    path = CHECKOUT / "contracts" / "models" / "fct_insider_transactions.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
+def test_a_query_that_dbt_would_run_as_a_template_is_no_contract() -> None:
+    with pytest.raises(ContractError, match="template"):
+        _with_query("select count(*) from {object} where '{{ x }}' = ''")
+
+
+def _with_expression(expression: str, key: str = "expression") -> Tables:
+    changed = document("fct_insider_transactions")
     if key == "filter":
-        for entry in document["customProperties"]:
+        for entry in changed["customProperties"]:
             if entry["property"] == "filter":
                 entry["value"] = expression
     else:
-        for prop in document["schema"][0]["properties"]:
+        for prop in changed["schema"][0]["properties"]:
             if prop["name"] == "is_open_market":
                 prop["customProperties"][0]["value"] = expression
-    contract = Contract.model_validate(document)
-    return contracts | {contract.id: contract}
+    contract = table(changed)
+    return tables() | {contract.id: contract}
 
 
 @pytest.mark.parametrize("key", ["expression", "filter"])
@@ -113,27 +112,24 @@ def _with_expression(expression: str, key: str = "expression") -> dict[str, Cont
 )
 def test_column_expressions_and_filters_are_guarded(key, expression, message) -> None:
     with pytest.raises(ContractSqlRefused, match=re.escape(message)):
-        generate(_with_expression(expression, key))
+        generate(project(), _with_expression(expression, key))
 
 
 def test_every_shipped_contract_passes() -> None:
-    contracts = load_contracts(CHECKOUT / "contracts")
-    resolver = Resolver(contracts)
-    for contract in contracts.values():
-        source = contract.custom("source")
-        guard(contract, resolver.model(source) if source else None)
+    resolver = Resolver(tables())
+    for contract in tables().values():
+        source = contract.source
+        guard(contract, tables(), resolver.model(source) if source else None)
 
 
 def test_an_expression_reads_what_its_contract_defines_above_it() -> None:
-    contracts = load_contracts(CHECKOUT / "contracts")
-    path = CHECKOUT / "contracts" / "models" / "int_13f_filings.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    columns = document["schema"][0]["properties"]
+    changed = document("int_13f_filings")
+    columns = changed["schema"][0]["properties"]
     (original,) = [c for c in columns if c["name"] == "is_original"]
     assert "submission_type" in str(original["customProperties"])
     columns.remove(original)
     columns.insert(0, original)
-    moved = Contract.model_validate(document)
+    moved = table(changed)
     # is_original is now above the column it reads, which DuckDB would refuse later.
     with pytest.raises(ContractSqlRefused, match="is_original.*submission_type"):
-        generate(contracts | {moved.id: moved})
+        generate(project(), tables() | {moved.id: moved})

@@ -5,7 +5,8 @@ from datetime import UTC, date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from quantflux_research import vendor_json
+from ingest_fixtures import saved
+
 from quantflux_research.registry import load_catalog
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -32,7 +33,7 @@ def _save(
     source = load_catalog()[source_id]
     url = f"https://api.massive.com/test/{source_id}/{period}"
     page = (url, json.dumps(body).encode(), fetched)
-    vendor_json.save(root, source, period, [page], len(body["results"]))
+    saved(root, source, period, [page], len(body["results"]))
 
 
 def save_day(root: Path, day: date, *bars: dict, fetched: datetime = NOW) -> None:

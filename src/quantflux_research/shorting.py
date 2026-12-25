@@ -3,10 +3,11 @@ the broker publishes it, and borrow fees nobody here has measured."""
 
 from datetime import date
 from functools import cache
-from importlib.resources import files
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+
+from quantflux_research.project import project
 
 
 class Strict(BaseModel):
@@ -68,5 +69,5 @@ class Shorting(Strict):
 
 @cache
 def shorting() -> Shorting:
-    path = files("quantflux_research").joinpath("control_plane", "shorting.yaml")
+    path = project().root / "control_plane/shorting.yaml"
     return Shorting.model_validate(yaml.safe_load(path.read_text("utf-8")))

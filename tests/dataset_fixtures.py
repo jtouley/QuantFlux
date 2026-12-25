@@ -1,14 +1,16 @@
 """Synthetic SEC data set files: invented filers and issuers, never real filings."""
 
+import hashlib
 import io
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import HttpUrl
+from covenant.lake.accept import accept_load
+from covenant.lake.store import Load, RawFetch
 
+from quantflux_research.project import context
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec_datasets import DatasetFile, check_archive, save
 
 
 def tsv(header: list[str], rows: list[list[str]]) -> str:
@@ -415,15 +417,13 @@ def form13f() -> bytes:
     )
 
 
-def store(lake: Path, source_id: str, period: str, raw: bytes) -> DatasetFile:
-    from quantflux_research.contracts import raw_fields_by_member
-
-    source = load_catalog()[source_id]
-    members = check_archive(raw, raw_fields_by_member(source_id))
-    url = HttpUrl(f"https://www.sec.gov/files/structureddata/data/test/{period}")
-    return save(
-        lake, source, period, url, datetime(2026, 11, 1, tzinfo=UTC), raw, members
-    )
+def store(lake: Path, source_id: str, period: str, raw: bytes) -> Load:
+    """One archive as a load that passed ingestion's own check of it."""
+    given = context(load_catalog()[source_id], lake)
+    fetched = datetime(2026, 11, 1, tzinfo=UTC)
+    url = f"https://www.sec.gov/files/structureddata/data/test/{period}"
+    fetch = RawFetch(url, raw, hashlib.sha256(raw).hexdigest(), fetched)
+    return accept_load(given, {"period": period}, [fetch], given.config)
 
 
 def synthetic_lake(lake: Path) -> None:

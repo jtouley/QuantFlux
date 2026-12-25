@@ -23,5 +23,6 @@
     "unpaced @ tests/test_sec.py"
   ],
   "dead-code": [],
-  "_settings_sha256": "59197639aded6a1264548e71b44dfc778487841d5313b4151ab8176eb5cc28c9"
+  "dead-fixtures": [],
+  "_settings_sha256": "9873cdbc3ae4675084267e4986f39475055c2da3875f900c22f227e206c3e22f"
 }

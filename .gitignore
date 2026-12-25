@@ -179,6 +179,7 @@ __pycache__/
 /.mcp.json
 /config/risk.yaml
 /strategies/
+/sim.json
 lake/
 /.eval-local/
 *.duckdb

@@ -3,7 +3,10 @@ title: "OFR Financial Stress Index, daily since 2000"
 source_url: https://www.financialresearch.gov/financial-stress-index/
 endpoint_template: https://www.financialresearch.gov/financial-stress-index/data/fsi.csv
 host: www.financialresearch.gov
-adapter: csv_file
+adapter: file
+source: {format: csv, quoted: false, period: snapshot} # it quotes nothing, so a stray mark is text
+# get_regime reads a load straight from the lake, so one is accepted only once it passes its contract.
+judged: true
 max_bytes: 16777216
 access: public
 license_url: https://www.financialresearch.gov/legal-notices/

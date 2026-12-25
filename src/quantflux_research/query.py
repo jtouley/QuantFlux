@@ -25,24 +25,23 @@ from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cache
-from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import duckdb
 import yaml
+from covenant.build.manifest import sha256_file
+from covenant.build.run import BuildManifest, latest_build
+from covenant.contracts import Table, stale
+from covenant.lake.store import Load
+from covenant.quality import QualityResult
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from quantflux_research.build import BuildManifest, file_sha256, latest_build
 from quantflux_research.calendar import EXCHANGE
-from quantflux_research.contracts import Contract, load_contracts, stale_contracts
-from quantflux_research.csv_file import CsvFile
-from quantflux_research.quality import QualityResult
+from quantflux_research.project import project, tables
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec_datasets import DatasetFile
 from quantflux_research.securities import MODELS as SECURITY_MODELS
 from quantflux_research.securities import SecurityUsed, resolve
-from quantflux_research.vendor_json import JsonFile
 
 NUMERIC = re.compile(r"^(BIGINT|DOUBLE|DECIMAL\([0-9, ]+\))$")
 Operator = Literal["=", "!=", "<", ">", "<=", ">="]
@@ -175,7 +174,7 @@ class Metric(Strict):
     method: str = Field(min_length=1)
     caveats: tuple[str, ...] = ()
 
-    def check(self, contract: Contract) -> None:
+    def check(self, contract: Table) -> None:
         self._check_columns(contract)
         self._check_additive()
         self._check_grain(contract)
@@ -214,7 +213,7 @@ class Metric(Strict):
                 "window, or fix it to one value with a filter"
             )
 
-    def _check_grain(self, contract: Contract) -> None:
+    def _check_grain(self, contract: Table) -> None:
         """Measures read from single rows need a mart keyed by entity and day."""
         aggs = {m.agg for m in self.measures.values()}
         if ("none" in aggs) != (self.window.kind == "dates") or (
@@ -224,7 +223,7 @@ class Metric(Strict):
                 f"{self.id}: a dates window reads every measure as stored (agg none), "
                 "and no other window reads any"
             )
-        key = {p.name: p.physicalType for p in contract.key}
+        key = {p.name: p.type for p in contract.key}
         others = set(key) - {self.entity.column}
         if aggs & SPANNED and (
             self.window.kind != "days"
@@ -239,9 +238,9 @@ class Metric(Strict):
         ):
             raise ValueError(f"{self.id}: a dates window needs one row per date")
 
-    def _check_columns(self, contract: Contract) -> None:
+    def _check_columns(self, contract: Table) -> None:
         """Every named column exists in the mart, with a type its use needs."""
-        time = contract.column(self.time_column).physicalType
+        time = contract.column(self.time_column).type
         if time != "TIMESTAMP WITH TIME ZONE":
             raise ValueError(f"{self.id}: the time column must be a timestamp")
         measures = self.measures.values()
@@ -254,7 +253,7 @@ class Metric(Strict):
         for name in filter(None, named):
             contract.column(name)
         for name, measure in self.measures.items():
-            types = [contract.column(c).physicalType for c in measure.columns()]
+            types = [contract.column(c).type for c in measure.columns()]
             if measure.agg == "none" and types == ["DATE"]:
                 continue  # read as stored
             if measure.agg not in ("count_distinct", "min", "max") and not all(
@@ -303,8 +302,8 @@ def check_one_declaration(metrics: dict[str, Metric]) -> None:
 
 @cache
 def load_metrics() -> dict[str, Metric]:
-    directory = files("quantflux_research").joinpath("semantic/metrics")
-    contracts = load_contracts()
+    directory = project().root / "semantic/metrics"
+    contracts = tables()
     metrics: dict[str, Metric] = {}
     for entry in sorted(directory.iterdir(), key=lambda e: e.name):
         if not entry.name.endswith(".yaml"):
@@ -384,7 +383,7 @@ def _known(metric: Metric, as_of: datetime) -> tuple[list[str], list[Any]]:
     args: list[Any] = [as_of]
     where = [f"{_q(metric.time_column)} <= ?"]
     # A mart whose rows can be restated says until when each one stood.
-    columns = load_contracts()[metric.model].table.properties
+    columns = tables()[metric.model].columns
     if any(column.name == REPLACED for column in columns):
         where.append(f"coalesce({_q(REPLACED)} > ?, true)")
         args.append(as_of)
@@ -448,7 +447,7 @@ def _compile_dates(
 def _unvalued(metric: Metric) -> dict[str, str]:
     """Per column a measure adds up that may be empty, the count of lines the
     sum leaves out. A total that says nothing about them reads as complete."""
-    contract = load_contracts()[metric.model]
+    contract = tables()[metric.model]
     added = {m.column for m in metric.measures.values() if m.agg == "sum" and m.column}
     return {
         f"lines_without_{column}": f"count(*) - count({_q(column)})"
@@ -544,7 +543,7 @@ class BuildProvenance(Strict):
     warehouse_sha256: str
     model: str
     model_contract_version: str
-    sources: dict[str, list[DatasetFile | JsonFile | CsvFile]]
+    sources: dict[str, list[Load]]
     quality_warnings: list[QualityResult] = Field(
         default_factory=list,
         description="Quality rules on this model or its inputs that did not pass "
@@ -797,28 +796,26 @@ def _check_warehouse(manifest: BuildManifest, path: Path) -> None:
     stat = path.stat()
     key = (str(path), stat.st_size, stat.st_mtime_ns)
     if key not in _verified:
-        _verified[key] = file_sha256(path)
+        _verified[key] = sha256_file(path)
     if _verified[key] != manifest.warehouse_sha256:
         raise ValueError("The warehouse differs from the one its build recorded")
 
 
-def upstream_contracts(model: str, past_derived: bool = True) -> list[Contract]:
+def upstream_contracts(model: str, past_derived: bool = True) -> list[Table]:
     """Every contract a model is built from, itself included, following `source`
     and `from`. With past_derived False the walk stops at a derivedOutput mart."""
-    contracts = {c.model_name: c for c in load_contracts().values()}
-    found: dict[str, Contract] = {}
+    contracts = {c.model_name: c for c in tables().values()}
+    found: dict[str, Table] = {}
     pending = [model]
     while pending:
         contract = contracts[pending.pop()]
         if contract.id in found:
             continue
         found[contract.id] = contract
-        if contract.kind_ == "raw" or (
-            not past_derived and contract.custom("derivedOutput")
-        ):
+        if contract.is_raw or (not past_derived and contract.custom("derivedOutput")):
             continue
         pending.append(contract.custom("source"))
-        for prop in contract.table.properties:
+        for prop in contract.columns:
             taken = prop.custom("from")
             if taken:
                 pending.append(taken.split(".", 1)[0])
@@ -835,7 +832,7 @@ def upstream_sources(model: str, past_derived: bool = True) -> list[str]:
         {
             c.custom("catalogSource")
             for c in upstream_contracts(model, past_derived)
-            if c.kind_ == "raw"
+            if c.is_raw
         }
     )
 
@@ -875,10 +872,9 @@ def _open(root: Path, metrics: list[Metric]) -> tuple[BuildManifest, Path]:
         raise ValueError("No warehouse has been built; run quantflux-build")
     _check_warehouse(*found)
     needed = [c for model in models for c in upstream_contracts(model)]
-    stale = stale_contracts(found[0].contracts, needed)
-    if stale:
+    if old := stale(found[0].contracts, needed):
         raise ValueError(
-            f"The warehouse was built under other contracts ({stale[0]}), so its rows "
+            f"The warehouse was built under other contracts ({old[0]}), so its rows "
             "may not mean what this tool says; run quantflux-build"
         )
     return found
@@ -933,7 +929,7 @@ def _judged_later(
 
     A 13F line's unit is judged from what other managers report for the quarter, and
     that is settled only once their reports are due."""
-    columns = load_contracts()[metric.model].table.properties
+    columns = tables()[metric.model].columns
     if not periods or not any(column.name == SETTLED for column in columns):
         return []
     where, args = _known(metric, as_of)

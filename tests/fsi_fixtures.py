@@ -4,11 +4,11 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from covenant.lake.store import Load, new_version, save_manifest
 from ingest_fixtures import respond
 
 from quantflux_research import ingest
 from quantflux_research.calendar import EXCHANGE
-from quantflux_research.csv_file import CsvFile
 from quantflux_research.registry import load_catalog
 
 HEADER = (
@@ -49,17 +49,15 @@ def fsi_csv(
     return ("\n".join(lines) + "\n").encode()
 
 
-def load_fsi(root: Path, body: bytes) -> CsvFile:
+def load_fsi(root: Path, body: bytes) -> Load:
     """Accept one file through the real ingest, fetched now."""
     source = load_catalog()["ofr-fsi"]
     with respond({"/financial-stress-index/": body}) as client:
         return ingest.load(root, source, {"period": "snapshot"}, client, env={})
 
 
-def held_since(root: Path, entry: CsvFile, moment: datetime) -> CsvFile:
+def held_since(root: Path, entry: Load, moment: datetime) -> Load:
     """The same accepted load as if it had been fetched at `moment`."""
-    from quantflux_research.store import new_version, save_manifest
-
     folder = root / "manifests" / "ofr-fsi"
     (folder / f"{entry.dataset_version}.json").unlink()
     moved = entry.model_copy(

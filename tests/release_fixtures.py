@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+from covenant.build.manifest import output_digest, sha256_file
+from covenant.build.run import BuildManifest
 
-from quantflux_research.build import BuildManifest
-from quantflux_research.build_manifest import output_digest, sha256_file
-from quantflux_research.contracts import load_contracts
+from quantflux_research.project import tables
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 BUILD = "build-" + "a" * 64
@@ -41,6 +41,7 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
     root = tmp_path / "repo"
     for name in ("contracts", "products"):
         shutil.copytree(CHECKOUT / name, root / name)
+    shutil.copy(CHECKOUT / "covenant.yaml", root)
     git(root, "init", "-q", "-b", "main")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "base")
@@ -63,7 +64,7 @@ def target(
     run = {
         "metadata": {
             "invocation_id": invocation,
-            "env": {"QUANTFLUX_BUILD_ID": build_id},
+            "env": {"COVENANT_BUILD_ID": build_id},
         },
         "results": [
             {
@@ -117,7 +118,7 @@ def old_build(
     manifest = BuildManifest(
         build_id=build_id,
         built_at=datetime(2026, 11, 1, tzinfo=UTC),
-        contracts={c.id: c.version for c in load_contracts().values()},
+        contracts={c.id: c.version for c in tables().values()},
         inputs={},
         warehouse_sha256=sha256_file(db),
         outputs=output_digest(db, build_id=build_id) if digest else None,

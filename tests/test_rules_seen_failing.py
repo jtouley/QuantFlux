@@ -20,14 +20,18 @@ from datetime import date
 
 import duckdb
 import pytest
+from contract_fixtures import document, table
+from covenant.contracts import Column, Table
+from covenant.generate import raw_sql
+from covenant.quality import Check, checks, relation, relations
+from covenant.sqltext import literal, quote
+from covenant.staging import raw_relation
 
 from quantflux_research.calendar import sessions
-from quantflux_research.contracts import Contract, Property, Quality, load_contracts
-from quantflux_research.quality import Check, checks, relation
-from quantflux_research.staging import literal, quote, raw_relation
-from quantflux_research.transform_gen import staging_sql, transform_dir
+from quantflux_research.project import project, tables
 
-CONTRACTS = load_contracts()
+CONTRACTS = tables()
+RELATIONS = relations(CONTRACTS)
 
 # The good tables: ROWS rows each, from files of 20, so one row is half a percent.
 # Row i of the daily bars is one of 20 symbols on one of 10 sessions, a file a day.
@@ -448,11 +452,11 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
 }
 
 
-def _unreadable(contract: Contract, tolerated: bool) -> dict[str, str]:
+def _unreadable(contract: Table, tolerated: bool) -> dict[str, str]:
     """Each column values_are_read judges, left blank and sent as other text."""
     judged = [
         prop
-        for prop in contract.table.properties
+        for prop in contract.columns
         if bool(prop.custom("tolerateUnreadable")) == tolerated
     ]
     blank = {
@@ -463,7 +467,7 @@ def _unreadable(contract: Contract, tolerated: bool) -> dict[str, str]:
     text = {
         f"{prop.name} sent as n/a": change(f"{quote(prop.name)} = 'n/a'")
         for prop in judged
-        if prop.logicalType != "string"
+        if prop.logical != "string"
     }
     return blank | text
 
@@ -472,14 +476,14 @@ def _unreadable(contract: Contract, tolerated: bool) -> dict[str, str]:
 SPARSE = {"amendmenttype", "putcall"}
 
 
-def _emptied(contract: Contract) -> dict[str, str]:
+def _emptied(contract: Table) -> dict[str, str]:
     """Each optional column sent empty, by every file and by the newest alone."""
     newest = "cnsfails202510a.zip" if contract.id in FILE_NAMES else "file 9"
     return {
         f"{prop.name} empty in {files}": (
             f"update {{rows}} set {quote(prop.name)} = NULL where {which}"
         )
-        for prop in contract.table.properties
+        for prop in contract.columns
         if not prop.required and not prop.custom("mayBeAbsent")
         for files, which in (
             ("every file", "true"),
@@ -489,7 +493,7 @@ def _emptied(contract: Contract) -> dict[str, str]:
     }
 
 
-def _generated(contract: Contract, check: Check) -> dict[str, str]:
+def _generated(contract: Table, check: Check) -> dict[str, str]:
     """The corruptions of a check quality.py writes itself, by the check's name."""
     by_name = {
         "has_rows": {"files that gave no rows": "delete from {rows}"},
@@ -509,17 +513,19 @@ def _generated(contract: Contract, check: Check) -> dict[str, str]:
     return by_name.get(check.name, {})
 
 
-def _rules(contracts: Iterable[Contract]) -> dict[str, tuple[Contract, Check]]:
+def _rules(contracts: Iterable[Table]) -> dict[str, tuple[Table, Check]]:
     return {
-        f"{c.id}.{check.name}": (c, check) for c in contracts for check in checks(c)
+        f"{c.id}.{check.name}": (c, check)
+        for c in contracts
+        for check in checks(c, tables())
     }
 
 
-def _corruptions(rule: str, contract: Contract, check: Check) -> dict[str, str]:
+def _corruptions(rule: str, contract: Table, check: Check) -> dict[str, str]:
     return CORRUPTIONS.get(rule) or _generated(contract, check)
 
 
-def _never_seen_failing(contracts: Iterable[Contract]) -> list[str]:
+def _never_seen_failing(contracts: Iterable[Table]) -> list[str]:
     found = _rules(contracts).items()
     return [rule for rule, of in found if not _corruptions(rule, *of)]
 
@@ -531,43 +537,43 @@ CASES = [(rule, name) for rule, of in RULES.items() for name in _corruptions(rul
 # The good tables --------------------------------------------------------------
 
 
-def _default(prop: Property) -> str:
+def _default(prop: Column) -> str:
     if prop.name == "accession_number":
         return ACCESSION
     if prop.enum:
         return literal(prop.enum[0].value)
-    return DEFAULTS.get(prop.logicalType, f"{literal(prop.name + ' ')} || i")
+    return DEFAULTS.get(prop.logical, f"{literal(prop.name + ' ')} || i")
 
 
-def _good_value(contract: Contract, prop: Property) -> str:
+def _good_value(contract: Table, prop: Column) -> str:
     """The column's good value as SQL: typed, or as a publisher would write it."""
     value = GOOD.get(contract.id, {}).get(prop.name) or _default(prop)
-    if contract.kind_ != "raw":
-        return f"CAST({value} AS {prop.physicalType})"
-    if prop.logicalType == "date":
+    if not contract.is_raw:
+        return f"CAST({value} AS {prop.type})"
+    if prop.logical == "date":
         return f"strftime({value}, {literal(prop.custom('dateFormat') or '%Y-%m-%d')})"
-    if prop.logicalType == "boolean":
+    if prop.logical == "boolean":
         flags = prop.custom("booleanValues") or {"true": ["true"], "false": ["false"]}
         true, false = literal(flags["true"][0]), literal(flags["false"][0])
         return f"CASE WHEN {value} THEN {true} ELSE {false} END"
     return f"CAST({value} AS VARCHAR)"
 
 
-def _stage(con: duckdb.DuckDBPyConnection, contract: Contract) -> None:
+def _stage(con: duckdb.DuckDBPyConnection, contract: Table) -> None:
     """Type the publisher's text with the generated staging model's own SQL."""
     source = f"{{{{ source('raw', '{contract.id}') }}}}"
-    model = staging_sql(contract)
+    model = raw_sql(contract)
     assert source in model
     typed = model.replace(source, raw_relation(contract))
     con.execute(f"create or replace table {relation(contract)} as {typed}")
 
 
-def _load(con: duckdb.DuckDBPyConnection, contract: Contract) -> None:
+def _load(con: duckdb.DuckDBPyConnection, contract: Table) -> None:
     columns = [
         f"{_good_value(contract, prop)} AS {quote(prop.name)}"
-        for prop in contract.table.properties
+        for prop in contract.columns
     ]
-    if contract.kind_ != "raw":
+    if not contract.is_raw:
         table = relation(contract)
     else:
         table = raw_relation(contract)
@@ -579,7 +585,7 @@ def _load(con: duckdb.DuckDBPyConnection, contract: Contract) -> None:
         ]
     rows = f"select {', '.join(columns)} from range({ROWS}) as numbers(i)"
     con.execute(f"create table {table} as {rows}")
-    if contract.kind_ == "raw":
+    if contract.is_raw:
         _stage(con, contract)
 
 
@@ -590,7 +596,7 @@ def warehouse() -> Iterator[duckdb.DuckDBPyConnection]:
         for schema in ("raw", "staging", "intermediate", "marts", "calendar"):
             con.execute(f"create schema {schema}")
         con.execute(f"create macro current_date() as {TODAY}")
-        listed = transform_dir() / "models" / "calendar" / "nyse_sessions.csv"
+        listed = project().dbt_dir / "models" / "calendar" / "nyse_sessions.csv"
         con.execute(
             "create table calendar.nyse_sessions as "
             f"select CAST(day AS DATE) as day from read_csv({literal(str(listed))})"
@@ -610,11 +616,12 @@ def warehouse() -> Iterator[duckdb.DuckDBPyConnection]:
 
 
 def _judged(
-    con: duckdb.DuckDBPyConnection, contract: Contract, check: Check
+    con: duckdb.DuckDBPyConnection, contract: Table, check: Check
 ) -> tuple[str, float | None]:
     """The rule's status, as the odcs_check dbt test decides it, and its value."""
+    measured = check.sql(RELATIONS | {"{object}": relation(contract)})
     value, met = con.execute(
-        f"select value, {check.condition} from ({check.sql(relation(contract))})"
+        f"select value, {check.condition} from ({measured})"
     ).fetchone()
     if value is None:
         return "no number", None
@@ -622,10 +629,10 @@ def _judged(
 
 
 def _corrupted(
-    con: duckdb.DuckDBPyConnection, contract: Contract, check: Check, sql: str
+    con: duckdb.DuckDBPyConnection, contract: Table, check: Check, sql: str
 ) -> tuple[str, float | None]:
     """The rule's status once the good tables are corrupted; they are then put back."""
-    raw = contract.kind_ == "raw"
+    raw = contract.is_raw
     table = relation(contract)
     con.begin()
     try:
@@ -661,17 +668,15 @@ def test_every_rule_is_seen_failing() -> None:
 
 
 def test_a_new_rule_with_no_corruption_is_named() -> None:
-    rule = Quality(
-        name="brand_new",
-        description="A rule nobody has seen fail.",
-        metric="rowCount",
-        dimension="completeness",
-        severity="error",
-        mustBeGreaterThan=0,
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"].append(
+        {
+            "name": "brand_new",
+            "description": "A rule nobody has seen fail.",
+            "metric": "rowCount",
+            "dimension": "completeness",
+            "severity": "error",
+            "mustBeGreaterThan": 0,
+        }
     )
-    contract = CONTRACTS["massive_splits"]
-    table = contract.table.model_copy(
-        update={"quality": (*contract.table.quality, rule)}
-    )
-    changed = contract.model_copy(update={"schema_": (table,)})
-    assert _never_seen_failing([changed]) == ["massive_splits.brand_new"]
+    assert _never_seen_failing([table(changed)]) == ["massive_splits.brand_new"]

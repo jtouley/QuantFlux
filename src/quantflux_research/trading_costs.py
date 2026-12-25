@@ -7,11 +7,12 @@ three levels, and it is never read as a measurement.
 
 from datetime import date
 from functools import cache
-from importlib.resources import files
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+
+from quantflux_research.project import project
 
 Level = Literal["low", "middle", "high"]
 LEVELS: tuple[Level, ...] = ("low", "middle", "high")
@@ -80,5 +81,5 @@ class TradingCosts(Strict):
 
 @cache
 def trading_costs() -> TradingCosts:
-    path = files("quantflux_research").joinpath("control_plane", "trading_costs.yaml")
+    path = project().root / "control_plane/trading_costs.yaml"
     return TradingCosts.model_validate(yaml.safe_load(path.read_text("utf-8")))

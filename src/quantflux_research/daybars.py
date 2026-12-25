@@ -15,9 +15,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import duckdb
+from covenant.build.run import latest_build
 
 from quantflux_exec.daybook import DayBar, Session
-from quantflux_research.build import latest_build
 from quantflux_research.calendar import EXCHANGE, close_time, sessions
 from quantflux_research.trading_costs import trading_costs
 

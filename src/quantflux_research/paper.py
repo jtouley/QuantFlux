@@ -15,7 +15,7 @@ from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import load_limits
 from quantflux_research import morning, scorecard
 from quantflux_research.backtest import load_strategy, strategies_dir
-from quantflux_research.store import lake_root
+from quantflux_research.project import lake_root
 
 
 def _run(command: str, strategy_id: str, now: datetime) -> tuple[bool, str]:

@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 from quantflux_research import compete, loop
-from quantflux_research.store import lake_root
+from quantflux_research.project import lake_root
 
 # States that need the owner. The job fails on them, so that GitHub sends its mail.
 NEEDS_THE_OWNER = frozenset({"halted", "locked", "missed", "blocked"})

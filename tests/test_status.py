@@ -6,19 +6,15 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from ingest_fixtures import SPLITS_URL
+from covenant.build import release
+from covenant.lake.landing import Landing
+from covenant.lake.store import Load, RawFetch, new_version, save_manifest
+from covenant.status import load_problems
+from ingest_fixtures import SPLITS_URL, saved
 from release_fixtures import NEW, OLD, old_build
 
-from quantflux_research import (
-    fred,
-    release,
-    status,
-    store,
-    vendor_json,
-)
-from quantflux_research.landing import Landing
+from quantflux_research import fred, status
 from quantflux_research.registry import load_catalog
-from quantflux_research.store import RawFetch
 
 CATALOG = load_catalog()
 DAILY, SPLITS = CATALOG["massive-stocks-daily"], CATALOG["massive-splits"]
@@ -33,12 +29,12 @@ def _day(lake: Path, day: date, records: int = 1) -> None:
     after = datetime(day.year, day.month, day.day, 12, 59, tzinfo=UTC)
     fetched = after + timedelta(days=1 if records else 0)
     page = [(f"{DAILY_URL}{day}", b"{}", fetched)]
-    vendor_json.save(lake, DAILY, day.isoformat(), page, records)
+    saved(lake, DAILY, day.isoformat(), page, records)
 
 
-def _splits(lake: Path, fetched: datetime) -> vendor_json.JsonFile:
+def _splits(lake: Path, fetched: datetime) -> Load:
     page = [(SPLITS_URL, b'{"results": []}', fetched)]
-    return vendor_json.save(lake, SPLITS, "snapshot", page, 0)
+    return saved(lake, SPLITS, "snapshot", page, 0)
 
 
 def test_the_last_full_session_skips_weekends_and_holidays() -> None:
@@ -101,7 +97,7 @@ def test_a_refused_or_unfinished_load_shows_until_its_scope_passes(
     land("2026-03-12", problem="interrupted: rate limited")
     land("2026-03-12", manifest="20260313000000000000-" + "0" * 32)
     Landing(tmp_path, DAILY, {"list": "index"}, 1).save(fetched_all=True)
-    found = status.load_problems(tmp_path, DAILY)
+    found = load_problems(tmp_path, DAILY)
     assert len(found) == 2
     assert found[0].startswith("2026-03-10: sent a page that is not JSON (load ")
     assert found[1].startswith("2026-03-11: never finished (load ")
@@ -113,13 +109,11 @@ def test_the_same_symbol_over_another_range_is_the_same_load(tmp_path: Path) -> 
     Landing(tmp_path, alpaca, {**scope, "end": "2026-03-12"}).save(problem="refused")
     accepted = Landing(tmp_path, alpaca, {**scope, "end": "2026-03-13"})
     accepted.save(manifest="20260313000000000000-" + "0" * 32)
-    assert status.load_problems(tmp_path, alpaca) == ()
+    assert load_problems(tmp_path, alpaca) == []
 
 
 def test_the_build_is_behind_until_it_holds_the_newest_files(tmp_path: Path) -> None:
-    assert status.build_status(tmp_path).problems == (
-        "no build has passed; run quantflux-build",
-    )
+    assert status.build_status(tmp_path).problems == ("no build has passed; build one",)
     builds = tmp_path / "builds"
     old_build(tmp_path, OLD, 10)
     release.serve(builds, OLD, reason="first")
@@ -173,7 +167,7 @@ def test_a_build_under_older_contracts_is_a_problem(tmp_path: Path) -> None:
     # A patch changes words, never rows.
     assert built_with(f"{major}.{minor}.{int(patch) + 1}") == ()
     (problem,) = built_with(f"{major}.{int(minor) + 1}.0")
-    assert "run quantflux-build (1: fct_daily_bars" in problem
+    assert "build again (1: fct_daily_bars" in problem
 
 
 def test_the_command_exits_1_while_something_needs_attention(
@@ -212,9 +206,9 @@ def test_a_source_barred_by_its_terms_is_named_and_never_overdue(
         retrieved_at=page.retrieved_at,
         raw_sha256=page.sha256,
         series_id="VIXCLS",
-        dataset_version=store.new_version(page.retrieved_at),
+        dataset_version=new_version(page.retrieved_at),
     )
-    store.save_manifest(tmp_path, vix.id, snapshot)
+    save_manifest(tmp_path, vix.id, snapshot)
     found = status.source_status(tmp_path, vix, NOW)
     assert found.overdue is None and "delete it" in found.problems[0]
 

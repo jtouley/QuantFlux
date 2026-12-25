@@ -1,11 +1,9 @@
 # Install once: uv run pre-commit install. `make check`, and so CI, runs every hook on every file.
-# Copied unchanged from odcs-skills and from Bitol, so they stay byte for byte.
-exclude: ^(\.claude/skills|standards)/
 repos:
   # This repository is public. A key, a data file or a private config that reaches it stays in its history.
   # Ported from health-data-registry and coffee-data-tracker.
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       # Without their flags these two look only during a merge and only at staged files: at nothing, in CI.
       - id: check-merge-conflict
@@ -20,16 +18,15 @@ repos:
       - id: check-symlinks
       - id: check-executables-have-shebangs
       - id: check-shebang-scripts-are-executable
+        # Copied by `covenant skills`, so byte for byte. Every other hook reads them too.
+        exclude: &copied ^\.claude/skills/(odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
       - id: mixed-line-ending
         args: [--fix=lf]
+        exclude: *copied
       - id: end-of-file-fixer
+        exclude: *copied
       - id: trailing-whitespace
-  # Workflows: script injection, permissions wider than needed, unpinned actions, kept credentials.
-  - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: v1.33.1
-    hooks:
-      - id: zizmor
-        args: [--offline]
+        exclude: *copied
   - repo: local
     hooks:
       - id: forbid-private-files
@@ -37,25 +34,14 @@ repos:
         entry: market data, the ledger, strategies and owner limits stay out of git (CLAUDE.md, rule 11)
         language: fail
         files: (^|/)lake/|^strategies/|^config/risk\.yaml$|(^|/)\.env$|\.(parquet|duckdb|db|sqlite3?)$
-  # Cognitive complexity gate ([tool.complexipy] in pyproject.toml): complexipy --diff fails any new or worsened
-  # function, compared with the merge base of HEAD and the base branch, that scores over the limit. It matches
-  # functions by path and name, so a moved file or a renamed function counts as new. The base branch is
-  # origin/$GITHUB_BASE_REF, else origin/main; COMPLEXITY_BASE names another (a branch or a commit), and the hook still
-  # takes the merge base with it. A COMPLEXITY_BASE with no merge base fails, as does a pull request's run with none;
-  # any other run with none (a push to main, the nightly run, a checkout with no origin) compares with HEAD.
+  # Every gate of covenant's, at the versions in uv.lock: ruff, types, complexity, sprawl, copies, workflows (actionlint and
+  # zizmor), the security files, the boundary with covenant, contracts and their versions. always_run, because a commit that only deletes can leave dead
+  # code, and pre-commit passes no deleted file.
   - repo: local
     hooks:
-      - id: complexipy
-        name: cognitive complexity (no new or worsened function over 15)
-        entry: >-
-          bash -c 'if [ -n "${COMPLEXITY_BASE+set}" ]; then
-          base="$(git merge-base HEAD "$COMPLEXITY_BASE" 2>/dev/null)" || { echo "complexipy: COMPLEXITY_BASE=\"$COMPLEXITY_BASE\" has no merge base with HEAD (not a ref here, not fetched, or a shallow checkout?)"; exit 1; };
-          else ref="origin/${GITHUB_BASE_REF:-main}"; base="$(git merge-base HEAD "$ref" 2>/dev/null)";
-          if [ -z "$base" ]; then
-          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then echo "complexipy: no merge base with $ref (a shallow checkout?); run git fetch origin ${GITHUB_BASE_REF:-main}, or set COMPLEXITY_BASE"; exit 1; fi;
-          base=HEAD; fi; fi;
-          exec uv run --frozen complexipy --diff "$base" --force-exclude --failed "$@"' --
+      - id: covenant-lint
+        name: covenant lint
+        entry: uv run --frozen covenant lint --fix
         language: system
-        types: [python]
-        stages: [pre-commit]
-        require_serial: true
+        always_run: true
+        pass_filenames: false
