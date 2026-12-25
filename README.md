@@ -272,8 +272,10 @@ uv run --locked --no-editable quantflux-build
   corporate actions on or before that day, and compounds them into an index:
   `close` in the mart is that index, `raw_close` the traded price.
 - `half_spread_bps` is the Abdi-Ranaldo close-high-low estimate over the last
-  21 bars, floored at zero. It is noisy and often zero for liquid names, so
-  the backtester's 5 bps minimum slippage still applies on top.
+  21 bars, floored at zero, and it does not measure the spread: it follows
+  volatility, not liquidity. The backtester still charges it on top of its 5 bps
+  minimum slippage, and says so next to every net result, until it is replaced
+  (`docs/prior-art.md`, "What a trade costs").
 - A stock often has no trade on the day it splits or goes ex-dividend. The split
   or dividend then counts in its next bar.
 - A return across more than 21 sessions without a bar is not known, because the

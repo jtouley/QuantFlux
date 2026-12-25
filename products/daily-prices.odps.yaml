@@ -20,7 +20,7 @@ inputPorts:
 - {name: massive_dividends, version: 1.3.0, contractId: massive_dividends}
 outputPorts:
 - name: fct_daily_bars
-  version: 1.4.0
+  version: 1.4.1
   contractId: fct_daily_bars
   type: tables
   description: The daily bars mart in the research warehouse.

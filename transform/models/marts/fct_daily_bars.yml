@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_daily_bars
-    contract_version: 1.4.0
+    contract_version: 1.4.1
   columns:
   - name: symbol
     data_type: varchar
@@ -51,8 +51,11 @@ models:
     - not_null
   - name: half_spread_bps
     data_type: double
-    description: Half the estimated bid-ask spread in basis points, from the last 21 bars' spread terms,
-      floored at zero; null before a series' second bar.
+    description: NOT a usable cost. Half the Abdi-Ranaldo spread estimate in basis points, from the last
+      21 bars' spread terms, floored at zero. It follows volatility (rank correlation 0.93 across 5,003
+      symbols trading over $2m a day) and not liquidity (-0.01 with dollar volume), and a simulated price
+      with no spread at all gives the same values (measured 2026-12-25; docs/prior-art.md proposes a replacement);
+      null before a series' second bar.
     data_tests:
     - value_between:
         arguments:

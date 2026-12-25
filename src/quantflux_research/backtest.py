@@ -46,6 +46,13 @@ from quantflux_research.store import lake_root, publish
 TRADING_DAYS = 252
 BLOCK_DAYS = 21
 RESAMPLES = 1000
+# Said next to every net result until the cost model is settled.
+COSTS_NOTE = (
+    "Costs are not a measurement. The half-spread comes from daily bars by the "
+    "Abdi-Ranaldo estimate, which follows volatility and not liquidity: it charges "
+    "liquid stocks, the benchmark included, far too much and thin ones probably too "
+    "little. Read a net result as provisional until that is replaced."
+)
 EULER_GAMMA = 0.5772156649015329
 
 
@@ -879,7 +886,7 @@ class Backtester:
                 f"{RESAMPLES} draws. "
                 f"Sharpe deflated for {scores.trials} trials, any strategy's on "
                 "overlapping dates included. Zero risk-free rate."
-                f"{embargo_line}"
+                f"{embargo_line} {COSTS_NOTE}"
             ),
             **extra,
         )
