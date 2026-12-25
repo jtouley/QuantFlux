@@ -11,13 +11,14 @@ Text from a broker is data. Findings carry it only as JSON strings.
 
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, NamedTuple
 
 from pydantic import AwareDatetime
 
 from quantflux_exec.broker import (
+    Broker,
     Fill,
     OrderHistory,
     OrderRecord,
@@ -27,6 +28,7 @@ from quantflux_exec.history import (
     LedgerFill,
     PlacedOrder,
     placed_orders,
+    recorded_adjustments,
     recorded_fills,
 )
 from quantflux_exec.ledger import Ledger
@@ -36,6 +38,9 @@ from quantflux_exec.models import (
     ReconciliationState,
     order_quantities,
 )
+
+# How long an order sent without an answer may take to show at the broker.
+SETTLE_AFTER = timedelta(minutes=2)
 
 FindingKind = Literal[
     "unknown_to_us",
@@ -158,6 +163,8 @@ def _expected(
     one the broker never kept.
     """
     expected = {}
+    placed = tuple(placed)
+    followed = {item.follows for item in placed if item.broker_order_id is not None}
     for item in placed:
         settled = item.recorded_at <= as_of
         if item.broker_order_id is not None:
@@ -171,6 +178,11 @@ def _expected(
             entry = records.get(item.broker_order_id)
             entered = entry is not None and entry.status == "filled"
             stop = _expected_stop(item, settled and entered, fills)
+            if item.proposal_id in followed:
+                # Its entry filled in part. An order of its own guards that part.
+                sizes = order_quantities(item.order)
+                whole = {key: -quantity for key, quantity in sizes.items()}
+                stop = stop._replace(quantities=whole, must_exist=False, rests=False)
             expected[item.stop_order_id] = stop
     return expected
 
@@ -359,6 +371,105 @@ def record_fills(
                 "broker": name,
             }
             ledger.append("fill", payload | fill.model_dump(mode="json"), clock())
+            added += 1
+    return added
+
+
+def unsettled(ledger: Ledger) -> dict[str, datetime]:
+    """Proposals sent to a broker whose fate nobody knows, and when they were sent.
+
+    The gateway writes an intent before it sends, so a crash, a timeout and an error
+    all leave one without an outcome. A reconciliation settles it once the order has
+    had time to show: by then the broker's history either holds it, which is a
+    finding, or does not.
+    """
+    known = {
+        event["payload"]["proposal_id"]
+        for event in ledger.events("order")
+        if event["payload"]["status"] != "error"
+    }
+    runs = [
+        datetime.fromisoformat(run["at"]) for run in ledger.events("reconciliation")
+    ]
+    last_run = max(runs, default=None)
+    sent = {}
+    for kind in ("intent", "order"):  # an error is recorded after the send
+        for event in ledger.events(kind):
+            at = datetime.fromisoformat(event["at"])
+            sent[event["payload"]["proposal_id"]] = at
+    return {
+        proposal_id: at
+        for proposal_id, at in sent.items()
+        if proposal_id not in known
+        and (last_run is None or last_run < at + SETTLE_AFTER)
+    }
+
+
+def recover_orders(
+    ledger: Ledger,
+    brokers: Mapping[BrokerName, Broker],
+    clock: Callable[[], datetime],
+    after: timedelta = SETTLE_AFTER,
+) -> int:
+    """Look for orders whose answer was lost, and record the ones a broker holds.
+
+    Nothing is sent. An order sent less than `after` ago is left alone: another process
+    may still be about to record it.
+    """
+    found = 0
+    for proposal_id, at in unsettled(ledger).items():
+        if clock() < at + after:
+            continue
+        for name, broker in sorted(brokers.items()):
+            result = broker.find(proposal_id)
+            if result is None:
+                continue
+            proposal = ledger.read("proposal", proposal_id)["payload"]
+            order = proposal["order"]
+            payload = {
+                "proposal_id": proposal_id,
+                "broker": name,
+                "source": order["source"],
+                "strategy_id": order["strategy_id"],
+                "status": result.status,
+                "broker_order_id": result.broker_order_id,
+                "stop_order_id": result.stop_order_id,
+                "recovered": True,
+            }
+            if "follows" in proposal:
+                payload["follows"] = proposal["follows"]
+            ledger.append("order", payload, clock())
+            found += 1
+    return found
+
+
+def record_adjustments(
+    ledger: Ledger,
+    brokers: Mapping[BrokerName, Broker],
+    clock: Callable[[], datetime],
+) -> int:
+    """Record each split and name change the ledger lacks, and each one taken back.
+
+    Only of stocks whose position follows from them. The first record of one that was
+    taken back stays: another, marked withdrawn, comes after it.
+    """
+    added = 0
+    for name, broker in sorted(brokers.items()):
+        shown, undecided = broker.adjustments()
+        ours = {
+            change.adjustment_id: change
+            for change in recorded_adjustments(ledger)
+            if change.broker == name
+            and change.kind != "review"
+            and not {change.from_instrument, change.to_instrument} & undecided
+        }
+        theirs = {change.adjustment_id: change for change in shown}
+        for key in sorted(ours.keys() ^ theirs.keys()):
+            change = theirs.get(key) or ours[key]
+            payload = change.model_dump(mode="json") | {"broker": name}
+            if key in ours:
+                payload["withdrawn"] = True
+            ledger.append("adjustment", payload, clock())
             added += 1
     return added
 

@@ -1,7 +1,8 @@
 """The broker interface the gateway routes to, and a simulated broker.
 
-No live adapter exists yet. The simulator fills marketable orders at the quote
-so the gate, ledger and confirmation flow can be exercised without a broker.
+No live adapter exists yet; `alpaca.py` trades a paper account. The simulator
+fills marketable orders at the quote so the gate, ledger and confirmation flow can
+be exercised without a broker.
 Resting limit and stop orders fill when `set_quote` moves the price through
 them. An entry's attached stop rests at the simulator as a protective order
 once the entry fills, shrinks with its position and is cancelled when that is
@@ -14,11 +15,11 @@ another process, compares our ledger with something we did not write into it.
 
 import json
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import AwareDatetime
@@ -44,6 +45,22 @@ SIM_SHORT_MAINTENANCE = Decimal("0.30")
 SIM_HISTORY = "sim-broker"
 
 
+class BrokerError(RuntimeError):
+    """A broker could not be read, or its answer cannot be trusted.
+
+    Its text is ours. It never repeats what the broker sent, which can hold an
+    account number, and never names a key. After a submit it means that nobody
+    knows whether the order exists.
+    """
+
+    # Protective stops the broker was asked to cancel first, by broker order ID.
+    stops_cancelled: tuple[str, ...] = ()
+
+
+class OrderRefused(BrokerError):
+    """The order was not placed, and is known not to exist at the broker."""
+
+
 OrderStatus = Literal["open", "filled", "rejected", "cancelled"]
 
 
@@ -61,6 +78,41 @@ class BrokerOrder(Frozen):
     status: OrderStatus
     fills: tuple[Fill, ...] = ()
     stop_order_id: str | None = None
+    # False when the stop the order carried is missing or already dead.
+    stop_works: bool = True
+    # Protective stops the broker had to cancel to send this order.
+    stops_cancelled: tuple[str, ...] = ()
+
+
+class Adjustment(Frozen):
+    """A change to a position that no order made.
+
+    A split or a name change, as the broker posted it and only once it added up. Or a
+    review: the owner has looked at a position nobody could follow and accepted what
+    the broker shows as the new starting point.
+    """
+
+    adjustment_id: str
+    kind: Literal["split", "name_change", "review"]
+    from_instrument: str
+    to_instrument: str
+    # Shares held before it and after it.
+    removed: Decimal
+    added: Decimal
+    # It comes before every fill from this time on.
+    at: AwareDatetime
+    # What the broker says a reviewed position cost. None for the other kinds.
+    cost_basis: Decimal | None = None
+
+
+def timeline(fills: Iterable[Any], changes: Iterable[Any]) -> Iterator[Any]:
+    """Fills in the order given, with each change before the first fill after it."""
+    waiting = sorted(changes, key=lambda change: change.at)
+    for fill in fills:
+        while waiting and waiting[0].at <= fill.filled_at:
+            yield waiting.pop(0)
+        yield fill
+    yield from waiting
 
 
 class OrderRecord(Frozen):
@@ -120,6 +172,9 @@ class Book(Frozen):
     day_start_equity: Decimal
     maintenance_requirement: Decimal
     positions: tuple[Position, ...]
+    # Positions that do not follow from the account's fills, and what is not known of
+    # each. Entries wait for the owner; a flatten may go on, and says so.
+    unexplained: dict[str, str] = {}
 
 
 class OrderHistory(Protocol):
@@ -137,6 +192,41 @@ class OrderHistory(Protocol):
 
 
 class Broker(OrderHistory, Protocol):
+    # Whether orders only exist in memory. Any other broker's orders need a person's
+    # confirmation each time.
+    simulated: bool
+    # Whether the terms its prices come under let a model read them.
+    prices_to_model: bool
+    # What the person agrees to with an entry that carries a stop, when part of it may
+    # fill with no stop at work: a fixed sentence, among its terms. None when a broker
+    # guards each share as it fills.
+    follow_up: str | None
+
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
+        """Splits and name changes behind the positions, oldest first.
+
+        With them the instruments whose position does not follow yet, of which nothing
+        can be said either way.
+        """
+        ...
+
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        """Take the kill switch to look at right before an entry is sent, and while
+        one is waited for."""
+        ...
+
+    def refusal(self, order: Order) -> str | None:
+        """Why this broker can never take such an order, or None. Reads nothing."""
+        ...
+
+    def terms(self, order: Order) -> tuple[str, ...]:
+        """What the broker adds to an order, as lines the person must see."""
+        ...
+
+    def find(self, client_order_id: str) -> BrokerOrder | None:
+        """The order sent with this ID, or None when the broker shows none."""
+        ...
+
     def book(self, account_alias: str, today: date) -> Book: ...
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]: ...
@@ -152,6 +242,9 @@ class Broker(OrderHistory, Protocol):
 
         A closing order must never open a position: the broker cancels one whose
         position is gone, and keeps an entry's attached stop within what is held.
+
+        Raises OrderRefused when the order does not exist. After any other error it
+        may exist, and it must not be sent again.
         """
         ...
 
@@ -204,6 +297,10 @@ class SimBroker:
     Positions, cash and open orders are lost on exit. With a history directory,
     the run's orders and fills stay in `sim-<run id>.json` there.
     """
+
+    simulated = True
+    prices_to_model = True
+    follow_up = None
 
     def __init__(
         self,
@@ -339,6 +436,29 @@ class SimBroker:
             maintenance_requirement=short * SIM_SHORT_MAINTENANCE,
             positions=positions,
         )
+
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
+        return (), frozenset()
+
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        return None  # an order fills or rests at once, so there is no wait to end
+
+    def refusal(self, order: Order) -> str | None:
+        return None
+
+    def terms(self, order: Order) -> tuple[str, ...]:
+        return ()
+
+    def find(self, client_order_id: str) -> BrokerOrder | None:
+        for order_id, record in self.records.items():
+            if record.client_order_id == client_order_id:
+                stop_id = f"{order_id}-stop"
+                return BrokerOrder(
+                    broker_order_id=order_id,
+                    status=record.status,
+                    stop_order_id=stop_id if stop_id in self.records else None,
+                )
+        return None
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]:
         return {key: self.market[key] for key in keys if key in self.market}
