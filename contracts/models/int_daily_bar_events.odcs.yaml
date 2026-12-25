@@ -137,3 +137,24 @@ schema:
     dimension: accuracy
     severity: error
     businessImpact: Holders seem to gain the whole payment one day and lose it on another, and a short the reverse.
+  - name: payment_restated_for_a_later_split
+    description: >-
+      At most one payment, within 60 days before a split of 3 or more either way, is within 10% of the payment
+      before it once multiplied by the split's ratio: an amount stated in shares after a split that had not
+      happened. Of 323 such payments in two years (December 2024 to December 2026, splits of 3 or more), two are
+      within 2%, the next is 28% off. One was XFLT (2026-03-16), mended since. Left is MST (2025-12-03, a 1-for-4
+      reverse split six days later), no source read. Smaller splits are left out, as an ordinary change of the
+      payment can match them: BITI's, at 1-for-2, is within 10%. For a new one, read the company's release.
+    type: sql
+    query: >-
+      with paid as (select symbol, day, cash, lag(cash) over (partition by symbol order by day) as before
+      from (select symbol, day, coalesce(dividend, declared_cash) as cash from {object}) where cash > 0),
+      split as (select symbol, day, coalesce(split_ratio, declared_ratio) as ratio from {object}
+      where coalesce(split_ratio, declared_ratio) >= 3 or coalesce(split_ratio, declared_ratio) <= 0.334)
+      select count(*) from paid where exists (select 1 from split where split.symbol = paid.symbol
+      and split.day > paid.day and split.day <= paid.day + 60
+      and paid.cash * split.ratio between paid.before / 1.1 and paid.before * 1.1)
+    mustBeLessOrEqualTo: 1
+    dimension: accuracy
+    severity: warning
+    businessImpact: Holders seem to be paid several times what they were, or a fraction of it.
