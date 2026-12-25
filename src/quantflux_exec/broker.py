@@ -649,6 +649,7 @@ class SimBroker:
         self._start_day()
         self._refuse_second_stop(order)
         self._refuse_uncovered_call(order)
+        self._refuse_promised_cash(order)
         self._next_id += 1
         order_id = f"sim-{self.run_id}-{self._next_id}"
         keys = {instrument_key(order.underlying, leg.option) for leg in order.legs}
@@ -704,6 +705,34 @@ class SimBroker:
         if free < order.quantity * leg.multiplier:
             raise OrderRefused(
                 "Refused: the shares that would cover this call are not free"
+            )
+
+    def _refuse_promised_cash(self, order: Order) -> None:
+        """As the adapter: what options can come to owe is not there for an entry."""
+        if order.purpose != "entry" or order.limit_price is None:
+            return
+        sizes = {key: item.quantity for key, item in self.holdings.items()}
+        kept = options.cash_kept(sizes) + sum(
+            options.cash_needed(resting)
+            for resting in self.open_orders.values()
+            if resting.purpose == "entry" and options.is_option(resting)
+        )
+        if options.is_option(order):
+            needed = options.cash_needed(order)
+        elif kept:
+            needed = order.quantity * order.limit_price
+        else:
+            return
+        short = sum(
+            abs(item.quantity) * self.market[key].price
+            for key, item in self.holdings.items()
+            if item.option is None and item.quantity < 0
+        )
+        # What a short was sold for is in the cash, and as much again is kept for it.
+        if needed > self.cash - 2 * short - kept:
+            raise OrderRefused(
+                "Refused: the account's own cash does not cover the most this can come "
+                "to owe, beside what is promised already."
             )
 
     def _refuse_second_stop(self, order: Order) -> None:

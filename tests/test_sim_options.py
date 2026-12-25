@@ -492,3 +492,24 @@ def test_a_bought_call_caps_one_sold_call_and_is_worth_nothing_more() -> None:
     far |= {contract(s, expiry=june): Decimal(1) for s in (90, 120)}
     for legs in (near | far, near | dict(reversed(far.items()))):
         assert options.worst_payout(legs) >= 1000
+
+
+def test_cash_promised_to_an_option_is_not_there_for_another_entry(desk) -> None:
+    """The gate leaves the width of a put spread to the broker, as at Alpaca."""
+    _, broker, clock, _ = desk
+    spread = order(
+        leg("buy", option=LOW),
+        leg("sell", option=PUT),
+        limit_price=-3,
+        quantity=2,
+    )
+    broker.cash = Decimal(1399)
+    with pytest.raises(OrderRefused, match="does not cover the most"):
+        broker.submit(spread, "short of a dollar", clock().date())
+    broker.cash = Decimal(1400)
+    assert broker.submit(spread, "covered", clock().date()).status == "filled"
+    # 2,000 in the account now, and all of it can be owed.
+    assert broker.cash == 2000
+    for more in (order(quantity=1), order(leg("buy", option=FAR), limit_price=2)):
+        with pytest.raises(OrderRefused, match="promised already"):
+            broker.submit(more, "more", clock().date())
