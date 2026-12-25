@@ -964,7 +964,7 @@ wheels = [
 [[package]]
 name = "odcs-covenant"
 version = "0.1.0"
-source = { git = "https://github.com/jtouley/covenant#d6c853e687f87bd6a1f23ee8e62f5c108f78946f" }
+source = { git = "https://github.com/jtouley/covenant?tag=v0.1.0#5df910d4d86f95324f9168981611e359b5ef10fd" }
 dependencies = [
     { name = "dbt-core" },
     { name = "dbt-duckdb" },
@@ -1377,13 +1377,13 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "mcp", specifier = ">=1.26,<2" },
-    { name = "odcs-covenant", git = "https://github.com/jtouley/covenant" },
-    { name = "odcs-covenant", extras = ["huggingface"], marker = "extra == 'backup'", git = "https://github.com/jtouley/covenant" },
+    { name = "odcs-covenant", git = "https://github.com/jtouley/covenant?tag=v0.1.0" },
+    { name = "odcs-covenant", extras = ["huggingface"], marker = "extra == 'backup'", git = "https://github.com/jtouley/covenant?tag=v0.1.0" },
 ]
 provides-extras = ["backup"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "odcs-covenant", extras = ["dev", "huggingface"], git = "https://github.com/jtouley/covenant" }]
+dev = [{ name = "odcs-covenant", extras = ["dev", "huggingface"], git = "https://github.com/jtouley/covenant?tag=v0.1.0" }]
 
 [[package]]
 name = "rapidfuzz"

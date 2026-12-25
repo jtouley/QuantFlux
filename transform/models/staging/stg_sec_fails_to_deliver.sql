@@ -4,7 +4,7 @@ select
   CASE WHEN year(CAST(try_strptime(NULLIF(trim("settlement_date"), ''), '%Y%m%d') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("settlement_date"), ''), '%Y%m%d') AS DATE)) >= 1000 OR regexp_extract(NULLIF(trim("settlement_date"), ''), '^([0-9]{4})[0-9]{1,2}[0-9]{1,2}$', 1) = lpad(CAST(year(CAST(try_strptime(NULLIF(trim("settlement_date"), ''), '%Y%m%d') AS DATE)) AS VARCHAR), 4, '0')) AND NULLIF(trim("settlement_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("settlement_date"), ''), '%Y%m%d') AS DATE) END AS "settlement_date",
   NULLIF(trim("cusip"), '') AS "cusip",
   NULLIF(trim("symbol"), '') AS "symbol",
-  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("fails_shares"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("fails_shares"), '') END AS BIGINT) AS "fails_shares",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("fails_shares"), ''), '[-+]?[0-9]{1,40}([.]0*)?') THEN NULLIF(trim("fails_shares"), '') END AS BIGINT) AS "fails_shares",
   NULLIF(trim("issuer_name"), '') AS "issuer_name",
   NULLIF(trim("price"), '') AS "price",
   TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("file_last_modified"), ''), '[0-9]{4}[-/].*') THEN NULLIF(trim("file_last_modified"), '') END AS TIMESTAMP WITH TIME ZONE) AS "file_last_modified",

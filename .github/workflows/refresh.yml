@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
+      - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
+      - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
         with:
           sync: --no-dev --extra backup
       # Until the owner sets the loop up, neither dataset is there.
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
+      - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -140,7 +140,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
+      - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
         with:
           sync: --no-dev --extra backup
       - id: pull

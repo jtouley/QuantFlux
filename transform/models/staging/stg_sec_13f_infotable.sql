@@ -2,12 +2,12 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("infotable_sk"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("infotable_sk"), '') END AS BIGINT) AS "infotable_sk",
+  TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("infotable_sk"), ''), '[-+]?[0-9]{1,40}([.]0*)?') THEN NULLIF(trim("infotable_sk"), '') END AS BIGINT) AS "infotable_sk",
   NULLIF(trim("nameofissuer"), '') AS "nameofissuer",
   NULLIF(trim("titleofclass"), '') AS "titleofclass",
   NULLIF(trim("cusip"), '') AS "cusip",
-  CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[0-9]{1,12}([.][0-9]{1,6})?') THEN CAST(TRY_CAST(NULLIF(trim("value"), '') AS DECIMAL(18, 6)) AS DECIMAL(38, 6)) ELSE TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("value"), '') END AS DECIMAL(38, 6)) END AS "value",
-  CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[0-9]{1,12}([.][0-9]{1,6})?') THEN CAST(TRY_CAST(NULLIF(trim("sshprnamt"), '') AS DECIMAL(18, 6)) AS DECIMAL(38, 6)) ELSE TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("sshprnamt"), '') END AS DECIMAL(38, 6)) END AS "sshprnamt",
+  CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[0-9]{1,12}([.][0-9]{1,6})?') THEN CAST(TRY_CAST(NULLIF(trim("value"), '') AS DECIMAL(18, 6)) AS DECIMAL(38, 6)) ELSE TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("value"), ''), '[-+]?([0-9]{1,40}([.][0-9]*)?|[.][0-9]+)([eE][-+]?([0-9]{1,2}|[0-2][0-9]{2}|30[0-8]))?') THEN NULLIF(trim("value"), '') END AS DECIMAL(38, 6)) END AS "value",
+  CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[0-9]{1,12}([.][0-9]{1,6})?') THEN CAST(TRY_CAST(NULLIF(trim("sshprnamt"), '') AS DECIMAL(18, 6)) AS DECIMAL(38, 6)) ELSE TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("sshprnamt"), ''), '[-+]?([0-9]{1,40}([.][0-9]*)?|[.][0-9]+)([eE][-+]?([0-9]{1,2}|[0-2][0-9]{2}|30[0-8]))?') THEN NULLIF(trim("sshprnamt"), '') END AS DECIMAL(38, 6)) END AS "sshprnamt",
   NULLIF(trim("sshprnamttype"), '') AS "sshprnamttype",
   NULLIF(trim("putcall"), '') AS "putcall",
   NULLIF(trim("investmentdiscretion"), '') AS "investmentdiscretion",

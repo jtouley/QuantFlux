@@ -1126,8 +1126,9 @@ that here. What lives in this repository is only QuantFlux's own: the catalog,
 contracts, products and metrics, the adapters for its publishers, its tools and the
 order gateway.
 
-- `uv.lock` pins covenant to one commit. `uv lock --upgrade-package odcs-covenant`
-  takes the newest; change the commit in `.github/workflows/` to the same one.
+- `pyproject.toml` names a release of covenant by its tag, and `uv.lock` holds the
+  commit. Dependabot raises both, and the actions in `.github/workflows/`, in the week
+  a release comes out. After one that changes generated files: `uv run covenant generate`.
 - Something covenant should do and does not is an
   [issue there](https://github.com/jtouley/covenant/issues), not code here.
   `covenant lint` refuses the usual ways round: its private parts, patches, a second
