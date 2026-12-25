@@ -2,8 +2,8 @@
 select
   CAST(src."symbol" AS VARCHAR) AS "symbol",
   CAST(src."day" AS DATE) AS "day",
-  CAST((greatest(least(src.ret_5 - median(src.ret_5) over (partition by day), 1), -1)) AS DOUBLE) AS "abn_5",
-  CAST((greatest(least(src.ret_21 - median(src.ret_21) over (partition by day), 1), -1)) AS DOUBLE) AS "abn_21",
-  CAST((greatest(least(src.ret_63 - median(src.ret_63) over (partition by day), 1), -1)) AS DOUBLE) AS "abn_63",
+  CAST((CASE WHEN src.ret_5 IS NOT NULL THEN greatest(least(src.ret_5 - median(src.ret_5) over (partition by day), 1), -1) END) AS DOUBLE) AS "abn_5",
+  CAST((CASE WHEN src.ret_21 IS NOT NULL THEN greatest(least(src.ret_21 - median(src.ret_21) over (partition by day), 1), -1) END) AS DOUBLE) AS "abn_21",
+  CAST((CASE WHEN src.ret_63 IS NOT NULL THEN greatest(least(src.ret_63 - median(src.ret_63) over (partition by day), 1), -1) END) AS DOUBLE) AS "abn_63",
   CAST(src."outcome_available_at" AS TIMESTAMP WITH TIME ZONE) AS "outcome_available_at"
 from {{ ref('int_forward_returns') }} AS src

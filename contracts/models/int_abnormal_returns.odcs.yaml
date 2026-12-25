@@ -2,13 +2,14 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_abnormal_returns
 name: 'Forward returns less the same day''s cross-sectional median'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Remove the market's move from each forward return, so an event's outcome is what it added.
   usage: Feed event studies such as int_insider_event_outcomes.
   limitations: The benchmark is the median stock that day, not a cap-weighted index, and returns are clipped
-    to plus or minus 100 percent so a bad print or a reused ticker cannot dominate an average.
+    to plus or minus 100 percent so a bad print or a reused ticker cannot dominate an average. A horizon
+    is null while its forward return is.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_forward_returns}
@@ -25,21 +26,37 @@ schema:
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: 5-bar return less the day's median, clipped to [-1, 1].
+    description: 5-bar return less the day's median, clipped to [-1, 1]; null when ret_5 is.
     customProperties:
-    - {property: expression, value: "greatest(least(src.ret_5 - median(src.ret_5) over (partition by day), 1), -1)"}
+    - {property: expression, value: "CASE WHEN src.ret_5 IS NOT NULL THEN greatest(least(src.ret_5 - median(src.ret_5) over (partition by day), 1), -1) END"}
   - name: abn_21
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: 21-bar return less the day's median, clipped to [-1, 1].
+    description: 21-bar return less the day's median, clipped to [-1, 1]; null when ret_21 is.
     customProperties:
-    - {property: expression, value: "greatest(least(src.ret_21 - median(src.ret_21) over (partition by day), 1), -1)"}
+    - {property: expression, value: "CASE WHEN src.ret_21 IS NOT NULL THEN greatest(least(src.ret_21 - median(src.ret_21) over (partition by day), 1), -1) END"}
   - name: abn_63
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: 63-bar return less the day's median, clipped to [-1, 1].
+    description: 63-bar return less the day's median, clipped to [-1, 1]; null when ret_63 is.
     customProperties:
-    - {property: expression, value: "greatest(least(src.ret_63 - median(src.ret_63) over (partition by day), 1), -1)"}
+    - {property: expression, value: "CASE WHEN src.ret_63 IS NOT NULL THEN greatest(least(src.ret_63 - median(src.ret_63) over (partition by day), 1), -1) END"}
   - {name: outcome_available_at, physicalType: TIMESTAMP WITH TIME ZONE, logicalType: timestamp, required: false, description: When the 63-bar outcome is known.}
+  quality:
+  - name: no_outcome_before_its_bars
+    description: >-
+      No abnormal return without the later bars it is measured over: a symbol's last 6, 22 and 64 bars have no
+      5, 21 and 63-bar value, and no 63-bar value lacks outcome_available_at. Counts the rows that do (none
+      on the 5,950,318 real rows; the unguarded clip, which made a null return 1, left 995,409).
+    type: sql
+    query: >-
+      select count(*) from (select abn_5, abn_21, abn_63, outcome_available_at,
+      row_number() over (partition by symbol order by day desc) as from_end from {object}) as bars
+      where (abn_5 is not null and from_end <= 6) or (abn_21 is not null and from_end <= 22)
+      or (abn_63 is not null and (from_end <= 64 or outcome_available_at is null))
+    mustBe: 0
+    dimension: consistency
+    severity: error
+    businessImpact: A made-up return of 100 percent is averaged into an event study as if it had happened.
