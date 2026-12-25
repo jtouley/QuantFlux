@@ -1531,12 +1531,14 @@ class Gateway:
                     agreed[(item.broker, order_id)] = price, item
         changes = recorded_adjustments(self.ledger)
         found = {}
-        for place, record in self._records().items():
-            if record.status != "open" or place not in agreed:
-                continue
-            if record.split != 1:
-                continue  # its broker followed the split itself
-            price, item = agreed[place]
+        # Not one that is done, nor one whose broker followed the split itself.
+        resting = {
+            place: record
+            for place, record in self._records().items()
+            if record.status == "open" and record.split == 1
+        }
+        for place in sorted(resting.keys() & agreed.keys()):
+            record, (price, item) = resting[place], agreed[place]
             now = price / _ratio_since(item, changes)
             (quantity,) = record.quantities.values()
             worse = (now - record.stop_price) * (1 if quantity < 0 else -1)

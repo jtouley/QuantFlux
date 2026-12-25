@@ -135,6 +135,57 @@ def test_one_stock_is_held_one_way_and_a_long_account_sells_nothing_short() -> N
         DayBook(cash=D(1)).send(sent(1, "e", **SHORT))
 
 
+def beside(*rest, short, long=99) -> DayBook:
+    """A short in ACME beside a long in BOLT, both at 100, from the first session."""
+    return book(
+        sent(1, "s", **(SHORT | short)),
+        sent(1, "l", quantity=long, limit=101, symbol="BOLT"),
+        *rest,
+    )
+
+
+ENTERED = session(1, ACME=flat(100), BOLT=flat(100))
+
+
+@pytest.mark.parametrize("how", ["stop", "flatten"])
+def test_an_account_below_zero_ends_though_no_short_is_left(how) -> None:
+    gap = session(2, ACME=flat(400), BOLT=flat(100))
+    leaves = [sent(2, "f", kind="flatten", side="buy", quantity=80)]
+    found = beside(
+        ENTERED, *(leaves if how == "flatten" else []), gap, short={"quantity": 80}
+    )
+    assert found.ended_on == day(2) and found.equity == 0
+    found.settle(session(3, ACME=flat(100), BOLT=flat(300)))
+    assert found.equity == 0
+
+
+@pytest.mark.parametrize("opened", [99, 98])
+def test_a_short_sold_during_the_day_meets_that_days_high(opened) -> None:
+    wild = session(1, ACME=bar(opened, 135, 97, 98), BOLT=flat(100))
+    found = beside(wild, short={"quantity": 99, "stop": 138})
+    assert found.forced == [day(1)] and "ACME" not in found.held
+    assert found.equity == 10_000 - 99 * 36
+    assert (day(1), "ACME") in found.stopped
+
+
+def test_what_is_owed_at_the_open_is_not_spent_that_morning() -> None:
+    found = held(sent(2, "l", quantity=99, limit=101, symbol="BOLT"))
+    found.settle(session(2, ACME=flat(180), BOLT=flat(100)))
+    assert found.orders["l"].status == "rejected"
+
+
+def test_a_forced_cover_of_a_stock_without_a_price_is_no_win() -> None:
+    found = beside(
+        sent(1, "c", **(SHORT | {"symbol": "CORK", "quantity": 20, "stop": 9_000})),
+        session(1, ACME=flat(100), BOLT=flat(100), CORK=flat(100)),
+        session(2, ACME=flat(100), BOLT=flat(100), CORK=flat(20)),
+        session(3, ACME=bar(100, 180, 100, 100), BOLT=flat(100)),
+        short={"quantity": 60, "stop": 9_000},
+    )
+    paid = {f.instrument: f.price for f in found.fills if "margin" in f.fill_id}
+    assert paid == {"ACME": 180, "CORK": 100}
+
+
 # The same money as the backtester ----------------------------------------------
 
 

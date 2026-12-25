@@ -21,9 +21,11 @@ at what price, follows from four numbers a day: open, high, low and close.
 - A short is the mirror of all this: it is sold at its limit or better, its stop buys at
   the worse of its price and the open, and its target waits below. It owes the
   dividends, and a declared fee for every night on what it owes (`Margin`).
-- Margin is checked once a session after the open, at each stock's worst price of the
-  day or at the stop that ends the position before. An account under it buys every
-  short back at those prices. One worth nothing or less ends there.
+- Margin is checked after the open, and again when an entry fills during the day, at
+  each stock's worst price of the day or at the stop that ends the position before. An
+  account under it buys every short back at those prices and enters nothing more that
+  day. One worth nothing or less, then or at a close, ends there. Whether a short may be
+  opened is judged when it is sent, and at its fill only by what it takes to keep it.
 - A short whose stock trades no more is closed at the higher of its last close and what
   it was sold for, so that it never counts as a win.
 - A split changes every share, stop, target and limit alike. A dividend is paid in cash
@@ -210,6 +212,8 @@ class DayBook:
     changes: list[Adjustment] = field(default_factory=list)
     losses: list[LossSale] = field(default_factory=list)
     day_trades: list[date] = field(default_factory=list)
+    # Positions that ended without the strategy's wish: by a stop, a margin or a stock
+    # that trades no more.
     stopped: list[tuple[date, str]] = field(default_factory=list)
     # Equity at each close, by session.
     marks: dict[date, Decimal] = field(default_factory=dict)
@@ -296,9 +300,18 @@ class DayBook:
         self._at_the_open(session.bars)
         self._moment = session.opens_at + (session.closes_at - session.opens_at) / 2
         self._check_margin(session.bars)
-        self._during_the_day(session.bars)
+        if self._during_the_day(session.bars):
+            self._check_margin(session.bars)  # the high came after a short was sold
         self._moment = session.closes_at
         self._gone(session.bars)
+        self._close(session)
+        if self.margin is not None and self.equity <= 0:
+            self._end()
+        self.marks[session.session] = self.equity
+        self.last = session
+
+    def _close(self, session: Session) -> None:
+        """Take the day's last prices, and what a trade costs after it."""
         for symbol, bar in session.bars.items():
             self.closes[symbol] = bar.close
             self.closed_at[symbol] = session.closes_at
@@ -307,10 +320,6 @@ class DayBook:
         for item in self.open("entry", "flatten"):
             if item.for_session <= session.session:
                 item.status = "cancelled"
-        if self._shorts() and self.equity <= 0:
-            self._end()
-        self.marks[session.session] = self.equity
-        self.last = session
 
     # Shorts ---------------------------------------------------------------------
 
@@ -324,11 +333,17 @@ class DayBook:
     def _worst(self, symbol: str, holding: Holding, bar: DayBar | None) -> Decimal:
         """The worst price a position sees in a day, or the stop that ends it before."""
         if bar is None:
-            return self.closes[symbol]
+            return self._last_known(symbol, holding)
         stops = [i.price for i in self.open("stop") if i.symbol == symbol]
         if holding.quantity < 0:
             return min([bar.high, *([max(stops)] if stops else [])])
         return max([bar.low, *([min(stops)] if stops else [])])
+
+    def _last_known(self, symbol: str, holding: Holding) -> Decimal:
+        """The last close, where nothing trades. For a short never one that is a win."""
+        if holding.quantity > 0:
+            return self.closes[symbol]
+        return max(self.closes[symbol], holding.average)
 
     def _check_margin(self, bars: Mapping[str, DayBar]) -> None:
         """Buy every short back when the day's worst moment breaks the margin."""
@@ -342,7 +357,10 @@ class DayBook:
         if equity >= needed:
             return
         self.forced.append(self._day)
+        for item in self.open("entry"):
+            item.status = "cancelled"
         for name, holding in self._shorts():
+            self.stopped.append((self._day, name))
             order_id = f"margin-{name}"
             self._reduce(order_id, name, holding, abs(holding.quantity), worst[name])
         owned = (h.quantity * worst[n] for n, h in self.held.items())
@@ -366,9 +384,8 @@ class DayBook:
         """Sell at the last close known, and take every order on the stock away."""
         holding = self.held.get(symbol)
         if holding is not None:
-            size, last = abs(holding.quantity), self.closes[symbol]
-            if holding.quantity < 0:
-                last = max(last, holding.average)
+            size, last = abs(holding.quantity), self._last_known(symbol, holding)
+            self.stopped.append((self._day, symbol))
             self._reduce(f"gone-{symbol}", symbol, holding, size, last)
         for item in self.open():
             if item.symbol == symbol:
@@ -417,6 +434,8 @@ class DayBook:
         self.cash += before * bar.dividend
 
     def _at_the_open(self, bars: Mapping[str, DayBar]) -> None:
+        for symbol in self.held.keys() & bars.keys():
+            self.closes[symbol] = bars[symbol].open  # what is owed is known by now
         for item in self._due("flatten", bars):
             self._leave(item, bars[item.symbol].open)
         for kind in ("stop", "target"):
@@ -430,7 +449,9 @@ class DayBook:
                 if stop is not None and stop.reached(opened):
                     self._leave(stop, opened)  # it opened past its own stop
 
-    def _during_the_day(self, bars: Mapping[str, DayBar]) -> None:
+    def _during_the_day(self, bars: Mapping[str, DayBar]) -> bool:
+        """Work the orders at rest. Whether an entry filled and its position stays."""
+        stays = False
         for item in self.open("stop"):
             if item.symbol in bars and item.reached_in(bars[item.symbol]):
                 self._leave(item, item.price)
@@ -442,6 +463,8 @@ class DayBook:
                 stop = self._enter(item, item.price)
                 if stop is not None and stop.reached_in(bars[item.symbol]):
                     self._leave(stop, stop.price)
+                stays = stays or item.symbol in self.held
+        return stays
 
     # Fills --------------------------------------------------------------------
 

@@ -919,8 +919,11 @@ day's worst prices, with every short bought back when it fails; the declared bor
 every night; dividends owed; and an account worth nothing ends there. A stop buys at the
 worse of its price and the open. Nobody here knows what could be borrowed, so every stock is
 assumed to be, at that fee, and each order says so. The tests give the day book and the
-backtester's short account the same trades and get the same money. The backtest differs from
-the loop in two things: it resizes every position at each rebalance, and it has no stop. In
+backtester's short account the same trades and get the same money. Their results still
+differ, because the backtest resizes every position at each rebalance, trades at closes,
+has no stop, buys back at its last close a stock that had no price that day, and keeps its
+N-session calendar when the loop misses an evening. Cash that is still borrowed after a
+forced purchase pays no interest in either. In
 your limits, `shorts` must allow them and the strategy's `asset_classes` must name `short`.
 
 **What it keeps.** The account is worked out from its ledger alone: the cash it opened

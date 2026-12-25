@@ -117,6 +117,11 @@ def event_id(day: date, *names: str) -> str:
     return f"{day:%Y%m%d}".ljust(EVENT_DIGITS, "0") + f"-{digest}"
 
 
+def _refuse_an_ended(book: DayBook) -> None:
+    if book.ended_on is not None:
+        raise Halt("its account is worth nothing, and ended")
+
+
 def _contradicted(move: Decimal, split: Decimal) -> bool:
     """Whether an overnight move is likelier without the listed split than with it."""
     if 1 / SHOWS < split < SHOWS:
@@ -175,6 +180,7 @@ class Account:
     def settle(self, last: date) -> int:
         """Every session up to `last` that the ledger lacks, oldest first."""
         book = book_of(self.ledger)
+        _refuse_an_ended(book)
         after = book.last.session if book.last else None
         due = sessions(self.first_day, last)
         due = [day for day in due if after is None or day > after]
@@ -187,8 +193,7 @@ class Account:
         for day in due:
             self._settle(book, day, prices)
             book = book_of(self.ledger)
-            if book.ended_on is not None:
-                raise Halt("its account is worth nothing, and ended")
+            _refuse_an_ended(book)
         return len(due)
 
     def _settle(self, book: DayBook, day: date, prices: DayPrices) -> None:

@@ -11,7 +11,7 @@ even if this broker took it.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -110,6 +110,15 @@ def book_of(ledger: Ledger) -> DayBook:
     )
 
 
+def _requirement(book: DayBook, positions: Iterable[Position]) -> Decimal:
+    """Equity the positions need: none where all are stocks bought with cash."""
+    positions = tuple(positions)
+    if all(item.quantity >= 0 for item in positions):
+        return Decimal(0)
+    needs = (book.margin.keeps(item.quantity, item.price) for item in positions)
+    return sum(needs, Decimal(0))
+
+
 class DayBroker:
     """An evening's view of the account. `next_open` is when its orders are due."""
 
@@ -175,10 +184,7 @@ class DayBroker:
             # What a short is sold for is owed, and buys nothing.
             cash=now.free_cash - sum(max(0, money) for _, money in waiting.values()),
             day_start_equity=start,
-            maintenance_requirement=sum(
-                (now.margin.keeps(item.quantity, item.price) for item in positions),
-                Decimal(0),
-            ),
+            maintenance_requirement=_requirement(now, positions),
             positions=tuple(positions),
         )
 

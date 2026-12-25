@@ -121,15 +121,36 @@ class _Purse:
     def __init__(self, plan: Plan, book: DayBook) -> None:
         self.book, self.cash, self.spare = book, book.free_cash, _margin_left(book)
         self.swaps = bool(plan.sell)
+        needed = sum(
+            (self._part(share) * self._needs(name, share) for name, share in plan.buy),
+            Decimal(0),
+        )
+        # As the backtester: all are made smaller alike where the margin is short.
+        self.fit = min(Decimal(1), self.spare / needed) if needed else Decimal(1)
 
-    def shares(self, side: int, wanted: Decimal, worst: Decimal) -> Decimal:
+    def _part(self, share: float) -> Decimal:
+        return self.book.equity * abs(Decimal(str(share)))
+
+    def _needs(self, symbol: str, share: float) -> Decimal:
+        """Equity to open a position, for each dollar of it."""
+        price = self.book.closes.get(symbol)
+        if price is None or symbol not in self.book.costs:
+            return Decimal(0)  # it is not entered
+        return self.book.margin.opens(Decimal(1 if share > 0 else -1), price) / price
+
+    def wanted(self, share: float) -> tuple[Decimal, Decimal]:
+        """The money a stock should have, and what the margin leaves of it."""
+        return self._part(share), self._part(share) * self.fit
+
+    def shares(self, side: int, share: float, worst: Decimal) -> Decimal:
         """How many shares fit the part wanted, the cash and the margin, costs paid.
 
         None at all when most of the money comes free only tomorrow, by what leaves
         tonight: the stock is then bought whole.
         """
+        wanted, fits = self.wanted(share)
         needs = self.book.margin.opens(Decimal(side), worst) / worst
-        money = min(wanted, self.spare / needs, self.cash if side > 0 else wanted)
+        money = min(fits, self.spare / needs, self.cash if side > 0 else wanted)
         if self.swaps and money < wanted * NEARLY:
             return Decimal(0)
         shares = (money / worst).to_integral_value(rounding=ROUND_DOWN)
@@ -152,8 +173,8 @@ def _entry(
     room = close * terms.room_pct / 100
     limit = tick(close + side * room, ROUND_DOWN if side > 0 else ROUND_UP)
     # What a share takes at the worst price it can be had for: a short's is higher.
-    worst = max(limit, close + room) * (1 + book.costs[symbol] / 10_000)
-    shares = purse.shares(side, book.equity * abs(Decimal(str(share))), worst)
+    worst = (limit if side > 0 else close + room) * (1 + book.costs[symbol] / 10_000)
+    shares = purse.shares(side, share, worst)
     if limit <= 0 or shares < 1:
         return None
     return _order(

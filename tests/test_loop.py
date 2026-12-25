@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from daybook_fixtures import flat, session
 from loop_fixtures import (
     DAYS,
     NAMES,
@@ -26,13 +27,14 @@ from loop_fixtures import (
     write_market,
 )
 
+from quantflux_exec.daybook import DayBook
 from quantflux_exec.daybroker import book_of, fingerprint
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import load_strategies
 from quantflux_exec.server import Gateway, Placement
 from quantflux_research import compete, daybars, dayrun, loop, loop_cli
 from quantflux_research.backtest import Research, load_bars, rebalance_days
-from quantflux_research.decide import Ranked, load_rule
+from quantflux_research.decide import Plan, Ranked, load_rule
 
 CORRECTED = "20260925T000000Z-" + "0" * 12
 KINDS = {
@@ -644,6 +646,7 @@ def test_an_account_a_short_has_emptied_halts_for_good(house) -> None:
     home.prices[name][left[0]] = bar._replace(high=bar.high * 5)
     found = [home.evening(day)[0] for day in left[:3]]
     assert [item.state for item in found] == ["halted"] * 3
+    assert home.run()[0].state == "halted"  # a second run says so too
     assert "worth nothing" in home.why()[0]
     assert book_of(ledger).equity == 0
 
@@ -655,3 +658,36 @@ def test_a_dropped_strategy_buys_its_shorts_back(house) -> None:
     assert home.evening(left[0])[0].state == "dropped"
     home.evening(left[1])
     assert not book_of(home.ledger("swing")).held
+
+
+def test_a_short_bought_back_by_force_waits_for_the_next_rebalance(house) -> None:
+    both = shorts(rebalance=30, loop={"short_stop_pct": 1000})
+    home = house(swing=both)
+    name, left = until_short(home)
+    bar = home.prices[name][left[0]]
+    home.prices[name][left[0]] = bar._replace(high=round(bar.high * 1.9, 2))
+    for day in left[:5]:
+        assert home.evening(day)[0].state != "halted", home.why()
+    book = book_of(home.ledger("swing"))
+    assert book.forced == [left[0]] and name not in book.held
+    assert not [i for i in book.open("entry") if i.symbol == name]
+
+
+def test_a_short_margin_makes_every_entry_smaller_alike() -> None:
+    """Two dollars need all of a stock's value, and the others half of it or more."""
+    prices = {"ACME": 2, "BOLT": 100, "CORK": 4}
+    book = DayBook(cash=Decimal(100_000), margin=dayrun.margin_rules())
+    book.settle(session(0, **{name: flat(price) for name, price in prices.items()}))
+    plan = Plan((), (("ACME", 0.9), ("BOLT", -0.55), ("CORK", -0.55)), ())
+    rule = Ranked(
+        frozenset(prices), Research.model_validate(without_loop(shorts())), 25.0
+    )
+    terms = dayrun.Terms("swing", "loop-paper", Decimal(1))
+    orders = dayrun.evening_orders(plan, rule, book, terms).orders
+    worth = [float(o.quantity) * prices[o.underlying] / 1000 for o in orders]
+    parts = [worth[0] / 90, worth[1] / 55, worth[2] / 55]
+    assert min(parts) > 0.5 and max(parts) - min(parts) < 0.03
+
+
+def without_loop(research: dict) -> dict:
+    return {key: value for key, value in research.items() if key != "loop"}
