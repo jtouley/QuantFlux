@@ -8,7 +8,7 @@ select
   CAST(src."volume" AS DOUBLE) AS "volume",
   CAST(j1."__j1_split_ratio" AS DOUBLE) AS "split_ratio",
   CAST((case when src.symbol = 'BREA' and src.day = DATE '2025-06-26' then 0.1 when src.symbol = 'OP' and src.day = DATE '2025-08-25' then 0.04 when src.symbol = 'STRR' and src.day = DATE '2025-09-05' then 0.23 when src.symbol = 'WOLF' and src.day = DATE '2025-09-29' then 0.008352 end) AS DOUBLE) AS "declared_ratio",
-  CAST((case when src.symbol = 'ARI' and src.day = DATE '2026-10-30' then 4.10 when src.symbol = 'BBUC' and src.day = DATE '2026-03-23' then 0.0625 when src.symbol = 'SITC' and src.day = DATE '2025-09-02' then 3.25 when src.symbol = 'VISN' and src.day = DATE '2026-08-28' then 5.00 end) AS DOUBLE) AS "declared_cash",
+  CAST((case when src.symbol = 'ARI' and src.day = DATE '2026-10-30' then 4.10 when src.symbol = 'BBUC' and src.day = DATE '2026-03-23' then 0.0625 when src.symbol = 'SITC' and src.day = DATE '2025-09-02' then 3.25 when src.symbol = 'VISN' and src.day = DATE '2026-08-28' then 5.00 when src.symbol = 'XFLT' and src.day = DATE '2026-03-16' then 0.06 end) AS DOUBLE) AS "declared_cash",
   CAST((coalesce(src.session_number - lag(src.session_number) over (partition by src.symbol order by src.day) > 21, true) or (src.symbol = 'CTVA' and src.day = DATE '2026-10-01') or (src.symbol = 'RNA' and src.day = DATE '2026-02-27')) AS BOOLEAN) AS "starts_series",
   CAST(j2."__j2_dividend" AS DOUBLE) AS "dividend"
 from {{ ref('int_daily_bars') }} AS src

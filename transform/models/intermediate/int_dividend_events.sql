@@ -5,5 +5,5 @@ select
   CAST((sum(cash_amount)) AS DOUBLE) AS "dividend"
 from {{ ref('stg_massive_dividends') }} AS src
 asof join (select "symbol" AS "__key1", "day" AS "__key2", "day" AS "__j1_day" from {{ ref('int_daily_bars') }}) AS j1 on src."symbol" = j1."__key1" and src."ex_dividend_date" <= j1."__key2"
-where currency = 'USD' and not (symbol = 'BBUC' and ex_dividend_date = DATE '2026-03-23' and cash_amount = 0.625) and not (symbol = 'CYCC' and ex_dividend_date = DATE '2025-04-29' and cash_amount = 0.15) and not (symbol = 'SITC' and ex_dividend_date = DATE '2025-08-15' and cash_amount = 3.25) and not (symbol = 'VISN' and ex_dividend_date = DATE '2026-08-17' and cash_amount = 5)
+where currency = 'USD' and not (symbol = 'BBUC' and ex_dividend_date = DATE '2026-03-23' and cash_amount = 0.625) and not (symbol = 'CYCC' and ex_dividend_date = DATE '2025-04-29' and cash_amount = 0.15) and not (symbol = 'GNS' and ex_dividend_date in (DATE '2025-11-28', DATE '2026-07-31') and cash_amount = 0.1) and not (symbol = 'SITC' and ex_dividend_date = DATE '2025-08-15' and cash_amount = 3.25) and not (symbol = 'VISN' and ex_dividend_date = DATE '2026-08-17' and cash_amount = 5) and not (symbol = 'XFLT' and ex_dividend_date = DATE '2026-03-16' and cash_amount = 0.3)
 group by 1, 2

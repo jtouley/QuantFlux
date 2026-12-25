@@ -381,8 +381,8 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
         ),
     },
     "int_daily_bar_events.large_payment_without_a_fall": {
-        "five payments dated before their fall": (
-            "update {rows} set dividend = 3 where rowid between 100 and 104"
+        "four payments dated before their fall": (
+            "update {rows} set dividend = 3 where rowid between 100 and 103"
         ),
     },
     "int_daily_bar_events.declared_event_is_still_missing": {

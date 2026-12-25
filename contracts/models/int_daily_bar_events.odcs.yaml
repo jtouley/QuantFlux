@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'
-version: 1.3.0
+version: 1.4.0
 status: active
 description:
   purpose: Put each day's corporate actions beside its bar, so returns can account for them.
@@ -68,7 +68,9 @@ schema:
       Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating Distribution". BBUC 2026-03-23, 0.0625:
       its dividend history, bbuc.brookfield.com/stock-information/dividends. SITC 2025-09-02, 3.25: the company's
       release of 1 August 2025, images.sitecenters.com/web/pdf/press-releases/08012025.pdf. VISN 2026-08-28, 5.00:
-      8-K exhibit 99.1, sec.gov/Archives/edgar/data/1517228/000119312526336699.
+      8-K exhibit 99.1, sec.gov/Archives/edgar/data/1517228/000119312526336699. XFLT 2026-03-16, 0.06 before its reverse
+      split: the trust's release of 6 March 2026, "XAI Octagon Floating Rate & Alternative Income Trust Announces
+      1-for-5 Reverse Stock Split and Effective Date".
     logicalTypeOptions: {minimum: 0}
     customProperties:
     - property: expression
@@ -78,6 +80,7 @@ schema:
         when src.symbol = 'BBUC' and src.day = DATE '2026-03-23' then 0.0625
         when src.symbol = 'SITC' and src.day = DATE '2025-09-02' then 3.25
         when src.symbol = 'VISN' and src.day = DATE '2026-08-28' then 5.00
+        when src.symbol = 'XFLT' and src.day = DATE '2026-03-16' then 0.06
         end
   - name: starts_series
     physicalType: BOOLEAN
@@ -119,10 +122,10 @@ schema:
     businessImpact: The event would be applied twice, a false loss or gain as large as the one it mends.
   - name: large_payment_without_a_fall
     description: >-
-      At most four payments of over 20% of the price come on a day the price fell by less than half of them. Of 101
-      such payments in two years, 94 show the fall. SITC and VISN were dated too early and CYCC's was not the
-      common stock's, all three mended since. Left are CPIX (2026-08-03, right by its options notice: the stock
-      rose), GNS (2026-07-31, no source read) and two funds' last payments (AMDS, NERD), all thinly traded. A new one is
+      At most three payments of over 20% of the price come on a day the price fell by less than half of them. Of 101
+      such payments in two years, 94 show the fall. SITC and VISN were dated too early and CYCC's and GNS's were not
+      paid on every common share, all four mended since. Left are CPIX (2026-08-03, right by its options notice: the stock
+      rose) and two funds' last payments (AMDS, NERD), all thinly traded. A new one is
       either a wrong date, whose real fall comes days later, or a wrong amount: read the company's release.
     type: sql
     query: >-
@@ -130,7 +133,7 @@ schema:
       coalesce(split_ratio, declared_ratio, 1) as ratio,
       lag(close) over (partition by symbol order by day) as before from {object})
       where not starts_series and paid > 0.2 * before and before - close * ratio < 0.5 * paid
-    mustBeLessOrEqualTo: 4
+    mustBeLessOrEqualTo: 3
     dimension: accuracy
     severity: error
     businessImpact: Holders seem to gain the whole payment one day and lose it on another, and a short the reverse.
