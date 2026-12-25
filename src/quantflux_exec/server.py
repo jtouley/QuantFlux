@@ -33,6 +33,7 @@ from quantflux_exec.broker import (
     SimBroker,
     open_orders,
 )
+from quantflux_exec.daily import note_reading, note_start
 from quantflux_exec.gate import (
     Check,
     GateContext,
@@ -58,6 +59,7 @@ from quantflux_exec.models import (
     OptionContract,
     Order,
     Portfolio,
+    Position,
     Quote,
     Regime,
     RiskLimits,
@@ -220,6 +222,8 @@ class Gateway:
         self.clock = clock
         # Held for as long as this gateway may trade, when it trades an account.
         self.lock: Any = None
+        # The last New York day whose reading holds the close before it.
+        self._noted: date | None = None
 
     @property
     def simulated(self) -> bool:
@@ -235,6 +239,15 @@ class Gateway:
         return record_fills(self.ledger, executions, self.clock)
 
     def portfolio(self) -> Portfolio:
+        found = self._read_portfolio()
+        today = found.as_of.astimezone(EXCHANGE_TIME).date()
+        if self._noted != today:
+            note_reading(self.ledger, found, None)
+            if found.day_start_equity > 0:
+                self._noted = today
+        return found
+
+    def _read_portfolio(self) -> Portfolio:
         self.sync_fills()
         now = self.clock()
         today = now.astimezone(EXCHANGE_TIME).date()
@@ -822,21 +835,36 @@ class Gateway:
                         working[place] = working.get(place, Decimal(0)) + quantity
         return working
 
-    def without_stop(self) -> str:
-        """A warning when held shares lack the stop their entry carried."""
-        try:
-            positions = self.portfolio().positions
-            working = self._working_stops()
-        except BrokerError:
-            return " Whether every position still has its stop could not be checked."
+    def _bare(self, positions: tuple[Position, ...]) -> list[tuple[Position, Decimal]]:
+        """Positions with shares that lack the stop their entry carried."""
+        working = self._working_stops()
         guarded, bare = self._meant_to_be_guarded(), []
         for item in positions:
             place, sign = (item.broker, item.key), 1 if item.quantity > 0 else -1
             meant = min(guarded.get(place, Decimal(0)) * sign, item.quantity * sign)
             left = meant + min(Decimal(0), working.get(place, Decimal(0)) * sign)
             if left > 0:
-                bare.append(f"{left:f} of the {abs(item.quantity):f} {item.key} held")
-        return f" NO STOP works for {', '.join(bare)}." if bare else ""
+                bare.append((item, left))
+        return bare
+
+    def without_stop(self) -> str:
+        """A warning when held shares lack the stop their entry carried."""
+        try:
+            bare = self._bare(self.portfolio().positions)
+        except BrokerError:
+            return " Whether every position still has its stop could not be checked."
+        texts = [
+            f"{left:f} of the {abs(item.quantity):f} {item.key} held"
+            for item, left in bare
+        ]
+        return f" NO STOP works for {', '.join(texts)}." if texts else ""
+
+    def note_day(self) -> Portfolio:
+        """Record the account as it is now, with the shares that lack their stop."""
+        found = self._read_portfolio()
+        bare = {item.key: left for item, left in self._bare(found.positions)}
+        note_reading(self.ledger, found, bare)
+        return found
 
     def cancel(self, broker_order_id: str) -> bool:
         """Cancel an open order this gateway placed."""
@@ -994,12 +1022,11 @@ def gateway_from_environment() -> Gateway:
     limits, raw = load_limits(
         Path(os.environ.get("QUANTFLUX_RISK_CONFIG", "config/risk.yaml"))
     )
+    strategies = Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies"))
     settings: dict[str, Any] = {
         "limits": limits,
         "limits_sha256": hashlib.sha256(raw).hexdigest(),
-        "strategies": load_strategies(
-            Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies"))
-        ),
+        "strategies": load_strategies(strategies),
         "results_dir": lake / "results",
     }
     choice = os.environ.get(BROKER_VAR, SIMULATOR)
@@ -1008,6 +1035,7 @@ def gateway_from_environment() -> Gateway:
         lock = _only_gateway(account, ledger)
         gateway = Gateway(brokers={"alpaca": account}, ledger=ledger, **settings)
         gateway.lock = lock
+        note_start(ledger, raw, strategies, gateway.clock())
         return gateway
     if choice != SIMULATOR:
         raise ValueError(f"{BROKER_VAR} is {SIMULATOR} or {ALPACA_PAPER}")

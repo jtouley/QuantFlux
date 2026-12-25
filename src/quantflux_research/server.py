@@ -330,6 +330,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         strategy's benchmark, with block-bootstrap intervals and a Sharpe ratio
         deflated for every variant ever run. The sealed window is never run
         here: the owner freezes the strategy and scores it once from the CLI.
+        Recorded under result_id, which an order proposal cites.
         """
         if not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", strategy_id):
             raise ValueError("Not a strategy id")
@@ -337,8 +338,8 @@ def create_server(root: Path | None = None) -> FastMCP:
         symbols = set(strategy.universe) | {strategy.research.benchmark}
         tester = Backtester(root, strategy, sha, load_bars(root, symbols))
         report = tester.train() if window == "train" else tester.validation()
-        record_result(root, "backtest", report.model_dump(mode="json"))
-        return report
+        result_id = record_result(root, "backtest", report.model_dump(mode="json"))
+        return report.model_copy(update={"result_id": result_id})
 
     @server.tool(annotations=read_only)
     def evaluate_signal(

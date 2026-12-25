@@ -33,6 +33,7 @@ quantflux-backtest = "quantflux_research.backtest:main"
 quantflux-evaluate = "quantflux_research.evaluate:main"
 quantflux-backup = "quantflux_research.backup:main"
 quantflux-ingest = "quantflux_research.ingest:main"
+quantflux-paper = "quantflux_research.paper:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
