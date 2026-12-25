@@ -433,6 +433,12 @@ def _put_obligation(holdings: list[Holding]) -> Decimal:
     )
 
 
+def _cash_reason(after: list[Holding]) -> str:
+    if _put_obligation(after):
+        return "Short puts would exceed long puts and free cash"
+    return "The order can cost more than the free cash"
+
+
 def order_debit(order: Order, ctx: GateContext) -> Decimal | None:
     """Most cash an order can spend, or None when no price bounds it."""
     if len(order.legs) > 1:
@@ -486,9 +492,7 @@ def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
             return _fail(name, "No price to measure the cash short puts need")
         debit = Decimal(0)
     if put_shortfall(after, cash - debit) > put_shortfall(before, cash):
-        if not _put_obligation(after):
-            return _fail(name, "The order can cost more than the free cash")
-        return _fail(name, "Short puts would exceed long puts and free cash")
+        return _fail(name, _cash_reason(after))
     return _pass(name, "Every short option stays covered after the order")
 
 
