@@ -8,8 +8,8 @@ select
   CAST(src."lines_compared" AS BIGINT) AS "lines_compared",
   CAST((filed_total * unit_multiplier) AS DOUBLE) AS "total_usd",
   CAST((filed_typical * unit_multiplier) AS DOUBLE) AS "typical_usd",
-  CAST((total_usd / nullif(median(filed_total * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date, accession_number rows between 4 preceding and 4 following exclude current row), 0)) AS DOUBLE) AS "total_ratio",
-  CAST((typical_usd / nullif(median(filed_typical * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date, accession_number rows between 4 preceding and 4 following exclude current row), 0)) AS DOUBLE) AS "typical_ratio",
+  CAST((total_usd / nullif(median(filed_total * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by filing_date, accession_number rows between 8 preceding and 1 preceding), 0)) AS DOUBLE) AS "total_ratio",
+  CAST((typical_usd / nullif(median(filed_typical * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by filing_date, accession_number rows between 8 preceding and 1 preceding), 0)) AS DOUBLE) AS "typical_ratio",
   CAST((CASE WHEN total_ratio > 30 AND typical_ratio > 30 AND (unit_multiplier <> form_multiplier OR lines_compared >= 5) THEN NULL WHEN total_ratio < 1 / 30.0 AND typical_ratio < 1 / 30.0 AND unit_multiplier <> form_multiplier AND is_original THEN NULL ELSE unit_multiplier END) AS BIGINT) AS "value_multiplier",
   CAST((repeated_lines >= 0.5 * lines AND repeated_lines > 0) AS BOOLEAN) AS "is_repeat"
 from {{ ref('int_13f_filing_units') }} AS src

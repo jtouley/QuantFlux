@@ -2,12 +2,12 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_filing_checks
 name: 'Each 13F filing checked against the manager''s own reports'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: 'Settle each filing''s unit, and whether it only repeats an earlier one.'
   usage: 'Multiply every value of the filing by value_multiplier. Where that is empty, the filing''s numbers contradict each other and none is used.'
-  limitations: 'A windfall is not an error: a filing is out of size only when its total and its typical line both are, so one position that jumps does not count. A filing of fewer than 5 compared lines in the form''s unit is never judged on size. The manager''s neighbouring reports and the other managers'' prices include filings made later, so a verdict can change as they arrive.'
+  limitations: 'A windfall is not an error: a filing is out of size only when its total and its typical line both are, so one position that jumps does not count. A filing of fewer than 5 compared lines in the form''s unit is never judged on size. It is compared only with reports the manager had filed before it, so a first report, and real growth of over 30 times on every count, cannot be told from an error until the manager files again; the latter is set aside (47 filings of 331,503 that later reports would clear, 0.006% of all value).'
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_13f_filing_units}
@@ -75,12 +75,12 @@ schema:
   - name: total_ratio
     physicalType: DOUBLE
     logicalType: number
-    description: 'total_usd over the middle total of the manager''s original reports, up to four before and four after.'
+    description: 'total_usd over the middle total of the last eight original reports the manager filed before it.'
     customProperties:
     - property: expression
       value: >-
-        total_usd / nullif(median(filed_total * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date,
-        accession_number rows between 4 preceding and 4 following exclude current row), 0)
+        total_usd / nullif(median(filed_total * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by filing_date,
+        accession_number rows between 8 preceding and 1 preceding), 0)
   - name: typical_ratio
     physicalType: DOUBLE
     logicalType: number
@@ -88,8 +88,8 @@ schema:
     customProperties:
     - property: expression
       value: >-
-        typical_usd / nullif(median(filed_typical * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by period_of_report, filing_date,
-        accession_number rows between 4 preceding and 4 following exclude current row), 0)
+        typical_usd / nullif(median(filed_typical * unit_multiplier) FILTER (WHERE is_original) over (partition by filer_cik order by filing_date,
+        accession_number rows between 8 preceding and 1 preceding), 0)
   - name: value_multiplier
     physicalType: BIGINT
     logicalType: integer

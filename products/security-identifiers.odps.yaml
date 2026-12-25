@@ -17,7 +17,7 @@ description:
 tags: [sec, cusip, ticker, primary-source]
 inputPorts:
 - {name: sec_fails_to_deliver, version: 1.0.0, contractId: sec_fails_to_deliver}
-- {name: fct_13f_holdings, version: 2.0.0, contractId: fct_13f_holdings}
+- {name: fct_13f_holdings, version: 2.1.0, contractId: fct_13f_holdings}
 outputPorts:
 - name: fct_security_tickers
   version: 1.0.0
@@ -33,4 +33,4 @@ outputPorts:
   description: Every handover of a ticker from one CUSIP to another, with the verdict and its evidence.
   inputContracts:
   - {id: sec_fails_to_deliver, version: 1.0.0}
-  - {id: fct_13f_holdings, version: 2.0.0}
+  - {id: fct_13f_holdings, version: 2.1.0}
