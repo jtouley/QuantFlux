@@ -14,7 +14,7 @@ import os
 import pwd
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -125,6 +125,7 @@ PROPOSALS_PER_SYMBOL = 6
 # Verdicts on one of them that the model may ask for, and those it takes to place it.
 LOOKS_PER_PROPOSAL = 6
 LOOKS_TO_PLACE = 3
+CENT = Decimal("0.01")
 WITHHELD = (
     "Withheld: it is worked out from market prices, which the broker's data terms keep "
     "from a model. The owner sees it when confirming and in the ledger."
@@ -258,6 +259,18 @@ def _worst_case(order: Order, loss: Decimal | None) -> str:
         f"{text}. If the stop fills at its price it loses {at_stop.normalize():f}. A "
         "price that jumps past the stop loses more: the stop then buys at any price"
     )
+
+
+def _ratio_since(placed: PlacedOrder, changes: Iterable[LedgerAdjustment]) -> Decimal:
+    """New shares for each old one, over the splits since an order was sent."""
+    name, ratio = placed.order.underlying, Decimal(1)
+    for change in sorted(changes, key=lambda change: change.at):
+        if change.at <= placed.recorded_at or change.from_instrument != name:
+            continue
+        name = change.to_instrument
+        if change.kind == "split":
+            ratio *= change.added / change.removed
+    return ratio
 
 
 def _failure(exc: Exception) -> dict[str, Any]:
@@ -1482,13 +1495,17 @@ class Gateway:
                 found |= {(item.broker, key) for key in where_moved(first, moved)}
         return found
 
-    def _working_stops(self) -> dict[tuple[str, str], tuple[Decimal, Decimal]]:
+    def _working_stops(
+        self, but: frozenset[tuple[str, str]] = frozenset()
+    ) -> dict[tuple[str, str], tuple[Decimal, Decimal]]:
         """What open stops would still trade: those of entries, and any other."""
         follow_ups = self._stops_of_entries()
         working: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
         for name, broker in self.brokers.items():
             records = [r for r in broker.order_history() if r.stop_price is not None]
             for resting in open_orders(name, records, broker.executions()):
+                if (name, resting.broker_order_id) in but:
+                    continue
                 ours = resting.attached or (name, resting.broker_order_id) in follow_ups
                 for key, quantity in resting.remaining.items():
                     own, other = working.get((name, key), (Decimal(0), Decimal(0)))
@@ -1497,13 +1514,46 @@ class Gateway:
                     )
         return working
 
+    def _left_behind(self) -> dict[tuple[str, str], str]:
+        """Stops a split left at a price that guards less than was agreed, in words.
+
+        After a split of two for one the stop of a short belongs at half its price.
+        Where it was, it stands far above the market. A stop that is nearer than agreed
+        still guards.
+        """
+        agreed: dict[tuple[str, str], tuple[Decimal | None, PlacedOrder]] = {}
+        for item in placed_orders(self.ledger):
+            for order_id, price in (
+                (item.broker_order_id, item.order.stop_price),
+                (item.stop_order_id, item.order.attached_stop),
+            ):
+                if order_id is not None and price is not None:
+                    agreed[(item.broker, order_id)] = price, item
+        changes = recorded_adjustments(self.ledger)
+        found = {}
+        for place, record in self._records().items():
+            if record.status != "open" or place not in agreed:
+                continue
+            price, item = agreed[place]
+            now = price / _ratio_since(item, changes)
+            (quantity,) = record.quantities.values()
+            worse = (now - record.stop_price) * (1 if quantity < 0 else -1)
+            if worse > CENT:
+                found[place] = (
+                    f" Stop {place[1]} stands at {record.stop_price:f}, a price of "
+                    f"before a split. It guards nothing: it belongs at about "
+                    f"{now:.2f}. Flatten the position, or move the stop."
+                )
+        return found
+
     def _bare(self, positions: tuple[Position, ...]) -> dict[tuple[str, str], Decimal]:
         """Shares held without the stop their entry carried, by instrument.
 
         A stop that came with no entry is taken to cover the shares that came without
-        one first.
+        one first. One a split left behind covers none.
         """
-        working, guarded = self._working_stops(), self._meant_to_be_guarded()
+        working = self._working_stops(frozenset(self._left_behind()))
+        guarded = self._meant_to_be_guarded()
         bare = {}
         for item in positions:
             place, sign = (item.broker, item.key), 1 if item.quantity > 0 else -1
@@ -1531,10 +1581,18 @@ class Gateway:
         if shares and shares != self._noted_bare:
             note_reading(self.ledger, found, shares, self.unexplained)
         self._noted_bare = shares
-        if not bare:
+        return self._no_stop_note(shares)
+
+    def bare_note(self) -> str:
+        """The same warning, from reads alone and without what is on its way out."""
+        return self._no_stop_note(self._left_bare(self._read_portfolio()))
+
+    def _no_stop_note(self, shares: Mapping[str, Decimal]) -> str:
+        if not shares:
             return ""
         parts = [f"{left:f} shares of {key}" for key, left in shares.items()]
-        return f" NO STOP works for {', '.join(parts)}."
+        behind = "".join(self._left_behind().values())
+        return f" NO STOP works for {', '.join(parts)}.{behind}"
 
     def loose_stops(self) -> str:
         """A warning when stops would trade more than is held.

@@ -581,3 +581,38 @@ def test_a_loss_against_either_way_to_count_is_a_loss(price) -> None:
     left, loss = _close(lots, Decimal(5), Decimal(price))
     assert loss
     assert [lot.quantity for lot in left] == [-5]
+
+
+@pytest.mark.parametrize("carried", [False, True])
+@pytest.mark.parametrize(
+    ("side", "stop", "new", "price", "belongs"),
+    [("sell", "105", "20", "50", "52.5"), ("buy", "95", "5", "200", "190")],
+)
+def test_a_stop_a_split_left_behind_guards_nothing(
+    paper, side, stop, new, price, belongs, carried
+) -> None:
+    """Two for one under a short, one for two under a long: the old price is far off."""
+    go(paper, order(leg(side), attached_stop=stop))
+    next_day(paper)
+    sign = 1 if side == "buy" else -1
+    kind = "FSPLIT" if side == "sell" else "RSPLIT"
+    entries = ("ACME", str(-10 * sign)), ("ACME", str(int(new) * sign))
+    paper.fake.post("SPLIT", kind, *entries)
+    paper.fake.prices["ACME"] = Decimal(price)
+    resting = paper.fake.orders[1]
+    resting["qty"] = new
+    resting["stop_price"] = belongs if carried else stop
+    note = paper.gateway.portfolio_view().note
+    text = reconcile_paper(paper.gateway)[1]
+    for said in (note, text):
+        assert (f"NO STOP works for {new} shares of ACME" in said) is not carried
+        assert (f"stands at {stop}, a price of before a split" in said) is not carried
+    if not carried and side == "buy":
+        # Moved to where it belongs, it guards again.
+        asked = ("ACME", Decimal(belongs), "t", [paper.regime], "p")
+        moved = paper.gateway.propose_stop_move(*asked)
+        report = paper.gateway.check(moved)
+        assert report.passed
+        shown = paper.gateway.confirmation_text(report)
+        assert paper.gateway.execute(report, shown, "elicitation").placed
+        assert paper.gateway.without_stop() == ""

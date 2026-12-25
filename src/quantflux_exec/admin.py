@@ -98,7 +98,7 @@ def reconcile_paper(gateway: Gateway) -> tuple[bool, str]:
             "\nAlpaca does not show the last close yet. Run this again later today: "
             "without it that day does not count."
         )
-    notes = (gateway.loose_stops(), gateway.shorts_note())
+    notes = (gateway.bare_note(), gateway.loose_stops(), gateway.shorts_note())
     return ok, "\n".join([text, *(note.strip() for note in notes if note)])
 
 
