@@ -2,14 +2,15 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_returns
 name: 'Daily total returns and spread terms'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Turn unadjusted bars and corporate actions into each day's total return, and the day's term
     of the Abdi-Ranaldo (2017) close-high-low spread estimator.
   usage: Feed fct_daily_bars, which compounds returns and averages spread terms.
-  limitations: Uses only the day and the bar before it. A gap of missing days is one return. A reused
-    ticker or a bad print gives a false return.
+  limitations: Uses only the day and the bar before it. A gap of up to 21 sessions is one return; after a
+    longer one the return is not known and stays null. A bad print, or an event nobody listed or declared,
+    still gives a false return.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_daily_bar_events}
@@ -24,16 +25,27 @@ schema:
   - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
   - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
   - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - name: series_start
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: The first day of the unbroken series the bar belongs to.
+    customProperties:
+    - property: expression
+      value: >-
+        max(case when src.starts_series then src.day end)
+        over (partition by src.symbol order by src.day rows between unbounded preceding and current row)
   - name: total_return
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: (close x split ratio + dividend) / previous close - 1; null on a symbol's first bar.
+    description: (close x split ratio + dividend) / previous close - 1; null on the first bar of a series.
     customProperties:
     - property: expression
       value: >-
-        (src.close * coalesce(src.split_ratio, 1) + coalesce(src.dividend, 0))
-        / lag(src.close) over (partition by symbol order by day) - 1
+        case when not src.starts_series then
+        (src.close * coalesce(src.split_ratio, src.declared_ratio, 1) + coalesce(src.dividend, src.declared_cash, 0))
+        / lag(src.close) over (partition by symbol order by day) - 1 end
   - name: chl_term
     physicalType: DOUBLE
     logicalType: number
@@ -44,6 +56,6 @@ schema:
     customProperties:
     - property: expression
       value: >-
-        4 * (ln(lag(src.close) over (partition by symbol order by day)) - (ln(lag(src.high) over (partition by symbol order by day)) + ln(lag(src.low) over (partition by symbol order by day))) / 2)
-        * (ln(lag(src.close) over (partition by symbol order by day)) - ln(coalesce(src.split_ratio, 1))
-        - (ln(src.high) + ln(src.low)) / 2)
+        case when not src.starts_series then 4 * (ln(lag(src.close) over (partition by symbol order by day)) - (ln(lag(src.high) over (partition by symbol order by day)) + ln(lag(src.low) over (partition by symbol order by day))) / 2)
+        * (ln(lag(src.close) over (partition by symbol order by day)) - ln(coalesce(src.split_ratio, src.declared_ratio, 1))
+        - (ln(src.high) + ln(src.low)) / 2) end

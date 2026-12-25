@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bars
 name: 'Daily bars by symbol and New York trading day'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Key each unadjusted daily bar by symbol and trading day.
@@ -35,6 +35,15 @@ schema:
     description: The New York trading day of the bar.
     customProperties:
     - {property: expression, value: "CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE)"}
+  - name: session_number
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: >-
+      The day's place among the trading days in the lake, so two bars' difference is the sessions between them.
+      A quality rule holds that no session is missing.
+    customProperties:
+    - {property: expression, value: "dense_rank() over (order by CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE))"}
   - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: Highest trade price.}
   - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: Lowest trade price.}
   - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: Last trade price.}

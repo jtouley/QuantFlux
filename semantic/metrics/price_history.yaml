@@ -18,13 +18,14 @@ window:
 measures:
   unadjusted_close: {agg: none, column: raw_close, description: The last trade price as traded that day.}
   total_return_index: {agg: none, column: close, description: "Total-return index, splits and dividends reinvested; only its ratios mean anything."}
+  series_start: {agg: none, column: series_start, description: "First day of the unbroken series the row is in; the return between rows of two series is not known."}
 method: >-
   Daily bars of the symbol whose day falls in the range, both ends included, and that were final by as_of
   (4 pm New York time on their day), read as stored. The index compounds each day's (close x split ratio +
   dividend) / previous close, using only splits and dividends on or before that day.
 caveats:
-  - The index's level is arbitrary; divide two days of one answer for the return between them, and never compare levels between symbols or between builds.
+  - The index's level is arbitrary; divide two days of one answer for the return between them, and never compare levels between symbols, between builds or between two values of series_start.
   - unadjusted_close jumps on a split or an ex-dividend date; take returns from total_return_index.
   - A day the symbol did not trade has no row, and the answer ends at the last bar known by as_of, which can be before end_date.
-  - A ticker change ends one symbol and starts another, and a ticker can later be reused by another company.
+  - A ticker change ends one symbol and starts another, and a ticker can later be reused by another company. After more than 21 sessions without a bar, or a reuse known from filings, the index starts again at 1 under a new series_start.
   - "Vendor prices under a personal, non-commercial licence: keep them private, and never share, publish or train a model on them."

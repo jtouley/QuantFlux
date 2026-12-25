@@ -220,7 +220,7 @@ WITH known AS (
     FROM marts.{MART}
     WHERE available_at <= $last_close
     WINDOW recent AS (
-        PARTITION BY symbol ORDER BY available_at, day
+        PARTITION BY symbol, series_start ORDER BY available_at, day
         ROWS BETWEEN CAST($lookback AS INTEGER) - 1 PRECEDING AND CURRENT ROW
     )
 ), rebalance AS (
@@ -252,7 +252,7 @@ FROM ranked GROUP BY day ORDER BY day
 
 _BARS = f"""
 SELECT bars.symbol, list(bars.day ORDER BY bars.day),
-    list(bars.close ORDER BY bars.day)
+    list(bars.close ORDER BY bars.day), list(bars.series_start ORDER BY bars.day)
 FROM marts.{MART} AS bars
 JOIN (SELECT unnest(CAST(? AS VARCHAR[])) AS symbol) AS wanted USING (symbol)
 WHERE bars.available_at <= ? AND bars.day <= ?
@@ -312,10 +312,10 @@ def read_bars(
     return Bars(
         {
             symbol: [
-                Bar(day=day, close=close)
-                for day, close in zip(days, closes, strict=True)
+                Bar(day=day, close=close, series=start)
+                for day, close, start in zip(days, closes, starts, strict=True)
             ]
-            for symbol, days, closes in rows
+            for symbol, days, closes, starts in rows
         }
     )
 
@@ -470,16 +470,19 @@ def forward_returns(
     """Each symbol's return from its close at `entry` to its close at `exit_day`.
 
     A symbol with no bar on a day is priced at its last close before it, so a
-    name that stopped trading keeps its last price; those are counted.
+    name that stopped trading keeps its last price; those are counted. So does one
+    whose series ended, though its ticker came back.
     """
     returns, stopped = [], 0
     for symbol in symbols:
-        bought, sold = bars.asof(symbol, entry), bars.asof(symbol, exit_day)
-        if bought is None or sold is None:
+        last = bars.series_end(symbol, entry)
+        if last is None:
             raise ValueError(f"{symbol} has no bar by {entry}")  # was scored that day
+        bought = bars.asof(symbol, entry)
+        sold = bars.asof(symbol, min(last, exit_day))
+        assert bought is not None and sold is not None  # a series has bars
+        stopped += last < exit_day
         returns.append(sold.close / bought.close - 1)
-        last = bars.last_day(symbol)
-        stopped += last is not None and last < exit_day
     return returns, stopped
 
 

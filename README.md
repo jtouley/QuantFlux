@@ -337,6 +337,17 @@ uv run --locked --no-editable quantflux-build
   the backtester's 5 bps minimum slippage still applies on top.
 - A stock often has no trade on the day it splits or goes ex-dividend. The split
   or dividend then counts in its next bar.
+- A return across more than 21 sessions without a bar is not known, because the
+  ticker often comes back as another security. It is null, and the index starts
+  again under a new `series_start`; so it does where a filing shows another
+  security took the ticker at once. Features, screens, forward returns and the
+  backtester never take a return between two series: a holder keeps the old
+  one's last close.
+- Splits, share exchanges, payments and spin-offs the vendor's lists lack are
+  declared with their filing or the company's release in `int_daily_bar_events`. The rule `rise_without_trading` fails the
+  build on a new one that looks like an unlisted reverse split; read the filing, never
+  infer a ratio from the price. A missing spin-off looks like a crash, and no
+  rule finds it.
 - A bar is available from 4 pm New York time on its day.
 - The free Massive plan serves two years of history at 5 requests a minute, so
   a year of daily files takes about 50 minutes. Dividends come one ex-date

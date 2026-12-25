@@ -14,12 +14,19 @@ import httpx
 import pytest
 from ingest_fixtures import landing_docs, manifests, no_pause, respond
 from mcp.shared.memory import create_connected_server_and_client_session
+from price_fixtures import bar, save_day
 
 from quantflux_research import ingest, store, vendor_json
 from quantflux_research.backtest import load_bars
 from quantflux_research.build import build
+from quantflux_research.calendar import sessions
 from quantflux_research.dbt_raw import PinnedLoadRefused, json_rows
-from quantflux_research.query import check_licence, upstream_sources
+from quantflux_research.query import (
+    ScreenRank,
+    check_licence,
+    run_screen,
+    upstream_sources,
+)
 from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
 
@@ -458,6 +465,63 @@ def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:
     assert syna_b[2][4] == pytest.approx((12 * 21 / 20 + 0.1) / 11 - 1)
     # Bars are known from 4 pm New York time on their day.
     assert syna[0][6] == datetime.combine(DAYS[0], time(16), NEW_YORK)
+
+
+@pytest.fixture(scope="module")
+def broken_series(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[date]]:
+    """Tickers that come back, and events that only the contract declares."""
+    root = tmp_path_factory.mktemp("series")
+    days = sessions(date(2025, 8, 20), date(2025, 9, 30))
+    for n, day in enumerate(days):
+        bars = [bar(day, f"SYN{i}") for i in range(4)]
+        if n in (0, 1, 23, 24):  # 22 sessions away
+            bars.append(bar(day, "BACK", close=1.0 if n < 2 else 50.0 + n))
+        if n in (0, 1, 22):  # 21 sessions away: one return across it
+            bars.append(bar(day, "THIN", close=10.0 + n))
+        new = day >= date(2025, 9, 29)
+        bars.append(bar(day, "WOLF", close=100.0 if new else 1.0))
+        save_day(root, day, *bars)
+    build(root, NOW)
+    return root, days
+
+
+def test_a_return_across_a_long_gap_is_missing(broken_series) -> None:
+    root, days = broken_series
+    rows = warehouse_rows(
+        root,
+        "SELECT symbol, day, close, total_return, half_spread_bps, series_start "
+        "FROM marts.fct_daily_bars WHERE symbol IN ('BACK', 'THIN') "
+        "ORDER BY symbol, day",
+    )
+    back, thin = rows[:4], rows[4:]
+    assert [r[3] for r in back] == [None, 0, None, pytest.approx(74 / 73 - 1)]
+    # The index starts again at 1, so nothing is compounded across the gap.
+    assert [r[2] for r in back] == pytest.approx([1, 1, 1, 74 / 73])
+    assert back[2][4] is None and back[3][4] is not None  # nor any spread
+    assert [r[5] for r in back] == [days[0], days[0], days[23], days[23]]
+    assert [r[3] for r in thin] == [None, *map(pytest.approx, (0.1, 32 / 11 - 1))]
+    assert {r[5] for r in thin} == {days[0]}
+    (count,) = warehouse_rows(
+        root,
+        "SELECT count(ret_21) FROM intermediate.int_forward_returns "
+        "WHERE symbol = 'BACK'",
+    )
+    assert count == (0,)
+    as_of = datetime.combine(days[-1], time(16), NEW_YORK)
+    asked = ScreenRank(measure="price_moves.total_return", days=90, order="highest")
+    screen = run_screen(root, (), asked, as_of)
+    assert "BACK" not in screen.csv and "SYN0" in screen.csv
+
+
+def test_a_declared_exchange_is_in_the_return(broken_series) -> None:
+    """The ratio is the filing's (int_daily_bar_events); the prices are made up."""
+    root, _ = broken_series
+    rows = warehouse_rows(
+        root,
+        "SELECT total_return FROM marts.fct_daily_bars "
+        "WHERE symbol = 'WOLF' AND day >= DATE '2025-09-26' ORDER BY day",
+    )
+    assert [r[0] for r in rows] == pytest.approx([0, 100 * 0.008352 - 1, 0])
 
 
 def test_spread_uses_only_past_bars(lake: Path) -> None:
