@@ -6,13 +6,14 @@ never by its price: either the protective stop an entry carried, whose ID the
 order record holds, or a stop order the proposal calls an exit.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from pydantic import AwareDatetime
 
+from quantflux_exec.broker import Adjustment, timeline
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
     BrokerName,
@@ -36,6 +37,8 @@ class PlacedOrder(Frozen):
     stop_order_id: str | None
     recorded_at: AwareDatetime
     order: Order
+    # The entry whose filled part this order guards, by proposal.
+    follows: str | None = None
 
 
 class LedgerFill(Frozen):
@@ -49,6 +52,12 @@ class LedgerFill(Frozen):
     # which is never earlier, so a wait measured from it is never shorter.
     filled_at: AwareDatetime
     recorded_at: AwareDatetime
+
+
+class LedgerAdjustment(Adjustment):
+    """A split, a name change or an owner's review, as the ledger holds it."""
+
+    broker: BrokerName
 
 
 class Exit(Frozen):
@@ -82,6 +91,7 @@ def placed_orders(ledger: Ledger) -> tuple[PlacedOrder, ...]:
                 stop_order_id=payload.get("stop_order_id"),
                 recorded_at=event["at"],
                 order=Order.model_validate(proposal["payload"]["order"]),
+                follows=proposal["payload"].get("follows"),
             )
         )
     return tuple(placed)
@@ -114,6 +124,33 @@ def recorded_fills(ledger: Ledger) -> tuple[LedgerFill, ...]:
     return tuple(fills.values())
 
 
+def recorded_adjustments(ledger: Ledger) -> tuple[LedgerAdjustment, ...]:
+    """Every adjustment once, by when it took effect. The first record stands."""
+    found: dict[tuple[str, str], LedgerAdjustment] = {}
+    for event in ledger.events("adjustment"):
+        payload = {k: v for k, v in event["payload"].items() if k != "reason"}
+        change = LedgerAdjustment.model_validate(payload)
+        found.setdefault((change.broker, change.adjustment_id), change)
+    return tuple(sorted(found.values(), key=lambda change: change.at))
+
+
+Book = dict[tuple[str, str], tuple[Decimal, Decimal]]
+
+
+def _adjust(book: Book, change: LedgerAdjustment) -> None:
+    """Carry a position through a change, its average cost with it."""
+    source = (change.broker, change.from_instrument)
+    target = (change.broker, change.to_instrument)
+    if change.kind == "review":
+        each = change.cost_basis / change.added if change.added else Decimal(0)
+        book[target] = (change.added, each)
+        return
+    held, average = book.get(source, (Decimal(0), Decimal(0)))
+    if held == change.removed:
+        book.pop(source, None)
+        book[target] = (change.added, average * change.removed / change.added)
+
+
 def _closing_ids(orders: Iterable[PlacedOrder]) -> set[tuple[str, str]]:
     """Orders that can only close: exits, flattens and protective stops."""
     ids = set()
@@ -142,7 +179,9 @@ def _position_after(
 
 
 def exits(
-    orders: Iterable[PlacedOrder], fills: Iterable[LedgerFill]
+    orders: Iterable[PlacedOrder],
+    fills: Iterable[LedgerFill],
+    adjustments: Iterable[LedgerAdjustment] = (),
 ) -> tuple[Exit, ...]:
     """Every fill that closed something, at the average cost of what it closed.
 
@@ -150,9 +189,12 @@ def exits(
     the position earlier fills built, whatever its order was called.
     """
     closing = _closing_ids(orders)
-    book: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
+    book: Book = {}
     found = []
-    for fill in fills:
+    for fill in timeline(fills, adjustments):
+        if isinstance(fill, LedgerAdjustment):
+            _adjust(book, fill)
+            continue
         place = (fill.broker, fill.instrument)
         held, average = book.get(place, (Decimal(0), Decimal(0)))
         only_closes = (fill.broker, fill.broker_order_id) in closing
@@ -164,12 +206,20 @@ def exits(
     return tuple(found)
 
 
-def last_exits(closed: Iterable[Exit]) -> dict[str, datetime]:
+def last_exits(
+    closed: Iterable[Exit], adjustments: Iterable[LedgerAdjustment] = ()
+) -> dict[str, datetime]:
     """When each underlying was last exited, its options and shorts included."""
     latest: dict[str, datetime] = {}
     for item in closed:
         name = key_underlying(item.fill.instrument)
         latest[name] = max(latest.get(name, item.fill.filled_at), item.fill.filled_at)
+    for change in adjustments:  # an exit under the old name is one under the new
+        if change.from_instrument in latest:
+            old = latest[change.from_instrument]
+            latest[change.to_instrument] = max(
+                latest.get(change.to_instrument, old), old
+            )
     return latest
 
 
@@ -178,6 +228,28 @@ def _average_price(fills: Iterable[LedgerFill]) -> Decimal | None:
     if not lots:
         return None
     return sum(size * price for size, price in lots) / sum(size for size, _ in lots)
+
+
+def _cost_at(
+    cost: Decimal | None,
+    entered: Iterable[LedgerFill],
+    left: LedgerFill,
+    adjustments: Iterable[LedgerAdjustment],
+) -> Decimal | None:
+    """An entry's price in the shares its stop sold. None once a review came between."""
+    entered = list(entered)
+    if cost is None or not entered:
+        return None
+    instrument, since = entered[-1].instrument, entered[-1].filled_at
+    for change in adjustments:
+        between = since < change.at <= left.filled_at
+        if not between or change.from_instrument != instrument:
+            continue
+        if change.kind == "review" or change.broker != left.broker:
+            return None
+        cost = cost * change.removed / change.added
+        instrument = change.to_instrument
+    return cost
 
 
 def _realised(closed: Iterable[Exit]) -> Decimal | None:
@@ -195,6 +267,7 @@ def stop_outs(
     orders: Iterable[PlacedOrder],
     fills: Iterable[LedgerFill],
     closed: Iterable[Exit],
+    adjustments: Sequence[LedgerAdjustment] = (),
 ) -> tuple[StopOut, ...]:
     """Every stop that closed a position, oldest first, one per stop order.
 
@@ -215,9 +288,17 @@ def stop_outs(
         stops = []
         entry = (placed.broker, placed.broker_order_id)
         if placed.stop_order_id is not None:
-            cost = _average_price(by_order.get(entry, []))
+            entered = by_order.get(entry, [])
+            cost = _average_price(entered)
             stopped = closed_by.get((placed.broker, placed.stop_order_id), [])
-            stops.append([item.model_copy(update={"cost": cost}) for item in stopped])
+            stops.append(
+                [
+                    item.model_copy(
+                        update={"cost": _cost_at(cost, entered, item.fill, adjustments)}
+                    )
+                    for item in stopped
+                ]
+            )
         if placed.order.purpose != "entry" and placed.order.order_type in STOP_TYPES:
             stops.append(closed_by.get(entry, []))
         found += [

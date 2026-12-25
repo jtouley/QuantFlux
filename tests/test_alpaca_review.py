@@ -21,7 +21,10 @@ from quantflux_exec.server import PROPOSALS_PER_SYMBOL, _lock_folder, _only_gate
 
 @pytest.fixture
 def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
+    """Most findings were about entries left open, as after a crash."""
+    paper = Paper(tmp_path, monkeypatch)
+    paper.leave_entries_open()
+    return paper
 
 
 def posts(paper):
@@ -538,7 +541,7 @@ def test_the_portfolio_and_the_kill_switch_say_what_is_wrong(paper):
     paper.fake.fills_at_once = False
     place(paper.gateway, paper.regime, buy(attached_stop="95"))
     paper.fake.fill(paper.fake.orders[0], "4")
-    assert "NO STOP works for 4 of the 4 ACME" in call(paper, "get_portfolio")
+    assert "NO STOP works for 4 shares of ACME" in call(paper, "get_portfolio")
     paper.fake.on_cancel = "wait"
     answer = call(paper, "kill_switch", reason="x")
     assert "Kill switch is on" in answer and "is not confirmed" in answer

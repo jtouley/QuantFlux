@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 from datetime import date
+from datetime import date as date_type
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -131,6 +132,24 @@ class Execution(Shape):
     transaction_time: AwareDatetime
 
 
+class OtherActivity(Shape):
+    """One item of GET /v2/account/activities that is not a fill.
+
+    The reference gives `qty` for dividends only, and Alpaca's examples of the same
+    entries elsewhere give it for splits and name changes too, signed. So every field
+    may be missing, and an entry that lacks one is not followed.
+    """
+
+    activity_type: str
+    id: str
+    activity_sub_type: str | None = None
+    status: str | None = None
+    symbol: str | None = None
+    qty: Number | None = None
+    # When it takes effect.
+    date: date_type | None = None
+
+
 class Asset(Shape):
     """GET /v2/assets/{symbol}."""
 
@@ -212,7 +231,7 @@ SHAPES: Mapping[str, type[Shape]] = {
     "/v2/account": Account,
     "/v2/positions": Holding,
     "/v2/orders": PlacedOrder,
-    "/v2/account/activities/FILL": Execution,
+    "/v2/account/activities": Execution,
     "/v2/assets": Asset,
     "/v2/clock": MarketClock,
     "/v2/calendar": MarketDay,
@@ -228,6 +247,8 @@ _FIELDS = frozenset(
 def check_recording(endpoint: str, body: bytes) -> int:
     """Check a body recorded from a real account. Returns how many items it held."""
     shape, value = SHAPES[endpoint], read_json(body)
+    if shape is Execution and isinstance(value, list):
+        value = [item for item in value if item.get("activity_type") == "FILL"]
     items = read_list(shape, value) if isinstance(value, list) else [read(shape, value)]
     for item in items:
         if isinstance(item, LastTrades):

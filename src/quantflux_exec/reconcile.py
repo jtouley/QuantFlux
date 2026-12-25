@@ -162,6 +162,8 @@ def _expected(
     one the broker never kept.
     """
     expected = {}
+    placed = tuple(placed)
+    followed = {item.follows for item in placed if item.broker_order_id is not None}
     for item in placed:
         settled = item.recorded_at <= as_of
         if item.broker_order_id is not None:
@@ -175,6 +177,11 @@ def _expected(
             entry = records.get(item.broker_order_id)
             entered = entry is not None and entry.status == "filled"
             stop = _expected_stop(item, settled and entered, fills)
+            if item.proposal_id in followed:
+                # Its entry filled in part. An order of its own guards that part.
+                sizes = order_quantities(item.order)
+                whole = {key: -quantity for key, quantity in sizes.items()}
+                stop = stop._replace(quantities=whole, must_exist=False, rests=False)
             expected[item.stop_order_id] = stop
     return expected
 
@@ -430,6 +437,26 @@ def recover_orders(
             ledger.append("order", payload, clock())
             found += 1
     return found
+
+
+def record_adjustments(
+    ledger: Ledger,
+    brokers: Mapping[BrokerName, Broker],
+    clock: Callable[[], datetime],
+) -> int:
+    """Record every split and name change a broker posted that the ledger lacks."""
+    recorded = {
+        (event["payload"]["broker"], event["payload"]["adjustment_id"])
+        for event in ledger.events("adjustment")
+    }
+    added = 0
+    for name, broker in sorted(brokers.items()):
+        for change in broker.adjustments():
+            if (name, change.adjustment_id) not in recorded:
+                payload = {"broker": name} | change.model_dump(mode="json")
+                ledger.append("adjustment", payload, clock())
+                added += 1
+    return added
 
 
 def run_reconciliation(

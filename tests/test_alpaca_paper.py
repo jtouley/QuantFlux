@@ -54,7 +54,7 @@ def test_a_confirmed_order_reaches_the_paper_account_once(paper) -> None:
         (question,) = asked
         assert "Alpaca PAPER account" in question
         assert "time in force: until cancelled" in question
-        assert "a part fill has no stop" in question
+        assert "WITHOUT ASKING YOU AGAIN" in question
 
     run_mcp(paper.gateway, journey, YES)
     (sent,) = posts(paper)
@@ -198,13 +198,10 @@ def test_an_unreadable_account_stops_every_order(paper, field, value) -> None:
     [
         {"qty": None},
         {"qty": "abc"},
-        {"side": "short"},
-        {"asset_class": "us_option"},
         {"asset_class": None},
         {"cost_basis": None},
         {"current_price": "0"},
         {"qty_available": None},
-        {"qty": "11"},
     ],
 )
 def test_a_position_that_cannot_be_measured_stops_every_order(paper, changes) -> None:
@@ -267,10 +264,21 @@ def test_day_trades_and_loss_sales_follow_from_the_fills(paper) -> None:
     assert failed == {"wash_sale"}
 
 
-def test_fills_that_sell_more_than_was_bought_are_refused(paper) -> None:
+@pytest.mark.parametrize(
+    "changes",
+    [{"side": "short"}, {"asset_class": "us_option"}, {"qty": "11"}, {"symbol": "8X"}],
+)
+def test_a_position_nobody_can_follow_stops_entries(paper, changes) -> None:
+    place(paper.gateway, paper.regime, buy())
+    paper.fake.position_changes = changes
+    paper.clock.now += timedelta(minutes=11)
+    assert refusals(paper.gateway, paper.regime, buy()) == {"reconciliation"}
+
+
+def test_fills_that_sell_more_than_was_bought_stop_entries(paper) -> None:
     paper.fake.fill(paper.fake.add(side="sell"))
-    with pytest.raises(BrokerError, match="sell more than they bought"):
-        paper.broker.day_trades_5d(TODAY)
+    assert "reconciliation" in refusals(paper.gateway, paper.regime, buy())
+    assert "sell more than" in paper.gateway.unexplained["ACME"]
 
 
 def test_long_histories_are_read_to_the_end(paper, monkeypatch) -> None:
@@ -544,6 +552,7 @@ def test_fills_that_cannot_be_read_do_not_hide_a_placed_order(paper) -> None:
 
 
 def test_a_part_fill_counts_and_leaves_the_rest_open(paper) -> None:
+    paper.leave_entries_open()
     paper.fake.fills_at_once = False
     placed = place(paper.gateway, paper.regime, buy(attached_stop="95"))
     entry, stop = paper.fake.orders

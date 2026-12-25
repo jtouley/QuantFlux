@@ -3,16 +3,20 @@
 import argparse
 import json
 import os
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
+from quantflux_exec.alpaca import AlpacaPaperBroker
 from quantflux_exec.broker import SIM_HISTORY, BrokerError, OrderHistory, SimHistory
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import load_limits
 from quantflux_exec.reconcile import (
     acknowledge,
     reconciliation_state,
+    record_adjustments,
     recover_orders,
     run_reconciliation,
 )
@@ -73,6 +77,24 @@ def reconcile_run(
     return not waiting, "\n".join(lines)
 
 
+def accept_position(
+    ledger: Ledger, account: AlpacaPaperBroker, args: argparse.Namespace, now: datetime
+) -> str:
+    """Take what the broker shows of a position nobody could follow as reviewed."""
+    if not args.reason.strip():
+        raise ValueError("Accepting a position needs a reason")
+    if not re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", args.quantity):
+        raise ValueError("--quantity is the number of shares Alpaca shows, or 0")
+    review = account.review(args.symbol, Decimal(args.quantity))
+    payload = {"broker": account.name} | review.model_dump(mode="json")
+    event_id = ledger.append("adjustment", payload | {"reason": args.reason}, now)
+    return (
+        f"Accepted {review.added:f} {args.symbol} as the new starting point: "
+        f"{event_id}. It counts as a possible loss sale today. Check that it has "
+        "the stop you want."
+    )
+
+
 def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
     now = datetime.now(UTC)  # read before the broker's history is
     if args.command == "clear-kill-switch":
@@ -91,8 +113,15 @@ def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
         of = f"paper account {limits.accounts['alpaca']}"
     else:
         ledger, history = sim_run(lake, args.run)
+    if args.command == "accept-position":
+        if of is None:
+            raise ValueError("Only a paper account has positions to accept")
+        return True, accept_position(ledger, history, args, now)
     if args.command == "reconcile":
         if of is not None:
+            record_adjustments(
+                ledger, {history.name: history}, lambda: datetime.now(UTC)
+            )
             recover_orders(ledger, {history.name: history}, lambda: datetime.now(UTC))
             now = datetime.now(UTC)  # an order recovered just now counts as recorded
         return reconcile_run(ledger, history, now, lambda: datetime.now(UTC), of)
@@ -113,6 +142,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     review.add_argument("--id", required=True, help="The reconciliation you reviewed")
     review.add_argument("--reason", required=True)
+    accept = commands.add_parser(
+        "accept-position",
+        help="Accept what Alpaca shows of a position its fills do not explain",
+    )
+    accept.add_argument("--symbol", required=True)
+    accept.add_argument("--quantity", required=True, help="Shares Alpaca shows, or 0")
+    accept.add_argument("--reason", required=True)
+    accept.set_defaults(run=None)
     for command in (compare, review):
         command.add_argument("--run", help="Simulator run ID (default: the latest)")
     return parser

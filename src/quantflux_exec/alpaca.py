@@ -22,11 +22,12 @@ time, a symbol, one of our own words or an ID Alpaca made for an order or a fill
 
 import re
 from collections.abc import Callable, Iterator, Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import wraps
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote as url_part
+from uuid import uuid4
 
 from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca_http import (
@@ -37,7 +38,7 @@ from quantflux_exec.alpaca_http import (
     NoAnswer,
     Reply,
 )
-from quantflux_exec.alpaca_lots import DAY_TRADE_WINDOW_DAYS, Walk, walk
+from quantflux_exec.alpaca_lots import DAY_TRADE_WINDOW_DAYS, Unread, Walk, walk
 from quantflux_exec.alpaca_shapes import (
     Account,
     Asset,
@@ -48,11 +49,13 @@ from quantflux_exec.alpaca_shapes import (
     MarketClock,
     MarketDay,
     OrderStub,
+    OtherActivity,
     PlacedOrder,
     read,
     read_list,
 )
 from quantflux_exec.broker import (
+    Adjustment,
     Book,
     BrokerError,
     BrokerOrder,
@@ -62,6 +65,7 @@ from quantflux_exec.broker import (
     OrderStatus,
 )
 from quantflux_exec.models import (
+    EXCHANGE_TIME,
     Alias,
     Borrow,
     BrokerName,
@@ -105,9 +109,23 @@ FILL_PAGE = 100
 MAX_PAGES = 200
 SHARE_DECIMALS = 9
 LOOK_UP_WAITS = (0.5, 1.0, 2.0, 4.0)
+# How long an entry with a stop may take to fill. A part fill has no stop at work, so
+# what has not filled by then is cancelled.
+ENTRY_WAITS = (1.0, 2.0, 4.0, 8.0)
+FOLLOW_UP = (
+    "if only part of it has filled 15 seconds after it was sent, the rest is "
+    "cancelled, and a stop order to sell the part that filled, at the attached stop "
+    "price and good until cancelled, is sent through the gate WITHOUT ASKING YOU AGAIN"
+)
+# Activities that move shares. Splits and name changes are followed when they add up;
+# the reference is not exact enough about the others, so they are only named.
+SHARE_ACTIVITIES = "FILL,SPLIT,NC,SPIN,MA,REO,REORG,VOF,CIL,JNLS,ACATS,FOPT"
+SPLITS = {"FSPLIT": 1, "RSPLIT": -1}
+NAME_CHANGES = frozenset({"SNC", "CNC", "SCNC"})
 SETTLE_WAITS = (0.25, 0.5, 1.0, 1.0, 2.0)
 OUR_ORDER_ID = re.compile(r"[0-9]{20}-[0-9a-f]{32}")
 ORDER_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+ACTIVITY_ID = re.compile(r"[0-9]{17}::[0-9a-f-]{36}")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,14}")
 # What Alpaca says when it refuses an order, and what we say. Its own text goes
 # nowhere: it is data, and it can hold account values.
@@ -285,6 +303,89 @@ def _fill(item: Execution) -> Fill:
     )
 
 
+class _Activity(NamedTuple):
+    fills: tuple[Fill, ...]
+    changes: tuple[Adjustment, ...]
+    unread: tuple[Unread, ...]
+
+
+def _change(pair: Sequence[OtherActivity], at: datetime) -> Adjustment | None:
+    """A split or a name change, if its two entries are exactly as documented.
+
+    One takes away every share under the old name, one adds the new count, both on the
+    same day. Whether that is what was held is for the walk to say.
+    """
+    if len(pair) != 2 or pair[0].activity_sub_type != pair[1].activity_sub_type:
+        return None
+    gone, new = sorted(pair, key=lambda item: item.qty)
+    if not gone.qty < 0 < new.qty:
+        return None
+    kind, removed, same = gone.activity_sub_type, -gone.qty, gone.symbol == new.symbol
+    if gone.activity_type == "SPLIT":
+        grows = (new.qty > removed) - (new.qty < removed)
+        fits = same and SPLITS.get(kind) == grows
+    else:
+        fits = kind in NAME_CHANGES and new.qty == removed and same == (kind == "CNC")
+    if not fits:
+        return None
+    return Adjustment(
+        adjustment_id=gone.id,
+        kind="split" if gone.activity_type == "SPLIT" else "name_change",
+        from_instrument=gone.symbol,
+        to_instrument=new.symbol,
+        removed=removed,
+        added=new.qty,
+        at=at,
+    )
+
+
+def _day_starts(day: date) -> datetime:
+    return datetime.combine(day, time(), EXCHANGE_TIME)
+
+
+def _named(item: OtherActivity) -> list[Unread]:
+    """An entry that cannot be followed, in words, if it says which stock and when."""
+    if item.date is None or not SYMBOL.fullmatch(item.symbol or ""):
+        return []
+    kind = item.activity_type[:8] if item.activity_type.isalpha() else "unknown"
+    what = f"Alpaca posted an entry of type {kind} for it on {item.date}"
+    return [Unread(item.symbol, what, _day_starts(item.date))]
+
+
+def _followable(item: OtherActivity) -> bool:
+    return (
+        item.activity_type in ("SPLIT", "NC")
+        and item.status == "executed"
+        and item.date is not None
+        and bool(item.qty)
+        and SYMBOL.fullmatch(item.symbol or "") is not None
+        and ACTIVITY_ID.fullmatch(item.id) is not None
+    )
+
+
+def _changes(
+    items: Sequence[OtherActivity],
+) -> tuple[tuple[Adjustment, ...], tuple[Unread, ...]]:
+    """The corporate actions that can be followed, and those that can only be named."""
+    groups: dict[tuple, list[OtherActivity]] = {}
+    unread = []
+    for item in items:
+        if not _followable(item):
+            unread += _named(item)
+            continue
+        # The two entries of a split share a name. Those of a name change share a count.
+        shared = item.symbol if item.activity_type == "SPLIT" else abs(item.qty)
+        groups.setdefault((item.activity_type, item.date, shared), []).append(item)
+    changes = []
+    for (_, day, _), pair in groups.items():
+        change = _change(pair, _day_starts(day))
+        if change is not None:
+            changes.append(change)
+        else:
+            unread += [entry for item in pair for entry in _named(item)]
+    return tuple(changes), tuple(unread)
+
+
 def _reason(reply: Reply) -> str:
     text = ""
     if isinstance(reply.body, dict):
@@ -302,6 +403,7 @@ class AlpacaPaperBroker:
     simulated = False
     # Alpaca's market data agreement, section 9(i): no prices through an MCP server.
     prices_to_model = False
+    follow_up = FOLLOW_UP
 
     @_sealed
     def __init__(
@@ -309,7 +411,10 @@ class AlpacaPaperBroker:
         credentials: Credentials,
         account_alias: Alias,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        reviews: Callable[[], Sequence[Adjustment]] = lambda: (),
     ) -> None:
+        # Positions the owner has reviewed, from the ledger.
+        self._reviews = reviews
         self._trading = Line(PAPER_HOST, {"GET", "POST", "DELETE"}, credentials)
         self._prices = Line(DATA_HOST, {"GET"}, credentials)
         self._alias = account_alias
@@ -396,63 +501,135 @@ class AlpacaPaperBroker:
                 self._filled[order.id] = order.filled_qty
         return tuple(records)
 
-    def _read_fills(self) -> tuple[Fill, ...]:
-        params = {"page_size": str(FILL_PAGE), "direction": "asc"}
-        path = "/v2/account/activities/FILL"
-        raw = list(self._pages(path, FILL_PAGE, params, "page_token"))
-        fills = {item.id: _fill(item) for item in read_list(Execution, raw)}
+    def _read_activity(self) -> _Activity:
+        params = {
+            "activity_types": SHARE_ACTIVITIES,
+            "page_size": str(FILL_PAGE),
+            "direction": "asc",
+        }
+        raw = list(
+            self._pages("/v2/account/activities", FILL_PAGE, params, "page_token")
+        )
+        others = []
+        fills: dict[str, Fill] = {}
+        for value in raw:
+            item = read(OtherActivity, value)
+            if item.activity_type == "FILL":
+                fills[item.id] = _fill(read(Execution, value))
+            else:
+                others.append(item)
         # A stable sort, so fills of one moment keep Alpaca's order.
-        return tuple(sorted(fills.values(), key=lambda fill: fill.filled_at))
+        ordered = tuple(sorted(fills.values(), key=lambda fill: fill.filled_at))
+        return _Activity(ordered, *_changes(others))
 
-    @_sealed
-    def executions(self) -> tuple[Fill, ...]:
-        """Every fill, once it covers what the orders read so far say they filled."""
+    def _activity(self) -> _Activity:
+        """Fills and corporate actions, once the fills cover what the orders say."""
         for wait in (*SETTLE_WAITS, None):
-            fills = self._read_fills()
+            activity = self._read_activity()
             listed: dict[str, Decimal] = {}
-            for fill in fills:
+            for fill in activity.fills:
                 so_far = listed.get(fill.broker_order_id, Decimal(0))
                 listed[fill.broker_order_id] = so_far + abs(fill.quantity)
             if all(listed.get(key, 0) >= size for key, size in self._filled.items()):
-                return fills
+                return activity
             if wait is not None:
                 alpaca_http._pause(wait)
         raise BrokerError(
             "Alpaca has not listed every fill of an order yet. Try again."
         )
 
-    def _holdings(self) -> dict[str, Holding]:
-        held = {}
-        for item in read_list(Holding, self._get("/v2/positions")):
-            if item.asset_class != "us_equity" or not SYMBOL.fullmatch(item.symbol):
-                raise BrokerError(
-                    "The paper account holds something other than a US stock. Close it "
-                    "in Alpaca's dashboard: this adapter cannot measure it."
-                )
-            if item.side != "long" or item.qty <= 0:
-                raise BrokerError(
-                    "The paper account holds a short position. Close it in Alpaca's "
-                    "dashboard: this adapter cannot measure it."
-                )
-            held[item.symbol] = item
-        return held
+    @_sealed
+    def executions(self) -> tuple[Fill, ...]:
+        """Every fill, once it covers what the orders read so far say they filled."""
+        return self._activity().fills
 
-    def _positions(self) -> tuple[dict[str, Holding], Walk]:
-        """Positions with the fills that built them. The two must agree."""
+    def _walk(self) -> Walk:
+        activity = self._activity()
+        changes = (*activity.changes, *self._reviews())
+        return walk(activity.fills, changes, activity.unread)
+
+    @_sealed
+    def adjustments(self) -> tuple[Adjustment, ...]:
+        return self._walk().applied
+
+    def _holdings(self) -> tuple[dict[str, Holding], dict[str, str]]:
+        """Long US stocks, and what else the account holds, in our words."""
+        held, other = {}, {}
+        for item in read_list(Holding, self._get("/v2/positions")):
+            named = SYMBOL.fullmatch(item.symbol) is not None
+            name = item.symbol if named else "an asset with an unusual name"
+            if item.asset_class != "us_equity" or not named:
+                other[name] = (
+                    "it is not a US stock this adapter can measure. Close it in "
+                    "Alpaca's dashboard"
+                )
+            elif item.side != "long" or item.qty <= 0:
+                other[name] = (
+                    "Alpaca shows a short position. Close it in Alpaca's dashboard"
+                )
+            else:
+                held[item.symbol] = item
+        return held, other
+
+    def _positions(self) -> tuple[dict[str, Holding], Walk, dict[str, str]]:
+        """Positions, the activities behind them, and where the two disagree.
+
+        A disagreement with no known cause may be a fill on its way, so it is looked at
+        again before it counts.
+        """
         for wait in (*SETTLE_WAITS, None):
-            held, history = self._holdings(), walk(self.executions())
-            symbols = held.keys() | history.lots.keys()
-            if all(
-                history.held(symbol) == (held[symbol].qty if symbol in held else 0)
-                for symbol in symbols
-            ):
-                return held, history
-            if wait is not None:
-                alpaca_http._pause(wait)
-        raise BrokerError(
-            "The account's positions do not follow from its fills. A fill may be on "
-            "its way: try again. A stock split or a transfer also does this, and this "
-            "adapter cannot follow one."
+            (held, other), history = self._holdings(), self._walk()
+            differ = {
+                symbol: (
+                    f"Alpaca shows {held[symbol].qty if symbol in held else 0:f} "
+                    f"{symbol}, and its fills and the actions followed give "
+                    f"{history.held(symbol):f}"
+                )
+                for symbol in sorted(held.keys() | history.lots.keys())
+                if history.held(symbol) != (held[symbol].qty if symbol in held else 0)
+            }
+            if differ.keys() <= history.gaps.keys() | other.keys() or wait is None:
+                break
+            alpaca_http._pause(wait)
+        reasons = {
+            symbol: "; ".join(
+                part[symbol] for part in (differ, history.gaps, other) if symbol in part
+            )
+            for symbol in sorted(differ.keys() | history.gaps.keys() | other.keys())
+        }
+        return held, history, reasons
+
+    @_sealed
+    def review(self, symbol: str, quantity: Decimal) -> Adjustment:
+        """The position Alpaca shows, as a new starting point the owner accepts.
+
+        `quantity` is what the owner expects to see. The fills must stand still while it
+        is read, so that none is counted on both sides.
+        """
+        before = self._activity().fills
+        history = self._walk()
+        held, other = self._holdings()
+        at = self._clock()
+        if self._activity().fills != before:
+            raise BrokerError("An order filled while the position was read. Try again.")
+        if symbol in other:
+            raise BrokerError(f"{symbol} cannot be accepted: {other[symbol]}.")
+        shows = held[symbol].qty if symbol in held else Decimal(0)
+        if shows != quantity:
+            raise BrokerError(f"Alpaca shows {shows:f} {symbol}, not {quantity:f}")
+        if symbol not in self._positions()[2]:
+            raise BrokerError(
+                f"The position in {symbol} already follows from its fills"
+            )
+        return Adjustment(
+            adjustment_id=f"review-{uuid4().hex}",
+            kind="review",
+            from_instrument=symbol,
+            to_instrument=symbol,
+            removed=history.held(symbol),
+            added=shows,
+            at=at,
+            cost_basis=held[symbol].cost_basis if symbol in held else Decimal(0),
         )
 
     def _last_session(self, today: date) -> date:
@@ -484,8 +661,9 @@ class AlpacaPaperBroker:
     @_sealed
     def book(self, account_alias: str, today: date) -> Book:
         account = self._account()
-        held, history = self._positions()
+        held, history, unexplained = self._positions()
         return Book(
+            unexplained=unexplained,
             equity=account.equity,
             cash=account.cash,
             day_start_equity=self._day_start(account, today),
@@ -499,7 +677,12 @@ class AlpacaPaperBroker:
                     quantity=item.qty,
                     cost_basis=item.cost_basis,
                     price=item.current_price,
-                    opened_on=history.last_bought(symbol),
+                    # Today when it is not known: the day-trade check then counts it.
+                    opened_on=(
+                        today
+                        if symbol in unexplained
+                        else history.last_bought(symbol) or today
+                    ),
                 )
                 for symbol, item in sorted(held.items())
             ),
@@ -556,12 +739,12 @@ class AlpacaPaperBroker:
     @_sealed
     def day_trades_5d(self, today: date) -> int:
         """Counted from the fills: Alpaca stopped giving a count when the rule ended."""
-        days = walk(self.executions()).day_trades
+        days = self._walk().day_trades
         return sum(0 <= (today - day).days <= DAY_TRADE_WINDOW_DAYS for day in days)
 
     @_sealed
     def loss_sales(self, since: date) -> tuple[LossSale, ...]:
-        losses = walk(self.executions()).losses
+        losses = self._walk().losses
         return tuple(sale for sale in losses if sale.sold_on >= since)
 
     # What may be sent ------------------------------------------------------
@@ -606,9 +789,10 @@ class AlpacaPaperBroker:
         lines.append(day if self._time_in_force(order) == "day" else gtc)
         if order.attached_stop is not None:
             lines.append(
-                "the attached stop starts to work once the entry has filled in full: "
-                "a part fill has no stop"
+                "the attached stop starts to work once the entry has filled in full. "
+                "What has not filled 15 seconds after it was sent is cancelled"
             )
+            lines.append(self.follow_up)
         if order.purpose == "flatten":
             lines.append(
                 "any stop attached to this position is cancelled first; if the sale "
@@ -721,6 +905,8 @@ class AlpacaPaperBroker:
                     "Nothing was sent."
                 )
             result = self._send(order, client_order_id)
+            if order.attached_stop is not None:
+                result = self._watch(result)
         except BrokerError as exc:
             problem = exc
         if problem is not None:
@@ -730,6 +916,28 @@ class AlpacaPaperBroker:
             left.stops_cancelled = tuple(cancelled)
             raise left
         return result.model_copy(update={"stops_cancelled": tuple(cancelled)})
+
+    def _watch(self, result: BrokerOrder) -> BrokerOrder:
+        """Give an entry with a stop its time to fill, then cancel what is left.
+
+        It never raises: the order exists, and whoever sent it must record it.
+        """
+        try:
+            for wait in ENTRY_WAITS:
+                if result.status != "open":
+                    return result
+                alpaca_http._pause(wait)
+                result = self._read_back(result.broker_order_id)
+            if result.status == "open":
+                self._cancel(result.broker_order_id)
+                result = self._read_back(result.broker_order_id)
+        except BrokerError:
+            pass
+        return result
+
+    def _read_back(self, order_id: str) -> BrokerOrder:
+        body = self._get(f"/v2/orders/{order_id}", {"nested": "true"})
+        return self._result(read(PlacedOrder, body), True)
 
     def _send(self, order: Order, client_order_id: str) -> BrokerOrder:
         try:
@@ -807,7 +1015,7 @@ class AlpacaPaperBroker:
         still says which ones are gone.
         """
         symbol = order.underlying
-        holding = self._holdings().get(symbol)
+        holding = self._holdings()[0].get(symbol)
         if holding is None or holding.qty < order.quantity:
             raise OrderRefused("Refused: the account does not hold that many shares")
         records = self.order_history()
@@ -856,7 +1064,7 @@ class AlpacaPaperBroker:
 
     def _wait_for_shares(self, order: Order) -> None:
         for wait in SETTLE_WAITS:
-            holding = self._holdings().get(order.underlying)
+            holding = self._holdings()[0].get(order.underlying)
             if holding is None or holding.qty != order.quantity:
                 break
             if holding.qty_available >= order.quantity:
@@ -930,7 +1138,7 @@ class AlpacaPaperBroker:
     def _holds(self, symbol: str | None) -> bool:
         """Whether shares are held, or may be. A stop with none held opens a short."""
         try:
-            return symbol in self._holdings()
+            return symbol in self._holdings()[0]
         except BrokerError:
             return True
 

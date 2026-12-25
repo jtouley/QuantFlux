@@ -587,9 +587,12 @@ What differs from the simulator:
   count.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
-- An attached stop works only once its entry has filled **in full**. A part fill has
-  no stop, and if the rest is then cancelled it never gets one. The cancel, the
-  portfolio and reconciliation all say so, and you flatten or accept it.
+- An attached stop works only once its entry has filled **in full**. So an entry with
+  a stop gets 15 seconds. What has not filled by then is cancelled, and the part that
+  has gets a stop order of its own at the same price. The confirmation of the entry
+  says so, and that you are not asked again. The gate can refuse that stop, on an old
+  price for one. Then, and for as long as part of an entry is open, the answers and
+  the portfolio say how many shares have no stop.
 - While a stop rests it holds the shares, so the only way out beside it is a market
   flatten of the whole position. The stop is cancelled first. If the flatten is then
   refused, the answer says that the position has no stop.
@@ -599,6 +602,17 @@ What differs from the simulator:
 - After a lost answer the gateway looks for the order and never sends it twice. If it
   cannot be found, everything but a flatten waits: reconcile after two minutes. If it
   is found later, orders proposed before that must be proposed again.
-- A stock split or a transfer in a held stock stops the gateway, because positions no
-  longer follow from fills. Flatten in Alpaca's dashboard and start a new paper
-  account under a new alias.
+- A split or a name change in a held stock is followed when Alpaca's two entries for it
+  match what was held and what is held now. Look at the stop afterwards: Alpaca's
+  pages do not agree on what happens to one.
+- Any other change to a position (a merger, a spin-off, a stock dividend, a transfer, or
+  a split that does not add up) stops entries and exits. A flatten of what Alpaca says
+  is held still works, and its confirmation says what is not known. To go on, look at
+  the position in Alpaca's dashboard and accept it, with the share count you see there:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin accept-position --symbol ACME --quantity 40 --reason "4-for-1 split"
+```
+
+  The accepted position starts afresh at Alpaca's cost, and counts as a possible loss
+  sale for the wash-sale check. Nothing in the ledger is changed: the review is added.

@@ -5,6 +5,7 @@ import logging
 import pickle
 import traceback
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -300,6 +301,31 @@ def test_the_owner_reconciles_the_paper_account(account, monkeypatch, capsys) ->
     unlock(gateway)
 
 
+def test_the_owner_accepts_a_position_from_the_shell(
+    account, monkeypatch, capsys
+) -> None:
+    fake, regime = account
+    gateway = gateway_from_environment()
+    place(gateway, regime, buy())
+    fake.moved["ACME"] = Decimal(30)
+    gateway.portfolio()
+    assert gateway.unexplained
+    command = ("accept-position", "--symbol", "ACME", "--quantity")
+    for quantity, reason in (("10", "seen"), ("forty", "seen"), ("40", " ")):
+        assert admin(monkeypatch, *command, quantity, "--reason", reason) == 1
+    assert admin(monkeypatch, *command, "40", "--reason", "a split") == 0
+    assert "Accepted 40 ACME" in capsys.readouterr().out
+    gateway.portfolio()
+    assert gateway.unexplained == {}
+    unlock(gateway)
+    again = gateway_from_environment()
+    assert again.portfolio().positions[0].quantity == 40
+    assert again.unexplained == {}
+    unlock(again)
+    monkeypatch.delenv(BROKER_VAR)
+    assert admin(monkeypatch, *command, "40", "--reason", "x") == 1
+
+
 def test_reconciling_recovers_an_order_the_gateway_lost(
     account, monkeypatch, capsys
 ) -> None:
@@ -331,7 +357,7 @@ def test_a_recording_is_checked_against_the_same_shapes(paper) -> None:
         "/v2/account": paper.fake._account(),
         "/v2/positions": paper.fake._positions(),
         "/v2/orders": [paper.fake.nested(paper.fake.orders[0])],
-        "/v2/account/activities/FILL": paper.fake.fills,
+        "/v2/account/activities": paper.fake.fills,
         "/v2/assets": json.loads(paper.fake._asset("ACME").content),
         "/v2/calendar": paper.fake._calendar()[:1],
         "/v2/clock": {"timestamp": "2026-03-04T10:00:00-05:00", "is_open": True},
