@@ -1,0 +1,36 @@
+# The security-identifiers data product. Checked against the official ODPS
+# v1.0.0 schema and against contracts/ by products.py.
+apiVersion: v1.0.0
+kind: DataProduct
+id: security-identifiers
+name: CUSIPs and tickers over time, from SEC files
+version: 1.0.0
+status: active
+domain: research
+description:
+  purpose: Lead from a ticker to the CUSIP that 13F holdings name, and across a change of CUSIP, as known on any day.
+  usage: Read rows only from available_at. Join two CUSIPs only where fct_cusip_changes says is_linked, and compare
+    share counts across them only where it says shares_comparable.
+  limitations: A security appears only once some of its shares failed to be delivered. A change of CUSIP that changed
+    the ticker too is not found, and one that nothing proves is left unlinked. CUSIPs are for private use and are
+    never shared.
+tags: [sec, cusip, ticker, primary-source]
+inputPorts:
+- {name: sec_fails_to_deliver, version: 1.0.0, contractId: sec_fails_to_deliver}
+- {name: fct_13f_holdings, version: 2.1.0, contractId: fct_13f_holdings}
+outputPorts:
+- name: fct_security_tickers
+  version: 1.0.0
+  contractId: fct_security_tickers
+  type: tables
+  description: The ticker each CUSIP was listed under in each half-month file.
+  inputContracts:
+  - {id: sec_fails_to_deliver, version: 1.0.0}
+- name: fct_cusip_changes
+  version: 1.0.0
+  contractId: fct_cusip_changes
+  type: tables
+  description: Every handover of a ticker from one CUSIP to another, with the verdict and its evidence.
+  inputContracts:
+  - {id: sec_fails_to_deliver, version: 1.0.0}
+  - {id: fct_13f_holdings, version: 2.1.0}

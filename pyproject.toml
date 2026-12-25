@@ -15,7 +15,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
     "mcp>=1.26,<2",
-    "pyarrow>=19,<23",
+    "pyarrow>=23.0.1,<28",
     "pydantic>=2.11,<3",
     "PyYAML>=6.0.2,<7",
 ]
@@ -33,11 +33,12 @@ quantflux-backtest = "quantflux_research.backtest:main"
 quantflux-evaluate = "quantflux_research.evaluate:main"
 quantflux-backup = "quantflux_research.backup:main"
 quantflux-ingest = "quantflux_research.ingest:main"
+quantflux-paper = "quantflux_research.paper:main"
 quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
 [dependency-groups]
-dev = ["complexipy==9.0.0", "huggingface-hub>=1,<2", "pre-commit>=4,<5", "pytest>=8,<10", "pytest-cov>=6,<8", "pytest-xdist>=3,<4", "ruff>=0.11,<1"]
+dev = ["complexipy==9.0.0", "huggingface-hub>=1,<2", "pre-commit>=4,<5", "pytest>=8,<10", "pytest-deadfixtures==4.0.1", "pytest-cov>=6,<8", "pytest-xdist>=3,<4", "ruff>=0.11,<1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/quantflux_research", "src/quantflux_exec"]
@@ -55,6 +56,26 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+# Every test, both packages. CI adds its shards' data together and applies the floor to the whole suite; quantflux_exec's
+# gate.py has a floor of its own, 100% of branches (Makefile).
+[tool.coverage.run]
+source_pkgs = ["quantflux_research", "quantflux_exec"]
+branch = true
+
+# The sprawl gate (covenant lint; Makefile). Today's findings are in .sprawl-baseline.json, which only shrinks.
+[tool.check_sprawl]
+# Its fourth, dead-fixtures, imports this package, so `make dead-fixtures` runs it in our own environment.
+checks = ["test-imports", "fixture-dupes", "dead-code"]
+# Not "variable" or "attribute": here those are pydantic and dataclass fields, which a library reads.
+dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
+
+[tool.vulture]
+paths = ["src", "tests"]
+min_confidence = 60
+ignore_decorators = ["@pytest.fixture", "@*validator", "@*serializer", "@server.tool"]
+# Called by name: pytest's hooks, dbt-duckdb's plugin, http.server's log and the draft of a contract, run by hand.
+ignore_names = ["pytest_*", "Plugin", "initialize", "configure_connection", "log_message", "scaffold_from_csvw"]
+
 # Cognitive complexity gate (complexipy; the complexipy hook in .pre-commit-config.yaml). No function a change adds
 # may score over the limit, and no function it edits may score higher than at the merge base when it is over the
 # limit. Functions it leaves alone are not scored; a moved file or a renamed function counts as new.
@@ -68,7 +89,16 @@ exclude = [".venv/**", ".claude/skills/**"]
 extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+# S608: writing SQL from contracts and the semantic layer is what this package does; sql_guard parses what a contract
+# gives, names are quoted and a caller's values are bound. SIM905: a long list of words reads better as text.
+ignore = ["S608", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+# Made-up keys, seeded draws and fixed commands.
+"tests/**" = ["S101", "S105", "S311", "S603", "S607"]
+# Seeded resampling for the intervals. Never in quantflux_exec.
+"src/quantflux_research/**" = ["S311"]
 
 [tool.uv]
 # dbt-core pulls in this compiled preview parser; dbt never uses it unless asked to, and it is one more binary to trust.

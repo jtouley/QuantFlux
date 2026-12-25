@@ -8,8 +8,8 @@ version: 1.0.0
 status: active
 domain: research
 description:
-  purpose: Give the backtester one total-return index per US stock per trading day, with an
-    estimated half-spread.
+  purpose: Give the backtester one total-return index per US stock per trading day, with its
+    trailing dollar volume, volatility and distance from the high.
   usage: Read rows only from available_at, 4 pm New York time on each bar's day.
   limitations: Vendor data licensed for personal, non-commercial use only; never shared, published
     or used for training, and deleted within 30 days of the licence ending.
@@ -20,7 +20,7 @@ inputPorts:
 - {name: massive_dividends, version: 1.3.0, contractId: massive_dividends}
 outputPorts:
 - name: fct_daily_bars
-  version: 1.3.0
+  version: 2.0.0
   contractId: fct_daily_bars
   type: tables
   description: The daily bars mart in the research warehouse.

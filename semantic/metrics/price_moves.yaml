@@ -3,7 +3,7 @@
 # Built on vendor prices, like price_history: query.check_licence decides on every call.
 id: price_moves
 tool: screen_stocks
-description: Return over a trailing window, last close and estimated half-spread, per symbol.
+description: Return over a trailing window, last close, median dollar volume, volatility and distance from the high, per symbol.
 model: fct_daily_bars
 time_column: available_at
 entity:
@@ -16,14 +16,17 @@ window:
   maximum: 730
 screen: true
 measures:
-  total_return: {agg: change, column: close, description: "Total return from the close of the window's first trading day to that of its last, as a fraction (0.1 is 10%)."}
+  total_return: {agg: change, column: close, within: series_start, description: "Total return from the close of the window's first trading day to that of its last, as a fraction (0.1 is 10%)."}
   last_close: {agg: latest, column: raw_close, description: "Unadjusted close in dollars on the window's last trading day."}
-  half_spread_bps: {agg: latest, column: half_spread_bps, description: "Half the estimated bid-ask spread in basis points, from the last 21 bars."}
+  dollar_volume_63: {agg: latest, column: dollar_volume_63, description: "Median dollars traded a day (price x shares) over the last 63 bars. Use it to screen for tradability."}
+  volatility_63: {agg: latest, column: volatility_63, description: "Annualised standard deviation of the last 63 daily total returns (0.3 is 30%). Higher is more volatile."}
+  distance_from_high_252: {agg: latest, column: distance_from_high_252, description: "Total-return index over its highest close of the last 252 bars: 1 at a new high, 0.8 when 20% below it."}
 method: >-
   Daily bars final by as_of (4 pm New York time on their day) inside the window. The window's first and last
   trading days are the market's, not the stock's: a stock without a bar on the day a measure needs has no value.
 caveats:
   - The symbols are every US exchange-listed security with a bar, so ETFs, funds, preferred shares and warrants are among them.
   - A stock listed or renamed inside the window has no total_return, and neither has a thin one that did not trade on its first or last day.
-  - half_spread_bps is an estimate from daily bars, floored at zero; it is noisy and often zero for liquid names.
+  - A ticker that came back after more than 21 sessions, or that another security took, has no total_return across the break.
+  - dollar_volume_63, volatility_63 and distance_from_high_252 are read on the window's last trading day and look back over their own bars, whatever days is asked for. A stock with fewer bars since it listed, came back or changed hands has no value and is left out.
   - "Vendor prices under a personal, non-commercial licence: keep them private, and never share, publish or train a model on them."

@@ -20,7 +20,9 @@ cheap filter that retires a weak signal before it spends backtest trials.
   spread. Between rebalances: the share of the top and bottom quantile that is
   new, and the rank correlation of the feature with its last value.
 - Means carry 95% circular block-bootstrap intervals. Forward windows that
-  overlap are serially correlated, so a block covers the horizon.
+  overlap are serially correlated, so a block covers the horizon, and the error
+  is widened by what blocks of that length still miss (overlap_widening) and,
+  in the intervals, by what few blocks add (few_blocks_widening).
 - Every distinct test (feature, params, universe, rebalance, horizon, window)
   is recorded append-only under eval/evaluations/. The verdict is Bonferroni
   adjusted for every recorded test whose window overlaps this one.
@@ -62,7 +64,14 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.build import latest_build
 from quantflux_research.contracts import load_contracts
-from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext, close_of
+from quantflux_research.features import (
+    FEATURES,
+    Bar,
+    Bars,
+    FeatureContext,
+    check_known,
+    close_of,
+)
 from quantflux_research.query import _check_warehouse, upstream_sources
 from quantflux_research.store import lake_root, publish
 
@@ -78,9 +87,9 @@ Rebalance = Literal["daily", "weekly", "monthly"]
 
 RULE = (
     "Bonferroni. p_value is two-sided for a mean IC of zero: the mean over its "
-    "block-bootstrap standard error, against Student's t with one degree of "
-    "freedom fewer than the whole blocks of scored days, because few blocks "
-    "estimate that error poorly. p_adjusted is p_value "
+    "block-bootstrap standard error, widened by error_widening, against "
+    "Student's t with one degree of freedom fewer than the whole blocks of scored "
+    "days, because few blocks estimate that error poorly. p_adjusted is p_value "
     "times tests_counted (at most 1): every distinct test recorded so far, this "
     "one included, whose window overlaps this window, because the best of many "
     f"looks is biased upward. A horizon passes when p_adjusted is under {ALPHA:g}, "
@@ -152,8 +161,7 @@ class Spec(Strict):
         if not all(0 < h <= 252 for h in self.horizons):
             raise ValueError("A horizon is 1 to 252 trading days")
         for variant in self.variants:
-            if variant.feature not in FEATURES:
-                raise ValueError(f"Unknown feature {variant.feature}")
+            check_known(variant.feature)
         return self
 
 
@@ -212,7 +220,7 @@ WITH known AS (
     FROM marts.{MART}
     WHERE available_at <= $last_close
     WINDOW recent AS (
-        PARTITION BY symbol ORDER BY available_at, day
+        PARTITION BY symbol, series_start ORDER BY available_at, day
         ROWS BETWEEN CAST($lookback AS INTEGER) - 1 PRECEDING AND CURRENT ROW
     )
 ), rebalance AS (
@@ -244,7 +252,7 @@ FROM ranked GROUP BY day ORDER BY day
 
 _BARS = f"""
 SELECT bars.symbol, list(bars.day ORDER BY bars.day),
-    list(bars.close ORDER BY bars.day)
+    list(bars.close ORDER BY bars.day), list(bars.series_start ORDER BY bars.day)
 FROM marts.{MART} AS bars
 JOIN (SELECT unnest(CAST(? AS VARCHAR[])) AS symbol) AS wanted USING (symbol)
 WHERE bars.available_at <= ? AND bars.day <= ?
@@ -304,10 +312,10 @@ def read_bars(
     return Bars(
         {
             symbol: [
-                Bar(day=day, close=close)
-                for day, close in zip(days, closes, strict=True)
+                Bar(day=day, close=close, series=start)
+                for day, close, start in zip(days, closes, starts, strict=True)
             ]
-            for symbol, days, closes in rows
+            for symbol, days, closes, starts in rows
         }
     )
 
@@ -462,16 +470,19 @@ def forward_returns(
     """Each symbol's return from its close at `entry` to its close at `exit_day`.
 
     A symbol with no bar on a day is priced at its last close before it, so a
-    name that stopped trading keeps its last price; those are counted.
+    name that stopped trading keeps its last price; those are counted. So does one
+    whose series ended, though its ticker came back.
     """
     returns, stopped = [], 0
     for symbol in symbols:
-        bought, sold = bars.asof(symbol, entry), bars.asof(symbol, exit_day)
-        if bought is None or sold is None:
+        last = bars.series_end(symbol, entry)
+        if last is None:
             raise ValueError(f"{symbol} has no bar by {entry}")  # was scored that day
+        bought = bars.asof(symbol, entry)
+        sold = bars.asof(symbol, min(last, exit_day))
+        assert bought is not None and sold is not None  # noqa: S101  (a series has bars)
+        stopped += last < exit_day
         returns.append(sold.close / bought.close - 1)
-        last = bars.last_day(symbol)
-        stopped += last is not None and last < exit_day
     return returns, stopped
 
 
@@ -523,6 +534,41 @@ def bootstrap_means(
             )
             sample.append(total / n)
     return samples
+
+
+def overlap_widening(horizon: int, gap: int, block: int, scored: int) -> float:
+    """How much too small a block bootstrap's error is, for `scored` periods.
+
+    Windows of `horizon` days starting `gap` days apart share returns, so two that
+    are k periods apart correlate by 1 - k x gap / horizon. Blocks of `block`
+    periods see only 1 - k / block of that. The bootstrap also measures spread
+    about the sample's own mean, which hides block / scored of the variance. The
+    result is exact for independent daily returns. Without it a 5% test of a
+    worthless signal passed 9%. Under MIN_BLOCKS blocks, where there is no
+    verdict, it is worked out as if there were that many.
+    """
+    shared = [1 - k * gap / horizon for k in range(1, math.ceil(horizon / gap))]
+    full = 1 + 2 * sum(shared)
+    seen = 1 + 2 * sum(max(0.0, 1 - k / block) * s for k, s in enumerate(shared, 1))
+    hidden = full * block / max(scored, MIN_BLOCKS * block)
+    return math.sqrt(full / (seen - hidden))
+
+
+def few_blocks_widening(freedom: int) -> float:
+    """Student's t over the normal at 97.5%, so that an interval excludes zero
+    when p_value, which uses t, is under 5%."""
+    low, high = 0.0, 100.0
+    for _ in range(60):
+        t = (low + high) / 2
+        tail = incomplete_beta(freedom / 2, 0.5, freedom / (freedom + t * t))
+        low, high = (t, high) if tail > ALPHA else (low, t)
+    return low / statistics.NormalDist().inv_cdf(1 - ALPHA / 2)
+
+
+def _widened(values: list[float], sample: list[float], by: float) -> list[float]:
+    """The bootstrap means, `by` times as far from the mean they were drawn around."""
+    mean = statistics.fmean(values)
+    return [mean + by * (value - mean) for value in sample]
 
 
 def _interval(values: list[float], sample: list[float]) -> Interval:
@@ -591,6 +637,7 @@ class HorizonResult(Strict):
     days_unscored: int
     block_periods: int
     blocks: float
+    error_widening: float = 1.0
     ic: Interval | None = None
     ic_stdev: float | None = None
     ic_positive_share: float | None = None
@@ -611,6 +658,7 @@ def summarise(
     unscored: int,
     block: int,
     tests: int,
+    widening: float = 1.0,
 ) -> HorizonResult:
     """One horizon's days into means, intervals and the adjusted verdict."""
     shell = {
@@ -620,6 +668,7 @@ def summarise(
         "days_unscored": unscored,
         "block_periods": block,
         "blocks": len(stats) / block,
+        "error_widening": widening,
         "tests_counted": tests,
     }
     if len(stats) < MIN_DAYS:
@@ -628,8 +677,15 @@ def summarise(
     spreads = [s.spread for s in stats]
     by_quantile = [[s.excess[q] for s in stats] for q in range(len(stats[0].excess))]
     columns = [ics, spreads, *by_quantile]
-    samples = bootstrap_means(columns, block)
-    p = p_value(statistics.fmean(ics), samples[0], max(1, len(stats) // block - 1))
+    samples = [
+        _widened(column, sample, widening)
+        for column, sample in zip(columns, bootstrap_means(columns, block), strict=True)
+    ]
+    freedom = max(1, len(stats) // block - 1)
+    p = p_value(statistics.fmean(ics), samples[0], freedom)
+    # The p-value allows for few blocks through t; the intervals do so here.
+    by = few_blocks_widening(freedom)
+    samples = [_widened(c, s, by) for c, s in zip(columns, samples, strict=True)]
     adjusted = min(1.0, p * tests)
     enough = len(stats) >= MIN_BLOCKS * block
     years = sorted({s.day.year for s in stats})
@@ -672,7 +728,7 @@ class Persistence(Strict):
 
 def _new_share(now: Scored, before: Scored, bucket: int) -> float:
     """The share of a quantile's names that were not in it at the last rebalance."""
-    assert now.buckets is not None and before.buckets is not None
+    assert now.buckets is not None and before.buckets is not None  # noqa: S101  (scored: it has buckets)
     current = {s for s, b in zip(now.symbols, now.buckets, strict=True) if b == bucket}
     earlier = {
         s for s, b in zip(before.symbols, before.buckets, strict=True) if b == bucket
@@ -756,8 +812,10 @@ def evaluate_horizon(
             unscored += 1
         else:
             stats.append(result)
-    block = block_periods(horizon, spacing(market.calendar, market.decisions))
-    return summarise(horizon, stats, past_end, unscored, block, tests)
+    gap = spacing(market.calendar, market.decisions)
+    block = block_periods(horizon, gap)
+    widening = overlap_widening(horizon, gap, block, len(stats))
+    return summarise(horizon, stats, past_end, unscored, block, tests, widening)
 
 
 def evaluate_variant(
@@ -918,7 +976,10 @@ def _method(spec: Spec, gap: int) -> str:
         f"Intervals: 95% circular block bootstrap, {RESAMPLES} draws. Forward "
         "windows that overlap are serially correlated, so a block covers the "
         f"horizon and at least {BLOCK_DAYS} trading days; rebalances are {gap} "
-        f"trading days apart, giving blocks in rebalance periods of {blocks}."
+        f"trading days apart, giving blocks in rebalance periods of {blocks}. Blocks "
+        "still miss part of the error, so intervals and p-values are widened by each "
+        "horizon's error_widening, and its intervals again by Student's t over the "
+        "normal, to agree with the p-value."
     )
 
 

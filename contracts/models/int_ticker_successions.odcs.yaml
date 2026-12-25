@@ -1,0 +1,144 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_ticker_successions
+name: 'Each CUSIP and the one that had its ticker before'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Pair each CUSIP with the one listed under the same ticker before it.
+  usage: >-
+    Read through int_cusip_changes.
+  limitations: >-
+    The pair says only that the ticker passed on, not that it stayed with one company.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_ticker_turns}
+schema:
+- name: int_ticker_successions
+  physicalName: int_ticker_successions
+  physicalType: table
+  description: Consecutive CUSIPs of one ticker.
+  dataGranularityDescription: One row per ticker and CUSIP.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker.
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The CUSIP.
+    customProperties:
+    - property: expression
+      value: >-
+        cusip
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The CUSIP that had the ticker before; empty for the first.
+    customProperties:
+    - property: expression
+      value: >-
+        lag(cusip) over (partition by ticker order by first_day, last_day, cusip)
+  - name: changed_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first day the new CUSIP is listed under the ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        first_day
+  - name: old_last_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The last day the old CUSIP is listed under the ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        lag(last_day) over (partition by ticker order by first_day, last_day, cusip)
+  - name: old_cusip_last_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The last day the old CUSIP is listed under any ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        lag(cusip_last_day) over (partition by ticker order by first_day, last_day, cusip)
+  - name: cusip_first_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day the new CUSIP is listed under any ticker.
+  - name: pending_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day the new CUSIP is listed under the ticker with ZZZZ.
+  - name: old_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The old CUSIP's last day with a price and that price.
+    customProperties:
+    - property: expression
+      value: >-
+        lag(last_priced) over (partition by ticker order by first_day, last_day, cusip)
+  - name: new_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The new CUSIP's first day with a price and that price.
+    customProperties:
+    - property: expression
+      value: >-
+        first_priced
+  - name: old_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The old CUSIP's last listed name.
+    customProperties:
+    - property: expression
+      value: >-
+        substring(lag(last_named) over (partition by ticker order by first_day, last_day, cusip), 10)
+  - name: new_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The new CUSIP's first listed name.
+    customProperties:
+    - property: expression
+      value: >-
+        substring(first_named, 10)
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day every file that shows the change was published: the old CUSIP's last and the new one's first.
+    customProperties:
+    - property: expression
+      value: >-
+        greatest(published_on, lag(last_published_on) over (partition by ticker order by first_day, last_day, cusip))
+  - name: priced_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The same, with the file of the new CUSIP's first price.
+    customProperties:
+    - property: expression
+      value: >-
+        greatest(priced_published_on, published_on, lag(last_published_on) over (partition by ticker order by first_day, last_day, cusip))

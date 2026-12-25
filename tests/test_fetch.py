@@ -59,6 +59,19 @@ def test_only_the_catalog_host_over_https_is_asked(tmp_path: Path, url: str) -> 
     assert seen == []
 
 
+def test_a_source_whose_terms_refuse_it_is_never_asked(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+    source = load_catalog()["alpaca-stocks-daily"]
+    url = "https://data.alpaca.markets/v2/stocks/SYNA/bars"
+    client = respond({"/": b"{}"}, seen)
+    with pytest.raises(FetchRefused, match="do not allow a stored copy") as caught:
+        fetch.get(tmp_path, source, url, client, PLAIN)
+    assert not caught.value.retry and seen == []
+    allowed = source.model_copy(update={"terms": None})
+    fetch.get(tmp_path, allowed, url, client, PLAIN)
+    assert len(seen) == 1
+
+
 def test_a_redirect_is_refused_not_followed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,7 +179,8 @@ def test_our_own_key_is_sent_but_never_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     no_pause(monkeypatch)
-    source = load_catalog()["fred-vixcls"]
+    # The catalog bars it on its terms; here only the key matters.
+    source = load_catalog()["fred-vixcls"].model_copy(update={"terms": None})
     seen: list[httpx.Request] = []
     body = b'{"observations": []}'
     client = respond({"/fred/": body}, seen)

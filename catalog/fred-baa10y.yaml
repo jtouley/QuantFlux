@@ -9,13 +9,22 @@ source:
 max_bytes: 16777216
 access: private
 license_url: https://fred.stlouisfed.org/legal/
+terms:
+  read_on: 2026-12-25
+  may_store: false # until the owner holds written permission; name it here
+  basis:
+    - "https://fred.stlouisfed.org/legal/ (FRED Services Terms of Use), Prohibitions for FRED API (l): you may not use the API in connection with storing, caching, or archiving any portion of the FRED Services or FRED Content, or incorporating any FRED Content in any database, compilation, archive, cache, or other medium. This bars the lake and any private Hugging Face copy."
+    - "Same page, Prohibitions for FRED API (k), bars use in connection with the development or training of any software program or system or machine learning. Whether a model may read a derived value is not said; with no stored copy the question does not arise."
+    - "https://fred.stlouisfed.org/docs/api/terms_of_use.html: the API's own page says a series owner's restrictions still apply. The terms above name the FRED API among the services they cover."
+    - "Series note: Moody's information may not be copied, further transmitted or stored for subsequent use, in whole or in part, by any person without Moody's prior written consent. FRED tags it Copyrighted: Citation Required."
+    - "No other publisher: the Baa yield is Moody's own. The Treasury publishes only the 10-year side of the spread."
 requests_per_second: 2
 rate_limit_scope: FRED allows 120 requests per minute per API key
 user_agent_required: false
 refresh: weekdays
 row_grain: One observation date and its value as FRED published it on the retrieval date.
 caveats:
-  - "Daily. Computed by the St. Louis Fed from Moody's Baa yields. Copyright Moody's; FRED requires citation. Keep private."
+  - "Daily. Computed by the St. Louis Fed from Moody's Baa yields. Copyright Moody's;"
   - "A credit-spread proxy for stress, not a high-yield spread."
   - A snapshot is what FRED showed when it was retrieved. Values are available from the snapshot's retrieval time, never earlier.
   - Missing observations appear as "." and are skipped.

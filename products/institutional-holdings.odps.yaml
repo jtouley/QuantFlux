@@ -4,7 +4,7 @@ apiVersion: v1.0.0
 kind: DataProduct
 id: institutional-holdings
 name: Institutional holdings from SEC Form 13F
-version: 2.0.0
+version: 2.1.0
 status: active
 domain: research
 description:
@@ -22,7 +22,7 @@ inputPorts:
 - {name: sec_13f_coverpage, version: 1.1.1, contractId: sec_13f_coverpage}
 outputPorts:
 - name: fct_13f_holdings
-  version: 2.0.0
+  version: 2.1.0
   contractId: fct_13f_holdings
   type: tables
   description: The 13F holdings mart in the research warehouse.

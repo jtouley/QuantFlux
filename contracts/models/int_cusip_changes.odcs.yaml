@@ -1,0 +1,153 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_cusip_changes
+name: 'CUSIPs that may be one security before and after a change'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Work out what each handover of a ticker shows, and which ones could be a change of CUSIP.
+  usage: >-
+    Read through fct_cusip_changes, which decides.
+  limitations: >-
+    Whether a CUSIP lived on under another ticker is judged with every file, later ones included. It can only
+    undo a link, never make one.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_ticker_successions}
+- property: filter
+  value: >-
+    old_cusip IS NOT NULL
+schema:
+- name: int_cusip_changes
+  physicalName: int_cusip_changes
+  physicalType: table
+  description: Handovers of a ticker from one CUSIP to another.
+  dataGranularityDescription: One row per ticker and new CUSIP.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker.
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The CUSIP that took the ticker.
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: >-
+      The CUSIP that had the ticker before.
+  - name: changed_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first day the new CUSIP is listed under the ticker.
+  - name: old_last_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last day the old CUSIP is listed under the ticker.
+  - name: old_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The old CUSIP's last listed name.
+  - name: new_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The new CUSIP's first listed name.
+  - name: same_issuer
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: >-
+      True where the CUSIPs share their first six characters, which number the issuer.
+    customProperties:
+    - property: expression
+      value: >-
+        left(old_cusip, 6) = left(new_cusip, 6)
+  - name: was_pending
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: >-
+      True where the new CUSIP was listed under the ticker with ZZZZ first.
+    customProperties:
+    - property: expression
+      value: >-
+        coalesce(pending_day <= changed_on, false)
+  - name: price_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The new CUSIP's first price over the old one's last. Empty where either is over a week from the change.
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN CAST(try_strptime(left(new_priced, 8), '%Y%m%d') AS DATE) <= changed_on + 7
+        AND CAST(try_strptime(left(old_priced, 8), '%Y%m%d') AS DATE) >= old_last_day - 7
+        THEN CAST(substring(new_priced, 10) AS DOUBLE) / CAST(substring(old_priced, 10) AS DOUBLE) END
+  - name: refusal
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      Why the handover cannot be a change of CUSIP; empty where it could be.
+    enum:
+    - {value: old_lives_on, label: 'the old CUSIP is listed under another ticker after the change'}
+    - {value: new_is_older, label: 'the new CUSIP was listed under another ticker over 45 days before; until then it is a temporary ticker for the change'}
+    - {value: long_gap, label: 'more than 40 days lie between the two'}
+    - {value: other_class, label: 'the names give two different share classes'}
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN old_cusip_last_day >= changed_on AND old_cusip_last_day > old_last_day THEN 'old_lives_on'
+        WHEN cusip_first_day < changed_on - 45 THEN 'new_is_older'
+        WHEN changed_on - old_last_day NOT BETWEEN -5 AND 40 THEN 'long_gap'
+        WHEN regexp_extract(old_name, '(CL|CLASS|SER|SERIES)[ -]?([A-Z])( |$)', 2) <> ''
+        AND regexp_extract(new_name, '(CL|CLASS|SER|SERIES)[ -]?([A-Z])( |$)', 2) <> ''
+        AND regexp_extract(old_name, '(CL|CLASS|SER|SERIES)[ -]?([A-Z])( |$)', 2)
+        <> regexp_extract(new_name, '(CL|CLASS|SER|SERIES)[ -]?([A-Z])( |$)', 2) THEN 'other_class' END
+  - name: quarter_before
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last quarter end before the change.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(date_trunc('quarter', changed_on) - INTERVAL 1 DAY AS DATE)
+  - name: quarter_after
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first quarter end from the change on.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(date_trunc('quarter', changed_on) + INTERVAL 3 MONTH - INTERVAL 1 DAY AS DATE)
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The day every file that shows the change was published: the old CUSIP's last and the new one's first.
+  - name: priced_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The same, with the file of the new CUSIP's first price.

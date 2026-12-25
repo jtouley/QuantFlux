@@ -25,10 +25,12 @@ from quantflux_research.build import latest_build, raw_sources
 from quantflux_research.contracts import load_contracts, stale_contracts
 from quantflux_research.dbt_raw import newest_per_period
 from quantflux_research.landing import landings
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.registry import Source, adapter_type, barred, load_catalog
 from quantflux_research.store import lake_root, manifests
 
-QUARTER = timedelta(days=92)
+# How long after a load the next is due, for the sources not judged by session.
+CADENCE = {"quarterly": timedelta(days=92), "twice-monthly": timedelta(days=31)}
+DAILY = timedelta(hours=36)  # a day, and half of one for a late run
 
 
 class Strict(BaseModel):
@@ -42,6 +44,8 @@ class SourceStatus(Strict):
     overdue: str | None
     # Loads that were refused or did not finish, and have not passed since.
     problems: tuple[str, ...]
+    # Why no copy may be kept, where the publisher's terms say so.
+    barred: str | None = None
 
 
 class BuildStatus(Strict):
@@ -79,12 +83,15 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
     if newest is None:
         return None
     loaded = f"last loaded {newest.retrieved_at:%Y-%m-%d %H:%M} UTC"
-    if source.refresh == "quarterly":
-        # Loaded today says nothing about which quarters were loaded.
+    if source.refresh in CADENCE:
+        # Loaded today says nothing about which periods were loaded.
         missing = kind.missing(source, lake, now.astimezone(calendar.EXCHANGE).date())
         if missing:
             return f"no file covers {', '.join(missing)}"
-        return loaded if now - newest.retrieved_at > QUARTER else None
+        late = now - newest.retrieved_at > CADENCE[source.refresh]
+        return loaded if late else None
+    if source.refresh == "daily":
+        return loaded if now - newest.retrieved_at > DAILY else None
     try:
         session = last_full_session(now)
     except ValueError as exc:  # past the calendar's declared range
@@ -120,6 +127,17 @@ def load_problems(lake: Path, source: Source) -> tuple[str, ...]:
 def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
     model = adapter_type(source).manifest
     newest = next(manifests(lake, source.id, model, newest_first=True), None)
+    why = barred(source)
+    if why:  # never overdue: it is not to be loaded again
+        held = ("a copy is in this lake; delete it",) if newest else ()
+        return SourceStatus(
+            source_id=source.id,
+            refresh=source.refresh,
+            last_load=newest and newest.retrieved_at,
+            overdue=None,
+            problems=held,
+            barred=why,
+        )
     return SourceStatus(
         source_id=source.id,
         refresh=source.refresh,
@@ -199,7 +217,9 @@ def _when(moment: datetime | None) -> str:
 def _lines(found: Status) -> list[str]:
     lines = []
     for source in found.sources:
-        if source.overdue:
+        if source.barred:
+            word = "BARRED BY ITS TERMS"
+        elif source.overdue:
             word = "OVERDUE"
         elif source.last_load:
             word = "ok"
@@ -208,6 +228,7 @@ def _lines(found: Status) -> list[str]:
         when = _when(source.last_load)
         lines.append(f"{source.source_id}: {word}, {source.refresh}, {when}")
         lines += [f"  {source.overdue}"] if source.overdue else []
+        lines += [f"  {source.barred}"] if source.barred else []
         lines += [f"  PROBLEM {problem}" for problem in source.problems]
     build = found.build
     lines.append(f"LATEST: {build.build_id or 'none'}, {_when(build.built_at)}")

@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_forward_returns
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: symbol
     data_type: varchar
@@ -22,8 +22,8 @@ models:
     - not_null
   - name: ret_5
     data_type: double
-    description: Total return from the next close over the following 5 bars; null near the end of the
-      data.
+    description: Total return from the next close over the following 5 bars; null when the series ends
+      first.
   - name: ret_21
     data_type: double
     description: Total return from the next close over the following 21 bars.

@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import random
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -13,19 +14,25 @@ import yaml
 from quantflux_exec.models import load_strategies
 from quantflux_research.backtest import (
     Backtester,
+    BacktestReport,
     Costs,
+    Signal,
     Taxes,
     Window,
     deflated_sharpe,
     freeze,
     load_strategy,
     rebalance_days,
+    signal_targets,
     simulate,
     trading_days,
 )
 from quantflux_research.features import Bar, Bars, FeatureContext, momentum
+from quantflux_research.trading_costs import trading_costs
 
-COSTS = Costs(slippage_bps=5, default_half_spread_bps=5)
+COSTS = Costs(slippage_bps=5)
+# A stock trading $1bn a day at $1,000 a share: 5 bps, and the table's high top row.
+RATE = (5 + 7.4) / 10_000
 TAXES = Taxes(short_term_rate=0.4, long_term_rate=0.2)
 
 
@@ -39,7 +46,10 @@ def weekdays(start: date, end: date) -> list[date]:
 
 
 def path(days: list[date], prices: list[float]) -> list[Bar]:
-    return [Bar(day=d, close=p) for d, p in zip(days, prices, strict=True)]
+    return [
+        Bar(day=d, close=p, raw_close=1000, dollar_volume=1e9)
+        for d, p in zip(days, prices, strict=True)
+    ]
 
 
 def hold(symbol: str):
@@ -49,8 +59,8 @@ def hold(symbol: str):
 def test_round_trip_costs_on_a_flat_price() -> None:
     days = weekdays(date(2020, 1, 6), date(2020, 1, 17))
     bars = Bars({"AAA": path(days, [10.0] * len(days))})
-    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES)
-    rate = 10 / 10_000
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES, "high")
+    rate = RATE
     equity = math.prod(1 + r for r in series.returns)
     bought = 1 / (1 + rate)  # the buy and its cost together spend the cash
     assert equity == pytest.approx(bought * (1 - rate))
@@ -62,27 +72,24 @@ def test_fill_is_at_the_next_close() -> None:
     days = weekdays(date(2020, 1, 6), date(2020, 1, 10))
     prices = [10.0, 20.0, 20.0, 20.0, 20.0]
     bars = Bars({"AAA": path(days, prices)})
-    free = Costs(slippage_bps=5, default_half_spread_bps=0)
     no_tax = Taxes(short_term_rate=0, long_term_rate=0)
-    series = simulate(bars, days, hold("AAA"), {days[0]}, free, no_tax)
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, no_tax, "high")
     # Decided at Monday's close, filled at Tuesday's: the jump is not captured.
     equity = math.prod(1 + r for r in series.returns)
-    assert equity == pytest.approx(0.9995 / 1.0005)
+    assert equity == pytest.approx((1 - RATE) / (1 + RATE))
 
 
 def test_short_and_long_term_gains_are_taxed_at_their_rates() -> None:
-    free = Costs(slippage_bps=5, default_half_spread_bps=0)
     for years, rate in ((0, 0.4), (2, 0.2)):
         days = weekdays(date(2020, 1, 6), date(2020 + years, 6, 30))
         prices = [10.0] * (len(days) - 1) + [11.0]
         bars = Bars({"AAA": path(days, prices)})
-        series = simulate(bars, days, hold("AAA"), {days[0]}, free, TAXES)
-        gain = 0.1 / 1.0005
+        series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES, "high")
+        gain = 0.1 / (1 + RATE)
         assert series.taxes == pytest.approx(gain * rate)
 
 
 def test_losses_carry_forward() -> None:
-    free = Costs(slippage_bps=5, default_half_spread_bps=0)
     days = weekdays(date(2020, 12, 1), date(2021, 3, 31))
     switch = days.index(date(2020, 12, 15))
     prices = [10.0] * len(days)
@@ -95,7 +102,7 @@ def test_losses_carry_forward() -> None:
 
     decisions = {days[0], date(2020, 12, 29), date(2021, 1, 4)}
     bars = Bars({"AAA": path(days, prices)})
-    series = simulate(bars, days, decide, decisions, free, TAXES)
+    series = simulate(bars, days, decide, decisions, COSTS, TAXES, "high")
     # The 2020 loss (sold at 8) offsets the 2021 gain (8 to 9), so no tax is due.
     assert series.taxes == pytest.approx(0, abs=1e-6)
 
@@ -105,16 +112,75 @@ def test_delisted_names_are_sold_at_their_last_close() -> None:
     bars = Bars(
         {"AAA": path(days[:5], [10.0] * 5), "SPY": path(days, [1.0] * len(days))}
     )
-    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES)
-    assert any("AAA has no bars after" in note for note in series.notes)
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES, "high")
+    assert any("AAA has no known return after" in note for note in series.notes)
     assert math.prod(1 + r for r in series.returns) < 1
 
 
-def test_missing_spread_refuses() -> None:
-    days = weekdays(date(2020, 1, 6), date(2020, 1, 10))
-    bars = Bars({"AAA": path(days, [10.0] * 5)})
-    with pytest.raises(ValueError, match="costs unmodelled"):
-        simulate(bars, days, hold("AAA"), {days[0]}, Costs(slippage_bps=5), TAXES)
+NEW = Bar(day=date(2020, 1, 1), close=1.0, raw_close=50, dollar_volume=1e9)
+
+
+def test_a_ticker_that_comes_back_pays_no_return_across_the_gap() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 3, 6))
+    old = [
+        Bar(day=d, close=p, raw_close=9, dollar_volume=1e9, series=days[0])
+        for d, p in zip(days, (1.0, 1.0, 0.9), strict=False)
+    ]
+    # Another security under the ticker, whose own index starts at 1 again.
+    new = [
+        replace(NEW, day=d, close=1.0 + i, series=days[30])
+        for i, d in enumerate(days[30:])
+    ]
+    bars = Bars({"AAA": old + new, "SPY": path(days, [1.0] * len(days))})
+    assert bars.series_end("AAA", days[1]) == days[2]
+    assert bars.series_end("AAA", days[20]) == days[2]
+    assert bars.series_end("AAA", days[31]) == days[-1]
+    assert bars.series_end("AAA", date(2019, 1, 1)) is None
+    assert bars.tail("AAA", days[31], 5) == new[:2]
+    momentum_1 = momentum(FeatureContext(bars=bars), {"lookback_days": 2})
+    assert momentum_1("AAA", days[2]) == pytest.approx(-0.1)
+    assert momentum_1("AAA", days[31]) is None
+    assert momentum_1("AAA", days[32]) == pytest.approx(2.0)
+    series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES, "high")
+    # Bought at day 1's close, sold at the old series' last: -10%, never +9,900%.
+    assert math.prod(1 + r for r in series.returns) == pytest.approx(0.9, abs=0.004)
+    assert any("AAA has no known return after" in note for note in series.notes)
+    # A ticker taken over the next day pays nothing across the change either.
+    taken = [replace(NEW, day=days[3], close=50.0, series=days[3])]
+    swapped = Bars({"AAA": old + taken, "SPY": path(days, [1.0] * len(days))})
+    series = simulate(swapped, days[:5], hold("AAA"), {days[0]}, COSTS, TAXES, "high")
+    assert math.prod(1 + r for r in series.returns) == pytest.approx(0.9, abs=0.004)
+
+
+def test_a_stock_with_no_known_cost_is_never_picked_or_bought() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 31))
+    known = path(days, [10.0 + n for n in range(len(days))])
+    # The best name by far, whose trailing dollar volume is known from day 12 on.
+    late = [
+        replace(b, close=10.0 * 2**n, dollar_volume=1e9 if n >= 12 else None)
+        for n, b in enumerate(known)
+    ]
+    bars = Bars({"AAA": known, "NEW": late})
+    series = simulate(bars, days[:10], hold("NEW"), {days[0]}, COSTS, TAXES, "low")
+    assert set(series.returns) == {0.0} and series.turnover == 0
+    signal = Signal(feature="momentum", params={"lookback_days": 2}, count=1)
+    context = FeatureContext(bars=bars)
+    names = frozenset({"AAA", "NEW"})
+    picks = signal_targets(bars, names, signal, context, known_cost_only=True)
+    assert picks(days[11]) == {"AAA": 1.0} and picks(days[12]) == {"NEW": 1.0}
+
+
+def test_a_thin_stock_costs_more_and_a_sale_pays_its_last_known_cost() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 1, 31))
+    thin = [replace(b, dollar_volume=100_000) for b in path(days[:5], [10.0] * 5)]
+    bars = Bars({"AAA": thin, "SPY": path(days, [1.0] * len(days))})
+    made = {}
+    for level, bps in (("low", 49.6), ("middle", 74.95), ("high", 149.9)):
+        series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES, level)
+        rate = (5 + bps) / 10_000
+        made[level] = math.prod(1 + r for r in series.returns)
+        assert made[level] == pytest.approx((1 - rate) / (1 + rate))
+    assert made["high"] < made["middle"] < made["low"]
 
 
 def test_features_never_see_later_bars() -> None:
@@ -166,7 +232,7 @@ def universe_bars() -> Bars:
         price, bars = 100.0, []
         for day in days:
             price *= 1 + drift + rng.gauss(0, 0.012)
-            bars.append(Bar(day=day, close=price, half_spread_bps=2.0))
+            bars.append(Bar(day=day, close=price, raw_close=100, dollar_volume=1e9))
         series[symbol] = bars
     return Bars(series)
 
@@ -238,6 +304,45 @@ def test_train_and_walk_forward(tmp_path: Path) -> None:
     )
     changed = dict(STRATEGY, research={**STRATEGY["research"], "grid": [{"count": 3}]})
     assert make_tester(tmp_path, changed).train().scores.trials == 5
+
+
+def test_every_report_gives_all_three_costs_and_is_judged_under_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def check(report: BacktestReport, level: str) -> None:
+        costs = report.by_cost
+        assert costs is not None and report.judged_under == level
+        assert report.scores == getattr(costs, level)
+        assert costs.low.costs < costs.middle.costs < costs.high.costs
+        assert costs.low.cagr.estimate > costs.high.cagr.estimate
+        assert costs.low.benchmark_cagr.estimate > costs.high.benchmark_cagr.estimate
+        assert costs.low.trials == costs.high.trials == 3  # one trial, not three
+        assert "ASSUMPTION" in report.method and level in report.method
+
+    runner = make_tester(tmp_path)
+    check(runner.train(), "high")
+    check(runner.validation(), "high")
+    assert len(recorded(runner)) == 6  # three variants on each window's dates
+    owner = trading_costs().model_copy(update={"judge_under": "low"})
+    monkeypatch.setattr("quantflux_research.backtest.trading_costs", lambda: owner)
+    check(make_tester(tmp_path).train(), "low")
+
+
+def test_the_old_spread_setting_is_named_as_unused(tmp_path: Path) -> None:
+    costs = {"slippage_bps": 5, "default_half_spread_bps": 0}
+    data = dict(STRATEGY, research={**STRATEGY["research"], "costs": costs})
+    old, new = make_tester(tmp_path, data).train(), make_tester(tmp_path).train()
+    assert any("default_half_spread_bps" in note for note in old.notes)
+    assert old.scores.costs == new.scores.costs
+
+
+def test_a_benchmark_with_no_known_cost_refuses(tmp_path: Path) -> None:
+    runner = make_tester(tmp_path)
+    spy = [replace(b, dollar_volume=None) for b in runner.bars.upto("SPY", date.max)]
+    others = {s: runner.bars.upto(s, date.max) for s in runner.strategy.universe}
+    runner.bars = Bars({**others, "SPY": spy})
+    with pytest.raises(ValueError, match="cost is not known"):
+        runner.train()
 
 
 def test_walk_forward_within_one_year(tmp_path: Path) -> None:
@@ -474,9 +579,9 @@ def test_embargo_ends_the_selection_history_early(tmp_path: Path, monkeypatch) -
     windows: list[Window] = []
     run = Backtester._run
 
-    def spy(self, signal, window):
+    def spy(self, signal, window, *level):
         windows.append(window)
-        return run(self, signal, window)
+        return run(self, signal, window, *level)
 
     monkeypatch.setattr(Backtester, "_run", spy)
     report = runner.validation()

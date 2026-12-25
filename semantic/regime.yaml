@@ -1,16 +1,29 @@
-# How get_regime turns FRED series into "calm" or "stressed".
-# These thresholds are a starting hypothesis, not a validated signal: test them
-# before trusting them (hard rule 10). Changing this file changes the regime the
-# risk gate sees, so review it like a risk limit.
+# How get_regime turns the OFR Financial Stress Index into "calm" or "stressed".
+# A label is a limit on risk, not a tested signal: nothing here shows that it says anything about returns (hard
+# rule 10). Changing this file changes the regime the risk gate sees, so review it like a risk limit.
+#
+# Measured on the file of 2026-12-24 (days 2000-01-03 to 2026-12-22). The lookback and percentile were set before
+# this data was looked at and were kept, not picked for the best result.
+# - From 2010 on, 10.9% of days are stressed, in 24 runs; 11 of the runs last one or two days, so the label flickers
+#   near the line.
+# - All of 2008 is stressed, and 47% of 2009. The history was shorter than 10 years then.
+# - 2011: 17% of the year, first on 10 August. Known on 15 August, a week after the worst day.
+# - 2020: first on 28 February, known on 4 March; 6 March to 1 June without a break.
+# - 2022: first on 14 February, known on 17 February; 87% of the year, then 43% of 2023. By then 2008 had left the
+#   lookback, so a mild level counted as high. April 2025 is the last run of over a week.
+# - The other settings tried on the days from late 2000: the 90th percentile calls 11% of them and misses 2011; the
+#   80th calls 16%; a 5-year lookback misses 2011; a fixed level of 3 calls 16% and first calls 2022 in September.
+# - Days before October 2017 were worked out later by the OFR with inputs chosen then. Its 2023 revision changed the
+#   label of 68 of the 382 days it touched. So these dates are how today's file reads, not what was seen at the time.
 lookback_days: 3650          # history each percentile is ranked against
-min_history: 250             # fewer observations than this is an error
-max_snapshot_age_hours: 48   # a snapshot retrieved longer ago is too old
+min_history: 2400            # days; the full lookback holds 2,512 to 2,600, so a file cut at the start is refused
+max_snapshot_age_hours: 48   # a snapshot retrieved longer ago is too old; the refresh runs every day, weekends too
 stress_percentile: 80        # a component at or above this percentile is stressed
-stressed_when_at_least: 2    # this many stressed components make the regime stressed
+stressed_when_at_least: 1    # this many stressed components make the regime stressed
 components:
-  - source_id: fred-vixcls
-    max_staleness_days: 5    # observation date to as-of date, weekends included
-  - source_id: fred-baa10y
-    max_staleness_days: 5
-  - source_id: fred-nfci
-    max_staleness_days: 13   # weekly, published the following week
+  - source_id: ofr-fsi
+    column: ofr_fsi
+    # The OFR publishes two business days behind and not on federal holidays. Worked through every session to 2028
+    # with one fetch a day, a reading is 1 or 2 sessions behind, and 3 for the days after Columbus Day and Veterans
+    # Day, when the NYSE opens and the OFR does not publish. The old limit of 5 calendar days refused those days.
+    max_sessions_behind: 3

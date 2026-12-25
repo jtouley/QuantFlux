@@ -4,6 +4,8 @@ signal, point-in-time universe, look-ahead and sealed refusals, delistings."""
 import asyncio
 import json
 import math
+import random
+import statistics
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -16,8 +18,12 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from quantflux_research import evaluate as ev
 from quantflux_research import features
-from quantflux_research.backtest import Window, check_feature_lookahead
-from quantflux_research.features import Bars, FeatureContext, close_of
+from quantflux_research.backtest import (
+    Window,
+    check_feature_lookahead,
+    load_strategy,
+)
+from quantflux_research.features import Bar, Bars, FeatureContext, close_of
 from quantflux_research.server import create_server
 
 DAYS = weekdays(date(2020, 1, 1), date(2021, 6, 30))
@@ -155,6 +161,11 @@ def test_a_delisted_name_keeps_its_last_close() -> None:
     assert returns == [0.0] and stopped == 1
     with pytest.raises(ValueError, match="no bar by"):
         ev.forward_returns(bars, ("LATE",), days[0], days[9])
+    # The ticker came back as another security: the first one's holder kept 8.
+    back = Bar(day=days[8], close=900.0, series=days[8])
+    again = Bars({"GONE": [*path(days[:4], [10.0, 10.0, 10.0, 8.0]), back]})
+    returns, stopped = ev.forward_returns(again, ("GONE",), days[2], days[9])
+    assert returns == pytest.approx([-0.2]) and stopped == 1
 
 
 def test_delisted_names_are_counted_not_dropped(tmp_path: Path, monkeypatch) -> None:
@@ -258,6 +269,22 @@ def test_liquid_universe_ranks_what_was_known(tmp_path: Path) -> None:
     assert members(warehouse, [], top=2) == {}
     weekend = date(2020, 1, 11)
     assert members(warehouse, [weekend], top=2)[weekend].traded == 0
+
+
+def test_a_ticker_that_comes_back_starts_its_history_again(tmp_path: Path) -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 3, 31))
+    rows = [Row("STAY", day, 1.0) for day in days]
+    rows += [Row("BACK", day, 1.0, volume=9e9) for day in days[:10]]
+    rows += [Row("BACK", day, 1.0, volume=9e9, series=days[40]) for day in days[40:]]
+    warehouse = write_mart(tmp_path, rows)
+    rule = ev.LiquidUniverse(top=5, lookback_bars=5)
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        found = ev.liquid_members(connection, [days[9], days[42], days[44]], rule)
+        bars = ev.read_bars(connection, {"BACK"}, days[-1])
+    assert "BACK" in found[days[9]].members and "BACK" in found[days[44]].members
+    # Three bars into the new series, the old one's do not make up its history.
+    assert found[days[42]].members == ("STAY",)
+    assert len(bars.tail("BACK", days[41], 9)) == 2
 
 
 def test_later_bars_cannot_change_membership(tmp_path: Path) -> None:
@@ -426,6 +453,59 @@ def test_every_look_is_counted(tmp_path: Path) -> None:
 # --- Refusals ----------------------------------------------------------------
 
 
+def test_overlapping_windows_widen_the_error() -> None:
+    many = 10**9
+    assert ev.overlap_widening(5, 5, 5, many) == pytest.approx(1)
+    assert ev.overlap_widening(21, 21, 1, many) == pytest.approx(1)
+    # Hand-worked: 21-day windows 5 days apart share 16, 11, 6 and 1 days of 21.
+    full = 1 + 2 * (16 + 11 + 6 + 1) / 21
+    seen = 1 + 2 * (0.8 * 16 + 0.6 * 11 + 0.4 * 6 + 0.2 * 1) / 21
+    assert ev.overlap_widening(21, 5, 5, many) == pytest.approx((full / seen) ** 0.5)
+    assert ev.overlap_widening(63, 5, 13, many) == pytest.approx(1.214, abs=1e-3)
+    # Nine periods that share nothing: a sample variance's n / (n - 1).
+    assert ev.overlap_widening(21, 21, 1, 9) == pytest.approx((9 / 8) ** 0.5)
+    assert ev.overlap_widening(63, 5, 13, 1) == ev.overlap_widening(63, 5, 13, 78)
+
+
+def test_an_interval_and_its_p_value_agree_with_few_blocks() -> None:
+    normal = 1.959964
+    assert ev.few_blocks_widening(6) == pytest.approx(2.446912 / normal, abs=1e-5)
+    assert ev.few_blocks_widening(100_000) == pytest.approx(1, abs=1e-4)
+    rng = random.Random(1)
+    stats = [
+        ev.DayStats(date(2020, 1, 1) + timedelta(days=7 * n), ic, (-ic, ic), 0)
+        for n, ic in enumerate(rng.gauss(0.05, 0.1) for _ in range(37))
+    ]
+    wide = ev.summarise(21, stats, 0, 0, 5, 1, 1.3)
+    ics = [s.ic for s in stats]
+    raw = ev._interval(ics, ev.bootstrap_means([ics], 5)[0])
+    assert wide.ic and wide.ic.estimate == raw.estimate
+    ratio = (wide.ic.high - wide.ic.low) / (raw.high - raw.low)
+    assert ratio == pytest.approx(1.3 * ev.few_blocks_widening(6))
+
+
+def test_the_widened_error_is_the_true_one(monkeypatch) -> None:
+    """Independent daily shocks summed over 21 days, every 5 days: the error of
+    their mean is known, blocks alone put it far too low, and widening mends it."""
+    monkeypatch.setattr(ev, "RESAMPLES", 100)
+    rng = random.Random(0)
+    weeks, runs = 40, 400
+    seen = []
+    for _ in range(runs):
+        shocks = [rng.gauss(0, 1) for _ in range(5 * weeks + 21)]
+        sums = [sum(shocks[5 * w : 5 * w + 21]) for w in range(weeks)]
+        seen.append(statistics.pvariance(ev.bootstrap_means([sums], 5)[0]))
+    shared = {1: 16, 2: 11, 3: 6, 4: 1}
+    true = (21 + 2 * sum((1 - k / weeks) * s for k, s in shared.items())) / weeks
+    alone = statistics.fmean(seen) / true
+    assert alone < 0.8
+    assert alone * ev.overlap_widening(21, 5, 5, weeks) ** 2 == pytest.approx(
+        1, abs=0.12
+    )
+    # Widening moves the draws about the mean and leaves the mean where it was.
+    assert ev._widened([1.0, 3.0], [1.0, 2.0, 4.0], 1.5) == [0.5, 2.0, 5.0]
+
+
 def test_a_feature_that_reads_the_future_is_refused(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -442,8 +522,27 @@ def test_a_feature_that_reads_the_future_is_refused(
     with pytest.raises(ValueError, match="look-ahead bias, so the evaluation refuses"):
         ev.evaluate(market, spec, tmp_path)
     assert not (tmp_path / "eval").exists()  # a refused run is not a look
-    with pytest.raises(ValueError, match="Unknown feature"):
+    with pytest.raises(ValueError, match="Unknown feature astrology; there are mom"):
         known_spec(variants=(ev.Variant(feature="astrology"),))
+
+
+def test_the_tool_lists_every_feature_with_its_params() -> None:
+    assert features.PARAMS.keys() == features.FEATURES.keys()
+    listed = features.feature_list().splitlines()
+    assert len(listed) == len(features.FEATURES)
+    assert listed[0].startswith("- momentum(lookback_days, skip_days=0): Total return")
+    (tool,) = [
+        tool
+        for tool in asyncio.run(create_server().list_tools())
+        if tool.name == "evaluate_signal"
+    ]
+    assert all(line in tool.description for line in listed)
+
+
+def test_an_unknown_strategy_is_named_without_its_path(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No strategy momo .* there are: none") as said:
+        load_strategy(tmp_path / "momo.yaml")
+    assert str(tmp_path) not in str(said.value)
 
 
 STRATEGY = {

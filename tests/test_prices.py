@@ -6,20 +6,31 @@ Every response here is synthetic: no vendor data is in Git (hard rule 11).
 import asyncio
 import json
 import math
+import random
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import duckdb
 import httpx
 import pytest
 from ingest_fixtures import landing_docs, manifests, no_pause, respond
 from mcp.shared.memory import create_connected_server_and_client_session
+from price_fixtures import bar, save_day
 
 from quantflux_research import ingest, store, vendor_json
 from quantflux_research.backtest import load_bars
-from quantflux_research.build import build
+from quantflux_research.build import build, latest_build
+from quantflux_research.calendar import sessions
 from quantflux_research.dbt_raw import PinnedLoadRefused, json_rows
-from quantflux_research.query import check_licence, upstream_sources
+from quantflux_research.evaluate import LiquidUniverse, liquid_members
+from quantflux_research.features import FEATURES, FeatureContext
+from quantflux_research.query import (
+    ScreenRank,
+    check_licence,
+    run_screen,
+    upstream_sources,
+)
 from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
 
@@ -371,7 +382,9 @@ def test_errors_and_limits(tmp_path: Path) -> None:
 
 def test_alpaca_pages_and_checks(tmp_path: Path) -> None:
     env = {"QUANTFLUX_ALPACA_KEY_ID": "id", "QUANTFLUX_ALPACA_SECRET_KEY": "secret"}
-    source = load_catalog()["alpaca-stocks-daily"]
+    source = load_catalog()["alpaca-stocks-daily"].model_copy(
+        update={"terms": None}  # the catalog refuses it on its terms
+    )
     bar = {"t": "2026-03-02T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 5}
     first = {"bars": [bar], "symbol": "SYNA", "next_page_token": "tok"}
     second = {"bars": [bar | {"t": "2026-03-03T05:00:00Z"}], "symbol": "SYNA"}
@@ -436,7 +449,7 @@ def test_json_rows_keep_published_text(tmp_path: Path) -> None:
 def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:
     rows = warehouse_rows(
         lake,
-        "SELECT symbol, day, close, raw_close, total_return, half_spread_bps, "
+        "SELECT symbol, day, close, raw_close, total_return, dollar_volume_63, "
         "available_at FROM marts.fct_daily_bars ORDER BY symbol, day",
     )
     syna = [r for r in rows if r[0] == "SYNA"]
@@ -458,26 +471,146 @@ def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:
     assert syna[0][6] == datetime.combine(DAYS[0], time(16), NEW_YORK)
 
 
-def test_spread_uses_only_past_bars(lake: Path) -> None:
+@pytest.fixture(scope="module")
+def broken_series(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[date]]:
+    """Tickers that come back, and events that only the contract declares."""
+    root = tmp_path_factory.mktemp("series")
+    days = sessions(date(2025, 8, 20), date(2025, 9, 30))
+    for n, day in enumerate(days):
+        bars = [bar(day, f"SYN{i}") for i in range(4)]
+        if n in (0, 1, 23, 24):  # 22 sessions away
+            bars.append(bar(day, "BACK", close=1.0 if n < 2 else 50.0 + n))
+        if n in (0, 1, 22):  # 21 sessions away: one return across it
+            bars.append(bar(day, "THIN", close=10.0 + n))
+        new = day >= date(2025, 9, 29)
+        bars.append(bar(day, "WOLF", close=100.0 if new else 1.0))
+        save_day(root, day, *bars)
+    build(root, NOW)
+    return root, days
+
+
+def test_a_return_across_a_long_gap_is_missing(broken_series) -> None:
+    root, days = broken_series
     rows = warehouse_rows(
-        lake,
-        "SELECT half_spread_bps FROM marts.fct_daily_bars "
-        "WHERE symbol = 'SYNA' ORDER BY day",
+        root,
+        "SELECT symbol, day, close, total_return, volatility_63, series_start "
+        "FROM marts.fct_daily_bars WHERE symbol IN ('BACK', 'THIN') "
+        "ORDER BY symbol, day",
     )
-    bars = BARS["SYNA"]
-    ratio = {2: 2.0}
-    terms = []
-    for t in range(1, 5):
-        high0, low0, close0 = bars[t - 1]
-        high1, low1, _ = bars[t]
-        c = math.log(close0)
-        eta0 = (math.log(high0) + math.log(low0)) / 2
-        eta1 = (math.log(high1) + math.log(low1)) / 2
-        terms.append(4 * (c - eta0) * (c - math.log(ratio.get(t, 1)) - eta1))
-    assert rows[0][0] is None
-    for t in range(1, 5):
-        mean = sum(terms[:t]) / t
-        assert rows[t][0] == pytest.approx(5000 * math.sqrt(max(mean, 0)))
+    back, thin = rows[:4], rows[4:]
+    assert [r[3] for r in back] == [None, 0, None, pytest.approx(74 / 73 - 1)]
+    # The index starts again at 1, so nothing is compounded across the gap.
+    assert [r[2] for r in back] == pytest.approx([1, 1, 1, 74 / 73])
+    assert [r[5] for r in back] == [days[0], days[0], days[23], days[23]]
+    assert [r[3] for r in thin] == [None, *map(pytest.approx, (0.1, 32 / 11 - 1))]
+    assert {r[5] for r in thin} == {days[0]}
+    (count,) = warehouse_rows(
+        root,
+        "SELECT count(ret_21) FROM intermediate.int_forward_returns "
+        "WHERE symbol = 'BACK'",
+    )
+    assert count == (0,)
+    as_of = datetime.combine(days[-1], time(16), NEW_YORK)
+    asked = ScreenRank(measure="price_moves.total_return", days=90, order="highest")
+    screen = run_screen(root, (), asked, as_of)
+    assert "BACK" not in screen.csv and "SYN0" in screen.csv
+
+
+def test_a_declared_exchange_is_in_the_return(broken_series) -> None:
+    """The ratio is the filing's (int_daily_bar_events); the prices are made up."""
+    root, _ = broken_series
+    rows = warehouse_rows(
+        root,
+        "SELECT total_return FROM marts.fct_daily_bars "
+        "WHERE symbol = 'WOLF' AND day >= DATE '2025-09-26' ORDER BY day",
+    )
+    assert [r[0] for r in rows] == pytest.approx([0, 100 * 0.008352 - 1, 0])
+
+
+GAP = range(200, 225)  # sessions BACK does not trade
+
+
+def _walk(symbol: str, seed: int, days: list[date]) -> dict[date, dict]:
+    """One stock's random bars. AAA splits 2 for 1 on session 290."""
+    rng, price, bars = random.Random(seed), 50.0, {}
+    for n, day in enumerate(days):
+        price *= (1 + rng.gauss(0, 0.02)) / (2 if (symbol, n) == ("AAA", 290) else 1)
+        volume = rng.randrange(1000, 9000)
+        bars[day] = bar(day, symbol, close=round(price, 4), v=volume)
+    if symbol == "BACK":
+        return {day: b for day, b in bars.items() if days.index(day) not in GAP}
+    return bars
+
+
+@pytest.fixture(scope="module")
+def long_history(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[date]]:
+    root = tmp_path_factory.mktemp("long")
+    days = sessions(date(2025, 2, 3), date(2026, 4, 17))
+    names = ("AAA", "BBB", "BACK", *"STUV")
+    walks = [_walk(symbol, seed, days) for seed, symbol in enumerate(names)]
+    for day in days:
+        save_day(root, day, *(walk[day] for walk in walks if day in walk))
+    split = {"id": "S1", "ticker": "AAA", "split_from": 1, "split_to": 2}
+    page = {"results": [split | {"execution_date": days[290].isoformat()}]}
+    source = load_catalog()["massive-splits"]
+    pages = [("https://api.massive.com/x", json.dumps(page).encode(), NOW)]
+    vendor_json.save(root, source, "snapshot", pages, 1)
+    build(root, NOW)
+    return root, days
+
+
+def _column(root: Path, name: str) -> dict[tuple[str, date], float | None]:
+    sql = f"SELECT symbol, day, {name} FROM marts.fct_daily_bars"  # noqa: S608
+    return {(symbol, day): value for symbol, day, value in warehouse_rows(root, sql)}
+
+
+@pytest.mark.parametrize(
+    ("column", "feature", "days", "sign"),
+    [
+        ("volatility_63", "volatility", 63, -1),
+        ("distance_from_high_252", "distance_from_high", 252, 1),
+    ],
+)
+def test_what_a_screen_reads_is_what_a_backtest_feature_says(
+    long_history, column: str, feature: str, days: int, sign: int
+) -> None:
+    root, _ = long_history
+    names = {"AAA", "BBB", "BACK"}
+    context = FeatureContext(bars=load_bars(root, names))
+    value = FEATURES[feature](context, {"days": days})
+    stored = {k: v for k, v in _column(root, column).items() if k[0] in names}
+    said = {key: value(*key) for key in stored}
+    missing = {key for key, found in said.items() if found is None}
+    assert missing == {key for key, found in stored.items() if found is None}
+    known = stored.keys() - missing
+    assert len(known) > 80 and len(missing) > 80
+    assert [stored[k] for k in known] == pytest.approx(
+        [sign * said[k] for k in known], rel=1e-9
+    )
+
+
+def test_a_trailing_measure_starts_again_with_the_series(long_history) -> None:
+    root, days = long_history
+    dollars = _column(root, "dollar_volume_63")
+    volatility = _column(root, "volatility_63")
+    assert dollars["BACK", days[199]] and volatility["BACK", days[199]]
+    # 63 bars from session 225 on, and one more for 63 returns.
+    assert dollars["BACK", days[286]] is None and dollars["BACK", days[287]]
+    assert volatility["BACK", days[287]] is None and volatility["BACK", days[288]]
+
+
+def test_the_cost_table_and_the_liquid_universe_read_one_dollar_volume(
+    long_history,
+) -> None:
+    root, days = long_history
+    dollars = _column(root, "dollar_volume_63")
+    rule = LiquidUniverse(top=2, min_price=0)
+    asked = [days[61], days[62], days[240], days[-1]]
+    with duckdb.connect(str(latest_build(root)[1]), read_only=True) as connection:
+        found = liquid_members(connection, asked, rule)
+    for day in asked:
+        ranked = sorted((-v, s) for (s, d), v in dollars.items() if d == day and v)
+        assert found[day].members == tuple(sorted(s for _, s in ranked[:2]))
 
 
 def test_bars_reach_the_backtester(lake: Path) -> None:

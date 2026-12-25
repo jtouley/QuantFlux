@@ -33,7 +33,13 @@ def close_of(day: date) -> datetime:
 class Bar:
     day: date
     close: float
-    half_spread_bps: float | None = None
+    # As traded that day, and the median dollars traded a day over 63 bars: what
+    # the trading-cost table reads. None is not known.
+    raw_close: float | None = None
+    dollar_volume: float | None = None
+    # The first day of the unbroken series the bar is in (fct_daily_bars): between
+    # closes of two series there is no known return.
+    series: date | None = None
 
 
 class Bars:
@@ -68,9 +74,13 @@ class Bars:
 
     def tail(self, symbol: str, day: date, count: int) -> list[Bar]:
         """The last `count` bars known at the close of `day` (fewer if that is
-        all there are), without copying the history before them."""
+        all there are), without copying the history before them. They are of one
+        series, so a return between any two of them is known."""
         end = self._count(symbol, day)
-        return self._bars.get(symbol, [])[max(0, end - count) : end]
+        found = self._bars.get(symbol, [])[max(0, end - count) : end]
+        if found and found[0].series != found[-1].series:
+            return [bar for bar in found if bar.series == found[-1].series]
+        return found
 
     def asof(self, symbol: str, day: date) -> Bar | None:
         """The newest bar known at the close of `day`, which may be older."""
@@ -90,6 +100,14 @@ class Bars:
             cut._bars[symbol] = bars[:end]
             cut._days[symbol] = self._days[symbol][:end]
         return cut
+
+    def series_end(self, symbol: str, day: date) -> date | None:
+        """The last day of the series the newest bar at `day` is in, which may be
+        later than `day`: a holder then knows no return after it."""
+        held = self.asof(symbol, day)
+        if held is None:
+            return None
+        return max(b.day for b in self._bars[symbol] if b.series == held.series)
 
     def last_day(self, symbol: str) -> date | None:
         days = self._days.get(symbol)
@@ -196,25 +214,21 @@ def insider_flow(context: FeatureContext, params: dict[str, Any]) -> Feature:
     No trade in the window is a flow of zero. Trades none of which has the measure
     (no price reported), or a symbol several issuers report, have no value.
     """
-    from quantflux_research.query import SeveralEntities, run_metric
+    from quantflux_research.query import measure_by_entity
 
     p = InsiderParams.model_validate(params)
     if context.lake is None:
         raise ValueError("The insider feature reads the warehouse; no lake is set")
     lake = context.lake
+    known: dict[date, dict[str, Any]] = {}  # one read of the mart a day
 
     def value(symbol: str, day: date) -> float | None:
-        try:
-            result = run_metric(lake, "insider_activity", symbol, close_of(day), p.days)
-        except SeveralEntities:
-            return None
-        if p.measure not in result.columns:
-            raise ValueError(f"insider_activity has no measure {p.measure}")
-        cells = result.csv.splitlines()[1].split(",")
-        found = dict(zip(result.columns, cells, strict=True))
-        if found["transactions"] == "0":
-            return 0.0
-        return float(found[p.measure]) if found[p.measure] else None
+        if day not in known:
+            known[day] = measure_by_entity(
+                lake, "insider_activity", p.measure, close_of(day), p.days
+            )
+        found = known[day].get(symbol, 0.0)
+        return None if found is None else float(found)
 
     return value
 
@@ -226,3 +240,28 @@ FEATURES: dict[str, Callable[[FeatureContext, dict[str, Any]], Feature]] = {
     "distance_from_high": distance_from_high,
     "insider_flow": insider_flow,
 }
+PARAMS: dict[str, type[BaseModel]] = {
+    "momentum": MomentumParams,
+    "reversal": DaysParams,
+    "volatility": DaysParams,
+    "distance_from_high": DaysParams,
+    "insider_flow": InsiderParams,
+}
+
+
+def check_known(name: str) -> None:
+    if name not in FEATURES:
+        raise ValueError(f"Unknown feature {name}; there are {', '.join(FEATURES)}")
+
+
+def feature_list() -> str:
+    """Each feature with its parameters and what it measures, one a line."""
+    lines = []
+    for name, model in PARAMS.items():
+        wanted = [
+            key if field.is_required() else f"{key}={field.default}"
+            for key, field in model.model_fields.items()
+        ]
+        about = " ".join((FEATURES[name].__doc__ or "").split("\n\n")[0].split())
+        lines.append(f"- {name}({', '.join(wanted)}): {about}")
+    return "\n".join(lines)

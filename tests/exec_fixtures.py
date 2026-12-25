@@ -52,6 +52,7 @@ LIMITS = RiskLimits.model_validate(
         },
         "crypto_max_pct": 15,
         "position_max_per_underlying_pct": 10,
+        "leverage": {},
         "order": {
             "max_limit_distance_pct": 1,
             "llm_orders_per_day": 10,
@@ -197,6 +198,7 @@ def context(*positions: Position, **fields) -> GateContext:
         "portfolio": Portfolio(**book),
         "quotes": QUOTES,
         "borrow": {},
+        "leverage": dict.fromkeys(("ACME", "OTHER", "BTC/USD"), Decimal(1)),
         "regime": Regime(state="calm", as_of=NOW - timedelta(hours=1)),
         "orders_today": 0,
         "day_trades_5d": {},

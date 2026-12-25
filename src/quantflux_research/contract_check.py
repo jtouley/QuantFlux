@@ -48,8 +48,11 @@ def git(root: Path, *args: str) -> bytes:
     """git's output, without git's own variables: inside a hook GIT_DIR and the
     like would override `git -C <root>`."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    proc = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, env=env, check=False
+    proc = subprocess.run(  # noqa: S603  (fixed commands)
+        ["git", "-C", str(root), *args],  # noqa: S607  (the developer's own git)
+        capture_output=True,
+        env=env,
+        check=False,
     )
     if proc.returncode != 0:
         error = proc.stderr.decode("utf-8", "replace").strip()[:300]

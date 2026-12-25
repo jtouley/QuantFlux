@@ -2,10 +2,13 @@
 select
   CAST(src."symbol" AS VARCHAR) AS "symbol",
   CAST(src."day" AS DATE) AS "day",
-  CAST((exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9))) over (partition by symbol order by day rows between unbounded preceding and current row))) AS DOUBLE) AS "close",
+  CAST(src."series_start" AS DATE) AS "series_start",
+  CAST((src.total_return_index) AS DOUBLE) AS "close",
   CAST((src.close) AS DOUBLE) AS "raw_close",
   CAST(src."total_return" AS DOUBLE) AS "total_return",
   CAST(src."volume" AS DOUBLE) AS "volume",
-  CAST((5000 * sqrt((avg(src.chl_term) over (partition by symbol order by day rows between 20 preceding and current row) + abs(avg(src.chl_term) over (partition by symbol order by day rows between 20 preceding and current row))) / 2)) AS DOUBLE) AS "half_spread_bps",
+  CAST((case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63 then median(src.close * src.volume) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end) AS DOUBLE) AS "dollar_volume_63",
+  CAST((case when count(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63 then sqrt(252) * stddev_samp(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end) AS DOUBLE) AS "volatility_63",
+  CAST((case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) = 252 then src.total_return_index / max(src.total_return_index) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) end) AS DOUBLE) AS "distance_from_high_252",
   CAST((timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)) AS TIMESTAMP WITH TIME ZONE) AS "available_at"
-from {{ ref('int_daily_returns') }} AS src
+from {{ ref('int_daily_index') }} AS src

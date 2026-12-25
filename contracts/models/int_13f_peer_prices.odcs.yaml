@@ -2,16 +2,16 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_peer_prices
 name: '13F price per share as filed, in the unit the form asked for'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Give each security and quarter a first price to judge each filing's unit by.
   usage: Read through int_13f_compared_holdings, for the middle of a whole filing's lines only. To judge one line, use int_13f_dollar_prices.
-  limitations: The middle of the lines, not of the managers, so one filing with hundreds of lines in the wrong unit can set it. A filing's own middle over all its securities outvotes that; a single line's price does not. It uses every filing for the quarter, late ones included.
+  limitations: The middle of the lines, not of the managers, so one filing with hundreds of lines in the wrong unit can set it. A filing's own middle over all its securities outvotes that; a single line's price does not. Only filings made within 47 days of the quarter's end count, so the price never changes after the 48th day.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_13f_holdings}
-- {property: filter, value: filed_price IS NOT NULL}
+- {property: filter, value: filed_price IS NOT NULL AND filing_date <= period_of_report + 47}
 - {property: grain, value: [cusip, period_of_report]}
 schema:
 - name: int_13f_peer_prices

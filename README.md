@@ -1,13 +1,16 @@
 # QuantFlux
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/jtouley/QuantFlux/badge)](https://scorecard.dev/viewer/?uri=github.com/jtouley/QuantFlux)
+[![CI](https://github.com/jtouley/QuantFlux/actions/workflows/ci.yml/badge.svg)](https://github.com/jtouley/QuantFlux/actions/workflows/ci.yml)
+
 QuantFlux v2 has two MCP servers. `quantflux-research` answers research
 questions from primary sources with provenance. `quantflux-exec` is the gateway
 every order passes through, behind a risk gate and a person's confirmation.
 
 The research catalog declares SEC EDGAR Company Facts and Submissions, including
 the source URL, access rules, row grain, and point-in-time caveats. The exec
-gateway runs on a simulated broker only: no live or paper broker adapter exists
-yet, and live mode is refused.
+gateway runs on a simulated broker or an Alpaca paper account. No live broker
+adapter exists, and live mode is refused.
 
 ## Run the research server
 
@@ -20,6 +23,14 @@ uv run --locked --no-editable quantflux-research
 
 For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
+
+`make check` runs what CI runs on a pull request: the hooks, the code gates and every
+test, with all branches of `gate.py` and a floor for the rest. Three gates come from
+[covenant](https://github.com/jtouley/covenant) at one commit: no new dead code, copied
+block or copied fixture. `make sprawl-update` takes a fixed one off their lists. CI adds
+an audit of the dependencies and a search of the whole history for secrets, and ends in
+one check, **CI result**. Both compare a change with `main`; `make check BASE=<ref>` names
+another base.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
 `get_provenance`, `get_fundamentals`, `get_regime`, `get_insider_activity`,
@@ -96,6 +107,8 @@ schedule only from `main`, so nothing runs until this branch is merged there.
 - **SEC data sets, every Sunday:** fetch any file the lake does not hold
   (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
+- **The stress index behind `get_regime`, every day:** fetch it, check it against its
+  contract and push. Needs `HF_TOKEN`.
 
 A job without its secrets says so and stops. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
@@ -145,30 +158,44 @@ include archives. The result counts facts excluded for missing acceptance timest
 Each `get_fundamentals` result is recorded in the lake under `results/` and
 returns a `result_id`. Order proposals cite these IDs as evidence.
 
-## Load FRED and read the regime
+## Load the stress index and read the regime
 
-`get_regime` says whether the market is calm or stressed. It ranks the latest
-VIX close, the Baa corporate spread over 10-year Treasuries, and the Chicago
-Fed's NFCI against their own past 10 years. The regime is stressed when at least
-two of the three reach the 80th percentile. Those thresholds live in
-`semantic/regime.yaml` and are an untested starting point, so validate them
-before relying on them. Realized volatility from price bars is not included yet.
-
-All three series are copyrighted and need citation, so they are catalogued as
-private. Get a free key from FRED, then:
+`get_regime` says whether markets are calm or stressed. It takes the newest day of
+the Office of Financial Research's Financial Stress Index and ranks it against the
+index's own past 10 years; at the 80th percentile or above it is stressed. The OFR
+is part of the US Treasury, claims no copyright and asks for credit.
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
-export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
-for series in fred-vixcls fred-baa10y fred-nfci; do
-  uv run --locked --no-editable quantflux-ingest "$series"
-done
+uv run --locked --no-editable quantflux-ingest ofr-fsi
 ```
 
-A regime read fails, rather than guessing, when a snapshot is more than 48 hours
-old, a series' latest observation is stale, or a series has under 250
-observations. Each result is recorded under `result_id` for an order proposal
-to cite.
+No key and no build are needed: a load is accepted only once it passes every error
+rule of its contract (`contracts/ofr_fsi.odcs.yaml`), and the tool reads it from there.
+
+**A label is a limit on risk, not a tested signal.** `semantic/regime.yaml` holds the
+rule and what it called in 2008, 2011, 2020 and 2022, and what those dates cannot
+show: the OFR worked out the years before October 2017 afterwards, and corrects past
+values now and then.
+
+- The index runs two business days behind. Each reading gives its day and
+  `sessions_behind`, the whole NYSE sessions it has missed. More than 3 is refused.
+- A copy fetched over 48 hours ago is refused, so the refresh runs every day, weekends
+  included. Where the server runs, `quantflux-backup pull quantflux-lake-regime` or
+  the load above has to run each day too.
+- An older `as_of` reads the copy fetched by then, never a later correction. Before the
+  first copy there is no regime. The gate takes no answer about an `as_of` you give, so
+  a calm yesterday cannot stand in for a stressed today.
+- The gate's `regime_seconds` runs from when the regime was asked for, and adds to the
+  48 hours. A reading made before a new file or a rejection counts until it runs out, so
+  the example sets 6 hours. Asking again is free.
+
+FRED's VIX, Baa spread and NFCI stay in the catalog, barred. Their terms were read on
+2026-12-25 and none allows a stored copy: FRED bars using its API "in connection with
+storing, caching, or archiving" any of its content, Cboe and Moody's bar storage
+without their consent, and the Chicago Fed's permission leaves out "private and/or
+commercial gain". `quantflux-ingest`, `quantflux-backup` and `get_regime` refuse a
+source whose entry says `may_store: false`.
 
 ## Insider activity and 13F crowding: contracts, dbt and metrics
 
@@ -221,8 +248,9 @@ uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_f
 uv run --locked --no-editable quantflux-build
 ```
 
-With every 13F data set since 2013 a build takes about 20 minutes, 35 GB of free disk
-(14 GB of it only while it runs) and 8 GB of memory.
+With every 13F data set since 2013 a build takes about 20 minutes, 21 GB of disk (4 GB
+of it the raw files, 13 GB the finished warehouse) and 8 GB of memory. Each raw file is
+unpacked only while it is read; unpacking all of them first took 14 GB more.
 
 Managers file 13F values in dollars or in thousands whatever the form asks, and
 some swap columns or repeat a report. The `int_13f_*` models settle that in
@@ -231,8 +259,8 @@ steps, each one contract:
 1. A filing is in the unit that puts its lines within a factor of 2 of what other
    managers reported for the same securities: half its lines for the unit the form
    asks for, 70% for the other. Where neither fits, it is not used.
-2. A filing whose total and typical line are both over 30 times the manager's own
-   neighbouring reports has share counts 1,000 times too big, and is not used. One
+2. A filing whose total and typical line are both over 30 times the last eight reports
+   the manager filed before it has share counts 1,000 times too big, and is not used. One
    position that jumps, such as a company that lists, is not an error.
 3. With every filing in dollars, a line over 10 times off the other managers' price
    is not used.
@@ -241,8 +269,52 @@ steps, each one contract:
    report instead: the old rows get a `replaced_at`, so a question about a day
    before it still sees what was public then.
 
+Every verdict uses only what was public 48 days after the quarter's end: the prices of
+filings made by then, and reports the manager filed earlier. `verdict_at` says when it
+was settled, and `get_crowding` says so when a question is asked as of a day before.
+Against using later reports too, this changes 67 of 331,503 filings since June 2013,
+0.006% of value. Earlier quarters are in the data only from late reports, so all 1,200 of
+theirs are `unchecked`.
+
 `value_status` says which it was (`confirmed`, `corrected`, `unchecked`, or
 `disputed`, which leaves `shares` and `value_usd` empty).
+
+### From a ticker to its CUSIPs, and across a change of CUSIP
+
+13F files name a CUSIP and no ticker, and a company's CUSIP changes: Exxon Mobil went
+from one to another in July 2026, so its old one lost nearly all its holders in a
+quarter in which few sold. `get_crowding` therefore takes a `ticker` or a `cusip` and
+answers for every CUSIP proven to be the same security. Its `security` field says which
+it combined and why, and which others had the ticker and are left out.
+
+```sh
+uv run --locked --no-editable quantflux-ingest sec-fails-to-deliver --new
+```
+
+The proof comes from two SEC sources. The fails-to-deliver files, one per half month,
+list each security that had a failed delivery with its CUSIP, ticker, name and price;
+`fct_security_tickers` holds them, usable from the day after each file was published.
+`fct_cusip_changes` judges every ticker that passed from one CUSIP to another, using
+those files and what 13F managers held before and after. Two CUSIPs are linked when at
+most 40 days lie between them and one of these holds:
+
+- `same_issuer`: the first six characters, the issuer's number, are the same;
+- `pending_mark`: the file listed the new CUSIP under the ticker with `ZZZZ` added just
+  before, and the price stayed within 10%;
+- `positions_carried`: 5 or more managers held both, the middle of their new shares per
+  old share times the change in price is within 10% of 1, and either the price stayed
+  within 10% or 15% of them moved at exactly that ratio.
+
+They are never linked when 20 or more managers kept under a third of their value (a
+split-up that left the ticker with a small part), when the old CUSIP goes on under another ticker, the new one had
+another ticker over 45 days before, or the names give two share classes. Everything else
+is `not_proven` and stays apart: a buyer or a spin-off often takes a ticker the next day.
+A change of CUSIP that came with a new ticker is not looked for at all.
+
+Shares are compared across a change only when managers got one new share for an old one
+and the price did not jump (`shares_comparable`); after a reverse split only holders and
+value are. A ticker last
+listed over 180 days before the newest file is refused, since another company may have it.
 
 Rows become usable at midnight New York time after their filing date, since
 the data sets carry no acceptance time. A 13F quarter keeps filling in after
@@ -252,7 +324,7 @@ its 45-day deadline, so `get_crowding` counts only filings available by
 `make check`) refuses a change whose version bump is smaller than its class in
 `contracts/_change_classes.yaml` allows, and any deleted or renamed contract.
 
-## Daily prices: Massive, and Alpaca once keyed
+## Daily prices: Massive
 
 Backtests read `marts.fct_daily_bars`, built from Massive's (formerly
 Polygon.io) whole-market daily files plus its split and dividend lists. Each
@@ -271,11 +343,25 @@ uv run --locked --no-editable quantflux-build
   return as (close x split ratio + dividend) / previous close - 1, using only
   corporate actions on or before that day, and compounds them into an index:
   `close` in the mart is that index, `raw_close` the traded price.
-- `half_spread_bps` is the Abdi-Ranaldo close-high-low estimate over the last
-  21 bars, floored at zero. It is noisy and often zero for liquid names, so
-  the backtester's 5 bps minimum slippage still applies on top.
+- `dollar_volume_63`, `volatility_63` and `distance_from_high_252` look back over
+  the bars of the stock's own series and are null until it has them all. They
+  equal the backtester's features of the same name, and `screen_stocks` reads them.
+- No column says what trading costs, because daily bars do not show it. An
+  Abdi-Ranaldo column once did and was removed: it followed volatility, not
+  liquidity.
 - A stock often has no trade on the day it splits or goes ex-dividend. The split
   or dividend then counts in its next bar.
+- A return across more than 21 sessions without a bar is not known, because the
+  ticker often comes back as another security. It is null, and the index starts
+  again under a new `series_start`; so it does where a filing shows another
+  security took the ticker at once. Features, screens, forward returns and the
+  backtester never take a return between two series: a holder keeps the old
+  one's last close.
+- Splits, share exchanges, payments and spin-offs the vendor's lists lack are
+  declared with their filing or the company's release in `int_daily_bar_events`. The rule `rise_without_trading` fails the
+  build on a new one that looks like an unlisted reverse split; read the filing, never
+  infer a ratio from the price. A missing spin-off looks like a crash, and no
+  rule finds it.
 - A bar is available from 4 pm New York time on its day.
 - The free Massive plan serves two years of history at 5 requests a minute, so
   a year of daily files takes about 50 minutes. Dividends come one ex-date
@@ -294,10 +380,11 @@ uv run --locked --no-editable quantflux-build
   and counts the ones left out for a missing value. Both check the licence on
   every call. Recorded answers under `lake/results/` hold vendor prices, so delete
   them with the rest when the licence ends.
-- Alpaca (`quantflux-ingest alpaca-stocks-daily SPY AAPL --start 2016-01-01`)
-  fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
-  `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
-  not yet built into a model.
+- Alpaca has per-symbol SIP bars from 2016, but its catalog entry says
+  `may_store: false`, so every request is refused before it is sent. Its terms
+  allow a backtest only as a declared use, or a stored copy only with written
+  consent (`catalog/alpaca-stocks-daily.yaml` quotes them). Only a new review of
+  the terms changes that.
 
 ## Derived marts: what followed insider trades
 
@@ -364,8 +451,8 @@ mart or any contract upstream of it that did not pass in that build.
 Contracts and data products are checked against the official Bitol JSON
 schemas in `standards/` (ODCS v3.2.0, ODPS v1.0.0, Apache 2.0) before
 QuantFlux's own checks. `products/*.odps.yaml` group contracts into data
-products (insider activity, institutional holdings, daily prices, insider
-event returns). Each port's version must match its contract's, every mart is
+products (insider activity, institutional holdings, security identifiers, daily
+prices, insider event returns). Each port's version must match its contract's, every mart is
 the output of exactly one product, and each output may read only the
 product's inputs.
 
@@ -399,7 +486,11 @@ uv run --locked --no-editable quantflux-evaluate --strategy example-swing
   strategy's `research` section and the window defaults to its train window. No
   run may reach the sealed period of a strategy that uses the same feature.
 - Intervals are 95% circular block-bootstrap intervals. Overlapping forward
-  windows are serially correlated, so a block covers the horizon.
+  windows are serially correlated, so a block covers the horizon. Such blocks
+  still miss part of the overlap (a 5% test passed 9% of worthless signals), so
+  intervals and p-values are widened by `error_widening`, worked out from the
+  horizon, the spacing, the block and the days scored. With few blocks the
+  intervals use Student's t as the p-value does, so the two agree.
 - Every distinct test (feature, params, universe, rebalance, horizon, window) is
   recorded append-only under `lake/eval/evaluations/`. The p-value for a mean IC
   of zero is multiplied by the number of recorded tests whose window overlaps
@@ -419,7 +510,7 @@ Price features: `momentum`, `reversal` (the negative of the last `days` return),
 `quantflux-backtest train|validation|sealed|freeze <strategy>` reads the
 `research` section of `strategies/<id>.yaml` (see
 `examples/strategy.example.yaml`). Decisions use point-in-time features at a
-day's close and fill at the next close, paying the half-spread plus at least
+day's close and fill at the next close, paying a half-spread plus at least
 5 bps per side. Realized gains are taxed yearly by holding period, and both the
 strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
 
@@ -428,6 +519,13 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   drops that many trading days from the end of the history each choice is made
   on, so returns still correlated with the scored window do not pick the
   variant. The default, 0, drops none.
+- The half-spread is an assumption, never a measurement: a table by median dollar
+  volume from an SEC staff paper on 2013 (`control_plane/trading_costs.yaml`),
+  never under half a cent over the price. It has a low, a middle and a high level.
+  Results are judged under the one `judge_under` names, high by default, which is
+  the owner's policy, and every report gives all three. A stock with no trailing
+  dollar volume has no known cost, so it is never picked or bought. The benchmark
+  needs one too, so a window starts at least 63 bars into the price history.
 - Scores carry 95% paired block-bootstrap intervals, and the Sharpe ratio is
   deflated for every variant ever run for the strategy, and for every other
   strategy's variants run on overlapping dates (recorded in
@@ -448,7 +546,8 @@ The research server's `backtest` tool runs `train` and `validation` only.
 
 ## Run the exec gateway (simulated broker)
 
-Copy the templates, then set your own limits. Both paths are gitignored.
+Copy the templates, then set your own limits. Both paths are gitignored. The simulator
+is the default broker; [the paper account](#trade-an-alpaca-paper-account) is below.
 
 ```sh
 cp config/risk.example.yaml config/risk.yaml
@@ -532,6 +631,212 @@ uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> 
 uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. For paper trading
+A client that cannot show an elicitation prompt is refused. For the simulator
 only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
 prompt and records that in the ledger.
+
+## Trade an Alpaca paper account
+
+The same gate, confirmation and ledger, over an account that outlives a restart.
+Long US stocks and ETFs only: options, shorts, crypto and borrowed money are
+refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
+real paper account can prove.
+
+1. Sign up at Alpaca. A paper-only account needs just an email address. Open a **new**
+   paper account for QuantFlux, funded with about what you would trade live, and
+   place nothing in it by hand. The adapter follows every fill from the first.
+2. In that account's settings, turn short selling off and set the margin multiplier
+   to 1. Check that the market data use you declare covers automated trading.
+3. Generate the paper account's API keys. The key ID starts with `PK`.
+4. Set your own limits in `config/risk.yaml`. The template's zeros refuse every
+   order. For long stock the ones that matter are `mode: paper`, the `alpaca` alias
+   (one new alias for each paper account), `margin.max_gross_exposure_ratio`,
+   `position_max_per_underlying_pct` (a 3x fund counts three times against both, by
+   the name Alpaca lists it under; `leverage` holds your word where a name does not
+   say), `order.llm_orders_per_day`, the loss limits,
+   `freshness.llm_quote_seconds` and `day_trades`. Alpaca no longer counts day
+   trades, so whether to add it to `exempt_brokers` is yours to decide.
+5. Register at least one strategy with `stock` and its symbols in `strategies/`.
+   Take `option` out of the template's `asset_classes`: the backtester refuses it, and
+   without a backtest the eight weeks cannot be judged.
+6. Start the gateway from an environment that holds the keys, never from a file in
+   this repository and never from a chat:
+
+```sh
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_EXEC_BROKER=alpaca-paper
+export QUANTFLUX_ALPACA_PAPER_KEY_ID=...       # not the QUANTFLUX_ALPACA_KEY_ID that
+export QUANTFLUX_ALPACA_PAPER_SECRET_KEY=...   # fetches prices for research
+uv run --locked --no-editable quantflux-exec
+```
+
+   An MCP client starts the server itself, and many clients pass on only the variables
+   that their own settings name. Name all four there, with `QUANTFLUX_RISK_CONFIG` and
+   `QUANTFLUX_STRATEGIES` as full paths unless the client starts it in this folder, and
+   give the research server the same `QUANTFLUX_LAKE`. `/.mcp.json` is gitignored.
+
+7. Run `quantflux-exec-admin reconcile` once a trading day, with the same variables.
+   Entries stop when it falls behind or finds a difference. It also records the day,
+   so a day without it does not count towards the eight weeks below.
+
+The keys work on Alpaca's paper host and its price host, and the gateway can reach no
+other. It stops at the start if the account's number does not say paper. One gateway
+runs per account on a computer; a second one refuses to start. Its ledger is
+`lake/ledger/paper-<alias>/`, and the kill switch is shared with the simulator. The
+lock is a file in `~/.quantflux/`.
+
+What differs from the simulator:
+
+- You confirm every order. The autoconfirm variable does nothing here.
+- The model sees verdicts, quantities and cash, but no price, equity or percentage
+  worked out from one: Alpaca's data terms keep those from an MCP server. You see
+  them in the confirmation. A verdict still says a little about the price, so the
+  model may propose six orders a day in one stock. Stops and market flattens do not
+  count.
+- An entry without a stop lasts for the day. One with a stop, and any whole-share
+  limit or stop exit, rests until cancelled.
+- An attached stop works only once its entry has filled **in full**. So an entry with
+  a stop gets 15 seconds. What has not filled by then is cancelled, and the part that
+  has gets a stop order of its own at the same price. The confirmation of the entry
+  says so, and that you are not asked again. The gate can refuse that stop, on an old
+  price for one. Then, and for as long as part of an entry is open, the answers and
+  the portfolio say how many shares have no stop. After a sale or a split in that stock
+  no such stop is sent any more: its price was agreed for other shares. The model cannot
+  cancel this stop, and it comes back when a flatten that removed it is refused. When you
+  or Alpaca cancel it, it stays cancelled, and the warning stays.
+- While a stop rests it holds its shares, so the only way out for those is a market
+  flatten of the whole position. The stop is cancelled first. If the flatten is then
+  refused, the answer says that the position has no stop.
+- One entry may be open at a time. Cancel an open buy before you close that stock.
+  Only a flatten is sent while the market is closed.
+- The kill switch leaves stops in place, those placed as an exit included. It does not
+  queue behind other tools: it blocks new entries at once and ends an entry's wait.
+- A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
+  plain one as a possible wash trade.
+- After a lost answer the gateway looks for the order and never sends it twice. If it
+  cannot be found, everything but a flatten waits: reconcile after two minutes. If it
+  is found later, orders proposed before that must be proposed again.
+- A split or a name change in a held stock is followed when Alpaca's two entries for it
+  match what was held and what is held now. Look at the stop afterwards: Alpaca's
+  pages do not agree on what happens to one.
+- Any other change to a position (a merger, a spin-off, a stock dividend, a transfer, or
+  a split that does not add up) stops entries and exits. A flatten of what Alpaca says
+  is held still works, and its confirmation says what is not known. To go on, look at
+  the position in Alpaca's dashboard and accept it, with the share count you see there:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin accept-position --symbol ACME --quantity 40 --reason "4-for-1 split"
+```
+
+  The accepted position starts afresh at Alpaca's cost, and counts as a possible loss
+  sale for the wash-sale check. Nothing in the ledger is changed: the review is added.
+
+## Eight weeks of paper trading: each morning, and the verdict
+
+Nothing goes live before 40 trading days on the paper account have passed. Two
+commands of yours say where that stands. They reach no broker, need no keys and never
+write to the ledger. Neither is in an MCP server, because what they print follows from
+Alpaca's prices.
+
+**Before day one**
+
+1. The strategy's `train`, `validation` and `sealed` windows must all end before the
+   first paper day. Days it was chosen on, or is still to be tested on, cannot judge it.
+2. The backtester always has the whole account invested, in equal parts. An account
+   your limits hold at 80% invested fails on tracking about one time in six, and one at
+   60% nearly always. The morning check says
+   so under `room to track`: change the strategy's `count` or your limits before you
+   start, not after.
+3. Then leave the strategy file alone. One change after the first order, a comment
+   included, fails the eight weeks. New limits are allowed and are told.
+4. Trade one strategy on the account, and nothing by hand.
+
+**Each trading day**, before the first order:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin reconcile   # with the keys
+uv run --locked --no-editable quantflux-paper morning example-swing
+```
+
+`morning` says for each thing whether it is `ready`, worth a `look`, or `NOT READY` and
+what to do: the regime reading, yesterday's prices, the reconciliation, the kill switch,
+the limits and the strategy. It exits 1 when something is not ready.
+
+**Whenever you want to know**, and after 40 days:
+
+```sh
+uv run --locked --no-editable quantflux-paper scorecard example-swing
+```
+
+It says `not yet`, `passed` or `failed`, with every reason, and exits 0 only for
+`passed`. A trading day counts from the first fill on, when you reconciled on it, the
+stops were looked at, and its close and the one before are known. A close is known from
+the next day's run, so the 40th day counts on the 41st, and a verdict needs a run since
+the last close and prices up to it.
+
+These fail it for good, acknowledged or not. Start again under a new alias:
+
+- An order at the broker, or a fill, without its whole chain: a proposal of this
+  strategy, a passed check, your answer to the prompt, a second passed check and the
+  mark that it was sent. An order the broker refused needs them too. The stop the
+  gateway sends for a part-filled entry has no prompt of its own. It counts when the
+  entry's prompt said it would come, and it is exactly the stop the entry carried, for
+  exactly what filled.
+- Any other difference a reconciliation ever found.
+- Shares held without the stop their entry carried, at any daily run. Shares that a
+  flatten waiting for the open will sell do not count. When an entry fills in part, the
+  gateway sends the stop for that part itself; if the answer says it could not, flatten
+  before the next run.
+- Borrowed money or a margin call. Cash is replayed fill by fill, so a loan that lasted
+  an hour shows. Cash that no fill explains, such as a deposit, fails as well.
+
+**Splits and changed positions.** These do not fail it by themselves:
+
+- A split or name change the gateway followed. The backtest counts total return, so a
+  split moves neither side. Alpaca may end your stop or leave it at the old size: you
+  have the day of the first run after it to place a new one or flatten. Shares still
+  without a stop at the run of the next trading day fail it.
+- A position you accepted with `accept-position`. The scorecard tells you each one,
+  because nothing in it can check what you accepted. While a position waits for that,
+  the answer is `not yet`. Cash that came with it, as in a cash merger, is money no fill
+  explains, and that does fail it.
+
+After 40 days the account must also have done what the backtest says it should have, on
+the same days, before tax. Both must hold over the first 40 days, so going on until it
+looks right does not help, and over all days so far:
+
+- Its return is inside the 95% interval of the backtest's.
+- Its tracking error is under 40% of an idle account's, at the low end of that interval.
+
+Those rules are this tool's reading of "tracking error inside the backtest interval".
+The backtest they use is the one this gateway could have run: positions are held whole
+and never trimmed, and it takes over the account's own stop-outs and the days your loss
+limits kept entries out. Nothing you or the model chose is taken over.
+
+The 40% was measured on two years of real prices, 2,256 cases in about nine separate
+stretches of 40 days. Of simulated people who followed their strategy faithfully 94%
+passed, of accounts only 60% invested 1%, and of those in cash, out of the market after
+ten days or following something else none. The calibration in `tracking.py` has the whole
+table. What it means for you:
+
+- **Order late in the day.** The backtester buys at the close. Of followers who bought
+  at the open only 68% passed.
+- **Fund the account with $100,000 rather than $10,000,** or trade cheap stocks: whole
+  shares alone brought 94% down to 79%. Stops of 5% in place of 10% brought it to 83%.
+- **About one honest follower in seventeen still fails, and one in ten cannot be
+  judged,** because the loss limits kept it out of the market for most of the weeks.
+- A week in one poor stock passes about one time in ten. The scorecard is no substitute
+  for reading your own orders.
+- Your sealed test had no stops and no loss limits. The scorecard prints what the
+  backtest made without them, so a large difference means you are trading something
+  that was never tested.
+
+What is missing or unreadable never helps: it says `not yet`. A missed day does not
+count and is not skipped either, since the comparison runs across it.
+
+**Recorded from the first day**, because Alpaca does not give it back later: each day's
+last close, cash, margin requirement, holdings and shares without their stop
+(`reading`), and the strategy and limits files, whole, at each start of the gateway
+(`start`). They are in `lake/ledger/paper-<alias>/`, like the rest of the ledger, and
+`quantflux-backup` never sends the ledger. **Copy that folder somewhere safe yourself:
+if it is lost, the eight weeks are lost.**

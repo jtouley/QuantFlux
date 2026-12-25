@@ -9,6 +9,13 @@ source:
 access: private
 raw_to_model: false
 license_url: https://alpaca.markets/disclosures/market-data
+terms:
+  read_on: 2026-12-25
+  may_store: false
+  basis:
+    - "Neither agreement clearly allows storing bars or backtesting on them, so nothing is fetched. The owner must show a Use Declaration that names non-display use, or Alpaca's written consent, before this changes."
+    - "Market data agreement s.6(b) and s.9(c): only the uses in the account holder's Use Declaration are allowed."
+    - "Brokerage account (s.2(b) of the same agreement leaves its data there): Customer Agreement s.30 bars reproducing market data without Alpaca's written consent."
 requests_per_second: 3
 max_bytes: 33554432
 max_seconds: 120
@@ -17,9 +24,11 @@ user_agent_required: false
 refresh: weekdays
 row_grain: One daily bar per symbol and New York trading day, fetched twice, unadjusted (raw) and adjusted for splits, dividends and spin-offs (all).
 caveats:
-  - "Licence (Master Market Data Services User Agreement, updated 2026-10-19): an individual may use Market Data only for personal, non-commercial purposes and may not redistribute it (s.7(b), s.9(a))."
-  - "s.9(i) forbids making Market Data available through any Machine Context Interface, which it defines to include MCP servers, or to an AI tool, unless Alpaca's product terms permit it. raw_to_model is false: MCP tools may return only Customer Output (analyses that contain no Market Data and cannot recreate it), such as backtest scores."
-  - "On termination, delete all Market Data within 5 business days (s.13(d)); Customer Output may be kept."
+  - "Which agreement applies depends on the account. Data that comes with a brokerage account, the Basic and Pro plans included, stays under the brokerage agreements (Master Market Data Services User Agreement, updated 2026-10-19, s.2(b)); a separate Market Data Account is under the Master Agreement."
+  - "Master Agreement: use only 'solely for the uses set out in your Use Declaration' and, for an individual, 'solely for your personal, non-commercial purposes' (s.6(b)). A backtest is Non-Display Use ('any access to, processing of or use of Market Data by a machine or automated system other than solely to produce a Display Use', s.1), and s.9(c) forbids any use not declared. No redistribution (s.9(a))."
+  - "Brokerage account: Customer Agreement s.30, 'I agree not to reproduce, distribute, sell or commercially exploit the market data in any manner without written consent from Alpaca.' A stored copy is a reproduction. The Terms and Conditions add personal, non-commercial use only."
+  - "s.9(i) forbids making Market Data available 'through any Machine Context Interface', which s.1 defines to include MCP servers, or to an AI tool that may retain it, train on it or use it for its own purposes, and using it to train, fine-tune, evaluate or distill one, unless the product terms permit it. raw_to_model is false. Customer Output, which contains no Market Data and cannot recreate it, may be used for any lawful purpose (s.6(c)), so a model may read statistics such as a backtest's scores."
+  - "On termination, delete all Market Data within 5 business days, stored and historical copies included (s.20(d)); Customer Output may be kept."
   - "History starts in 2016. Whether delisted symbols' history is served is not stated in Alpaca's docs; the per-symbol endpoint cannot list them, so a universe from it has survivorship bias."
   - "The adjusted series (all) applies corporate actions known today to every past bar, so its levels look ahead; use it for returns only."
   - "Auth needs two headers (APCA-API-KEY-ID, APCA-API-SECRET-KEY) from QUANTFLUX_ALPACA_KEY_ID and QUANTFLUX_ALPACA_SECRET_KEY; HTTP Basic is refused for individual keys."
