@@ -78,3 +78,6 @@ def test_wild_markets(tmp_path, monkeypatch, seed) -> None:
     assert any(fill.quantity < 0 for fill in book_of(home.ledger("both")).fills)
     for name in ("dip", "swap", "both"):
         sound(book_of(home.ledger(name)), prices)
+        # No split makes the gateway take a stop for one left at its old price.
+        readings = list(home.ledger(name).events("reading"))
+        assert readings and not any(e["payload"]["without_stop"] for e in readings)

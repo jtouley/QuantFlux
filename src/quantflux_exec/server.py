@@ -1537,10 +1537,11 @@ class Gateway:
             price, item = agreed[place]
             now = price / _ratio_since(item, changes)
             (quantity,) = record.quantities.values()
-            worse = (now - record.stop_price) * (1 if quantity < 0 else -1)
+            stands = record.stop_price / record.split
+            worse = (now - stands) * (1 if quantity < 0 else -1)
             if worse > CENT:
                 found[place] = (
-                    f" Stop {place[1]} stands at {record.stop_price:f}, a price of "
+                    f" Stop {place[1]} stands at {stands:f}, a price of "
                     f"before a split. It guards nothing: it belongs at about "
                     f"{now:.2f}. Flatten the position, or move the stop."
                 )
