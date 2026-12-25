@@ -8,6 +8,7 @@ import random
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -24,6 +25,7 @@ from quantflux_research.calendar import sessions
 from quantflux_research.features import Bar, Bars, FeatureContext
 from quantflux_research.held import Facts, held_returns
 from quantflux_research.scorecard import render
+from quantflux_research.tracking import _joined
 
 NAMES = ("ACME", "BOLT", "CORK", "DUNE", "MKTX")
 SIGNAL = {"feature": "momentum", "params": {"lookback_days": 5}, "count": 2}
@@ -214,3 +216,58 @@ def test_a_stop_and_a_lock_are_taken_over() -> None:
         prices, {DAYS[0]: {"A": 1.0}}, Facts(locked={DAYS[1], DAYS[2]})
     )
     assert late[:2] == [0, 0] and late[2] < 0 and held == 2
+
+
+def test_a_ticker_that_passes_to_another_company_is_sold_at_its_last_close() -> None:
+    # The index restarts at 1 for the new company: 50 to 1 is not a return.
+    prices, new = [40, 40, 50, 1, 2], DAYS[3]
+    bars = [
+        Bar(d, p, series=new if d >= new else DAYS[0])
+        for d, p in zip(DAYS, prices, strict=True)
+    ]
+    found, held = held_returns(
+        Bars({"A": bars}),
+        DAYS,
+        lambda day: {"A": 1.0},
+        {DAYS[0]},
+        Costs(**FREE),
+        Facts(),
+    )
+    assert found[1] == pytest.approx(0.25)
+    assert found[2] == pytest.approx(0.999 - 1)  # the cost of selling, nothing else
+    assert found[3] == 0 and held == 2  # and the new company is not bought
+
+
+def test_a_stock_that_stops_trading_is_sold_and_a_day_without_a_price_is_not() -> None:
+    def run(days: list[int]) -> tuple[list[float], int]:
+        bars = Bars({"A": [Bar(DAYS[i], 10.0 + i) for i in days]})
+        pick = {"A": 1.0}
+        return held_returns(
+            bars, DAYS, lambda _: dict(pick), {DAYS[0]}, Costs(**FREE), Facts()
+        )
+
+    gone, held = run([0, 1, 2])
+    assert gone[2] == pytest.approx(0.999 - 1) and held == 2
+    halted, held = run([0, 1, 2, 4])
+    assert halted[2] == 0 and halted[3] == pytest.approx(14 / 12 - 1) and held == 4
+
+
+def test_a_renamed_stock_keeps_its_history() -> None:
+    day, later = DAYS[2], DAYS[4]
+    bars = Bars(
+        {
+            "OLD": [Bar(d, 4.0, series=DAYS[0]) for d in DAYS[:2]],
+            "NEW": [Bar(d, 1.0, series=day) for d in DAYS[2:4]]
+            + [Bar(later, 1.0, series=later)],
+        }
+    )
+    change = SimpleNamespace(
+        kind="name_change", from_instrument="OLD", to_instrument="NEW", at=at(day, 8)
+    )
+    raw = {(DAYS[1], "OLD"): 20.0, (day, "NEW"): 22.0}
+    joined = _joined(bars, SimpleNamespace(changes=(change,)), raw)
+    found = joined.tail("OLD", DAYS[3], 9)
+    assert [bar.close for bar in found] == pytest.approx([4, 4, 4.4, 4.4])
+    assert joined.series_end("OLD", DAYS[0]) == DAYS[3]
+    # A later break in the new ticker's own prices is still a break.
+    assert len(joined.tail("OLD", later, 9)) == 1

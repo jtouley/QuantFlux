@@ -1,22 +1,22 @@
 apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
-name: 'Daily bars for backtests: total-return index and estimated half-spread'
-version: 1.4.0
+name: 'Daily bars: total-return index, dollar volume, volatility and distance from high'
+version: 2.0.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
-    return, and an estimate of what crossing the spread costs that day.
+    return, and what a screen or a cost table needs to know about each stock that day.
   usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Take a ratio
-    only between rows with the same series_start. Read a row only from available_at. Built from vendor data licensed for personal use, so results stay
-    private.
+    only between rows with the same series_start. Read a row only from available_at. Built from vendor
+    data licensed for personal use, so results stay private.
   limitations: The index starts at 1 on the first bar of each series. A symbol starts a new series after
-    more than 21 sessions without a bar, or where another security is known to have taken the ticker. The spread is the Abdi-Ranaldo
-    estimate over the last 21 bars, floored at zero, and is noisy for thin names; a backtest adds its
-    own slippage on top. Splits and dividends are applied only on or after their own dates.
+    more than 21 sessions without a bar, or where another security is known to have taken the ticker. No column
+    says what trading costs, because daily bars do not show it. A trailing measure is null until its series
+    has every bar it needs. Splits and dividends are applied only on or after their own dates.
 customProperties:
 - {property: layer, value: marts}
-- {property: source, value: int_daily_returns}
+- {property: source, value: int_daily_index}
 schema:
 - name: fct_daily_bars
   physicalName: fct_daily_bars
@@ -34,10 +34,7 @@ schema:
     description: Total-return index, compounding every daily total return of the series up to and including this day.
     logicalTypeOptions: {minimum: 0}
     customProperties:
-    - property: expression
-      value: >-
-        exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
-        over (partition by symbol, src.series_start order by day rows between unbounded preceding and current row))
+    - {property: expression, value: src.total_return_index}
   - name: raw_close
     physicalType: DOUBLE
     logicalType: number
@@ -47,18 +44,46 @@ schema:
     - {property: expression, value: src.close}
   - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
   - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
-  - name: half_spread_bps
+  - name: dollar_volume_63
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: "Half the estimated bid-ask spread in basis points, from the last 21 bars' spread terms, floored at zero; null before a series' second bar."
+    description: >-
+      Median of traded price times shares over the last 63 bars of the series, this day's included; null until the
+      series has 63. The trading-cost table (control_plane/trading_costs.yaml) and the liquid universe of
+      quantflux-evaluate read the same measure.
     logicalTypeOptions: {minimum: 0}
     customProperties:
     - property: expression
       value: >-
-        5000 * sqrt((avg(src.chl_term) over (partition by symbol, src.series_start order by day rows between 20 preceding
-        and current row) + abs(avg(src.chl_term) over (partition by symbol, src.series_start order by day rows between
-        20 preceding and current row))) / 2)
+        case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63
+        then median(src.close * src.volume) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end
+  - name: volatility_63
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      Sample standard deviation of the last 63 daily total returns of the series, times the square root of 252; null
+      until there are 63. features.py's volatility with 63 days is its negative, so that quiet names rank high.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        case when count(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) = 63
+        then sqrt(252) * stddev_samp(src.total_return) over (partition by src.symbol, src.series_start order by src.day rows between 62 preceding and current row) end
+  - name: distance_from_high_252
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      The total-return index over its highest close of the last 252 bars of the series, this day's included: 1 at a
+      new high; null until the series has 252. The same as features.py's distance_from_high with 252 days.
+    logicalTypeOptions: {minimum: 0, maximum: 1}
+    customProperties:
+    - property: expression
+      value: >-
+        case when count(*) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) = 252
+        then src.total_return_index / max(src.total_return_index) over (partition by src.symbol, src.series_start order by src.day rows between 251 preceding and current row) end
   - name: available_at
     physicalType: TIMESTAMP WITH TIME ZONE
     logicalType: timestamp
