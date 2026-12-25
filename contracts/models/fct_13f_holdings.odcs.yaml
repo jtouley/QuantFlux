@@ -7,7 +7,7 @@ status: active
 description:
   purpose: Each long position managers reported, once, with the moment it became public and its dollar value, checked against other managers' reports and the manager's own.
   usage: Take the rows whose available_at is at or before the as-of time and whose replaced_at is empty or after it. Count distinct filer_cik and sum shares per CUSIP and period, over is_common_long rows.
-  limitations: A restated report is here twice, each with the time it stood; one restated the day it was filed never could be used and is left out. What a later filing repeats is left out too. available_at is midnight ET after the filing date. shares and value_usd are empty on a disputed line, though one of the two may have been right, so a total can run low. value_status is settled at verdict_at and no later report changes it. A filing 30 times larger than all the manager filed before is disputed even if it later proves right.
+  limitations: A restated report is here twice, each with the time it stood; one restated the day it was filed never could be used and is left out. What a later filing repeats is left out too. available_at is midnight ET after the filing date. shares and value_usd are empty on a disputed line, though one of the two may have been right, so a total can run low. value_status is settled at verdict_at and no later report changes it. A filing 30 times larger than all the manager filed before is disputed even if it later proves right. Quarters before June 2013 are here only from late reports, so every line of them is unchecked and keeps the unit the form asked for.
 customProperties:
 - {property: layer, value: marts}
 - {property: source, value: int_13f_checked_holdings}

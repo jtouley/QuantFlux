@@ -244,7 +244,9 @@ steps, each one contract:
 Every verdict uses only what was public 48 days after the quarter's end: the prices of
 filings made by then, and reports the manager filed earlier. `verdict_at` says when it
 was settled, and `get_crowding` says so when a question is asked as of a day before.
-Against using later reports too, this changes 67 of 331,503 filings, 0.006% of value.
+Against using later reports too, this changes 67 of 331,503 filings since June 2013,
+0.006% of value. Earlier quarters are in the data only from late reports, so all 1,200 of
+theirs are `unchecked`.
 
 `value_status` says which it was (`confirmed`, `corrected`, `unchecked`, or
 `disputed`, which leaves `shares` and `value_usd` empty).
