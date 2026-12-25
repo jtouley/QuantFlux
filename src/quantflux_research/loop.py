@@ -36,7 +36,7 @@ from quantflux_exec.daily import note_start
 from quantflux_exec.daybook import DayBook
 from quantflux_exec.daybroker import DayBroker, book_of, fingerprint
 from quantflux_exec.ledger import Ledger
-from quantflux_exec.models import Order, load_limits, load_strategies
+from quantflux_exec.models import Order, load_limits, load_strategy
 from quantflux_exec.reconcile import reconciliation_state, run_reconciliation
 from quantflux_exec.server import UNATTENDED, Gateway
 from quantflux_research.backtest import load_bars
@@ -50,6 +50,10 @@ from quantflux_research.results import record_result
 from quantflux_research.store import publish
 
 EVENT_DIGITS = 20
+# An overnight move outside these looks like a split the vendor has not listed yet. The
+# loop waits for it this many sessions, and then takes the price as it is.
+JUMP = (Decimal("0.6"), Decimal("1.7"))
+WAIT_FOR_A_SPLIT = 3
 
 
 class Settings(Strict):
@@ -88,7 +92,9 @@ class Folder(NamedTuple):
 
 class Outcome(NamedTuple):
     strategy_id: str
-    state: str  # traded, idle, missed, dropped, locked, halted
+    # traded, idle, missed, dropped, locked, still locked, halted, or blocked: every
+    # order it ever wanted was refused, so its limits or its file are not right yet.
+    state: str
     settled: int = 0
     # Evenings since the last decision that nobody ran. They are settled, not traded.
     skipped: int = 0
@@ -169,16 +175,32 @@ class Account:
 
     def _settle(self, book: DayBook, day: date, prices: DayPrices) -> None:
         names = book.held.keys() | {item.symbol for item in book.open()}
+        self._refuse_a_jump(book, day, prices)
         session = prices.session(day, names)
         payload = session.model_dump(mode="json")
         self.ledger.append(
             "session", payload, self.clock(), event_id=event_id(day, "session")
         )
 
+    def _refuse_a_jump(self, book: DayBook, day: date, prices: DayPrices) -> None:
+        """Wait for a split that is not listed yet: once settled it is settled."""
+        if len(sessions(day, prices.newest)) > WAIT_FOR_A_SPLIT:
+            return  # nobody listed one: the price did that
+        for name in book.held:
+            bar = prices.bars.get(day, {}).get(name)
+            if bar is None or bar.new_series:
+                continue
+            worth = bar.open * bar.split + bar.dividend
+            if not JUMP[0] < worth / book.closes[name] < JUMP[1]:
+                raise Halt("a stock it holds jumped overnight, and no split is listed")
+
     # Deciding -----------------------------------------------------------------
 
     def _decisions(self) -> list[dict[str, Any]]:
         return [event["payload"] for event in self.ledger.events("decision")]
+
+    def decided(self, day: date) -> bool:
+        return self.ledger.read("decision", event_id(day, "decision")) is not None
 
     def skipped(self, day: date) -> int:
         """How many evenings passed since the last decision without one."""
@@ -222,6 +244,7 @@ class Desk:
 
     def __init__(self, account: Account, day: date) -> None:
         self.account, self.day = account, day
+        self.refusals: set[str] = set()
         self.following = next_session(day)
         folder, clock = account.folder, account.clock
         limits_path = folder.owner / "risk.yaml"
@@ -235,7 +258,7 @@ class Desk:
         self.gateway = Gateway(
             limits=limits,
             limits_sha256=hashlib.sha256(raw).hexdigest(),
-            strategies=load_strategies(folder.strategies),
+            strategies={account.rule.id: load_strategy(account.rule.path)},
             brokers={"alpaca": self.broker},
             ledger=account.ledger,
             results_dir=folder.own / "results",
@@ -247,6 +270,10 @@ class Desk:
         self.terms = Terms(
             account.rule.id, account.alias, limits.order.max_limit_distance_pct
         )
+
+    def why(self) -> str:
+        """The checks that refused an order tonight, for the owner alone."""
+        return ", ".join(sorted(self.refusals))
 
     def reconcile(self) -> None:
         ledger, clock = self.account.ledger, self.account.clock
@@ -298,6 +325,7 @@ class Desk:
             return False
         report = self.gateway.check(proposal)
         if not report.passed:
+            self.refusals |= {c.name for c in report.checks if c.status == "fail"}
             return False
         text = self.gateway.confirmation_text(report)
         return self.gateway.execute(report, text, UNATTENDED).placed
@@ -338,11 +366,13 @@ def last_closed(now: datetime) -> date:
 def _evening(account: Account, day: date, dropped: str | None) -> Outcome:
     name = account.rule.id
     account.open(day)
+    locked = account.ledger.kill_switch_on()
     settled = account.settle(day)
     desk = Desk(account, day)
     desk.reconcile()
     if account.clock() >= desk.broker.next_open:
-        return Outcome(name, "missed", settled)
+        state = "idle" if account.decided(day) else "missed"
+        return Outcome(name, state, settled)
     desk.price(account.rule.rule.symbols)
     skipped = account.skipped(day)
     decision = account.decide(day, desk.broker.book_now, dropped)
@@ -350,11 +380,15 @@ def _evening(account: Account, day: date, dropped: str | None) -> Outcome:
     if fingerprint(book_of(account.ledger)) != fingerprint(desk.broker.book_now):
         raise Halt("its ledger does not give the account it traded")
     state = "traded" if count["sent"] else "idle"
+    if count["refused"] and not any(True for _ in account.ledger.events("order")):
+        state = "blocked"
     if account.ledger.kill_switch_on():
-        state = "locked"
+        state = "still locked" if locked else "locked"
     if decision["dropped"]:
         state = "dropped"
-    return Outcome(name, state, settled, skipped, count["sent"], count["refused"])
+    return Outcome(
+        name, state, settled, skipped, count["sent"], count["refused"], desk.why()
+    )
 
 
 def evening(

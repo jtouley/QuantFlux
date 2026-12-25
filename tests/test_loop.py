@@ -2,6 +2,7 @@
 
 import itertools
 import re
+import shutil
 import types
 from datetime import date, timedelta
 from decimal import Decimal
@@ -297,7 +298,7 @@ def test_a_loss_locks_the_account_and_no_other(house) -> None:
             del prices["DUNE"][day]
             continue
         bar = prices["ACME"][day]
-        prices["ACME"][day] = Bar(*(round(value / 2, 2) for value in bar[:4]))
+        prices["ACME"][day] = Bar(*(round(value * 0.65, 2) for value in bar[:4]))
         if day < DAYS[START + 4]:
             del prices["DUNE"][day]  # so that there is an order to judge
     home = house(
@@ -305,11 +306,12 @@ def test_a_loss_locks_the_account_and_no_other(house) -> None:
         falls={"kind": "hold", "symbols": ["ACME", "DUNE"]},
         steady={"kind": "hold", "symbols": ["BOLT"]},
     )
-    loss = OPEN_LIMITS.loss.model_copy(update={"max_drawdown_pct": Decimal(20)})
+    loss = OPEN_LIMITS.loss.model_copy(update={"max_drawdown_pct": Decimal(12)})
     home.limits(OPEN_LIMITS.model_copy(update={"loss": loss}))
     for day in DAYS[START : START + 5]:
         falls, steady = home.evening(day)
     assert falls.state == "locked" and steady.state == "idle"
+    assert home.evening(DAYS[START + 5])[0].state == "still locked"
 
 
 def test_a_dropped_strategy_sells_and_never_buys_again(house) -> None:
@@ -399,3 +401,105 @@ def test_a_file_the_loop_cannot_trade_as_written_is_refused(
         load_rule(home.folder.strategies / "swing.yaml")
     assert home.evening(DAYS[START])[0].state == "halted"
     assert not home.files("swing")
+
+
+def test_a_swap_waits_for_its_money_and_then_buys_whole(house) -> None:
+    signal = {"feature": "reversal", "params": {"days": 5}, "count": 2}
+    home, sizes = house(swing=ranked(rebalance="daily", signal=signal)), []
+    for day in DAYS[START : START + 25]:
+        assert home.evening(day)[0].refused == 0
+        book = book_of(home.ledger("swing"))
+        worth = book.equity
+        sizes += [h.quantity * book.closes[n] / worth for n, h in book.held.items()]
+    assert len(sizes) > 20 and min(sizes) > 0.35
+
+
+def test_a_split_listed_late_is_waited_for_and_a_real_crash_is_not_for_ever(
+    house,
+) -> None:
+    prices = market()
+    for day in DAYS[START + 2 :]:
+        bar = prices["ACME"][day]
+        prices["ACME"][day] = Bar(*(round(value / 10, 2) for value in bar[:4]))
+    home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
+    few(home, START, 2)
+    before = book_of(home.ledger("swing")).equity
+    (found,) = home.evening(DAYS[START + 2])
+    assert found.state == "halted" and "no split is listed" in found.why
+    on = DAYS[START + 2]
+    unlisted = prices["ACME"][on]
+    prices["ACME"][on] = unlisted._replace(split=10.0)
+    (found,) = home.evening(DAYS[START + 3])
+    assert found.settled == 2
+    assert abs(book_of(home.ledger("swing")).equity / before - 1) < Decimal("0.2")
+
+
+def test_a_real_crash_is_taken_once_nobody_lists_a_split(house) -> None:
+    prices = market()
+    for day in DAYS[START + 2 :]:
+        bar = prices["ACME"][day]
+        prices["ACME"][day] = Bar(*(round(value / 10, 2) for value in bar[:4]))
+    home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
+    states = [found.state for found in few(home, START, 7)]
+    assert states[2:5] == ["halted"] * 3 and states[5] == "idle"
+    assert book_of(home.ledger("swing")).equity < 20000
+
+
+def test_a_broken_file_or_ledger_stops_no_other(house) -> None:
+    home = house(good=threshold(), torn=threshold())
+    few(home, START, 2)
+    (home.folder.strategies / "bad.yaml").write_text("id: bad\nresearch: {}\n")
+    (home.folder.account("empty") / "ledger" / "opening").mkdir(parents=True)
+    path = min((home.folder.account("torn") / "ledger" / "session").glob("*.json"))
+    path.with_name("20990101" + "0" * 12 + path.name[20:]).write_bytes(
+        path.read_bytes()
+    )
+    settings = home.folder.owner / "settings.yaml"
+    body = "compete: {index: good, bar: torn, drop_loss_pct: 30}\n"
+    settings.write_text(settings.read_text() + body)
+    home.dropped = loop_cli._drops(home.folder)
+    found = home.evening(DAYS[START + 2])
+    assert [item.state for item in found if item.strategy_id != "good"] == [
+        "halted"
+    ] * 2
+    assert next(i for i in found if i.strategy_id == "good").settled == 1
+
+
+def test_limits_that_refuse_everything_are_told(house) -> None:
+    home = house(swing={"kind": "hold", "symbols": ["ACME"]})
+    home.limits(OPEN_LIMITS.model_copy(update={"leverage": {}}))
+    (found,) = home.evening(DAYS[START])
+    assert (found.state, found.refused) == ("blocked", 1) and "leverage" in found.why
+    assert "blocked" in loop_cli.NEEDS_THE_OWNER
+
+
+def test_a_stock_without_a_price_is_not_ordered_at_its_old_one(house) -> None:
+    prices = market()
+    for day in DAYS[START + 3 :]:
+        del prices["ACME"][day]
+    home = house(prices, swing={"kind": "hold", "symbols": ["ACME", "BOLT"]})
+    found = few(home, START, 14)
+    assert sum(item.sent for item in found) == 2 and not sum(i.refused for i in found)
+
+
+def test_a_run_at_noon_after_a_good_evening_is_no_missed_one(house) -> None:
+    home = house(swing=threshold())
+    few(home, START, 1)
+    home.at(DAYS[START + 1], 12)
+    assert home.run()[0].state == "idle"
+
+
+def test_the_readmes_setup_trades(house) -> None:
+    """The examples as they are, copied into the lake, on a made-up market."""
+    names = ("SPY", "QQQ", "IWM")
+    home = house(market(names=names))
+    shutil.copytree("examples/loop", home.folder.owner, dirs_exist_ok=True)
+    sent = {"index-fund": 0, "my-dip": 0}
+    for day in DAYS[START:]:
+        home.dropped = loop_cli._drops(home.folder)
+        for found in home.evening(day):
+            assert found.state in ("traded", "idle"), (day, found)
+            # The limits do their work: no way back in on the day after an exit.
+            assert found.why in ("", "cooldown"), (day, found)
+            sent[found.strategy_id] += found.sent
+    assert sent["index-fund"] == 1 and sent["my-dip"] > 2

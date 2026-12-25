@@ -44,6 +44,7 @@ from typing import Literal, NamedTuple
 
 from pydantic import Field
 
+from quantflux_exec.broker import BrokerError
 from quantflux_exec.daybroker import Opening, book_of
 from quantflux_exec.ledger import Ledger
 from quantflux_research.backtest import RESAMPLES, TRADING_DAYS, Interval, resample
@@ -72,6 +73,8 @@ class Track(NamedTuple):
 
     cash: float
     marks: dict[date, float]
+    # Why the loop has dropped it, once it has. That is for good.
+    dropped: str | None = None
 
 
 class Pair(NamedTuple):
@@ -83,8 +86,11 @@ class Pair(NamedTuple):
 
 def track_of(ledger: Ledger) -> Track:
     marks = book_of(ledger).marks
+    said = [event["payload"]["dropped"] for event in ledger.events("decision")]
     return Track(
-        float(Opening(ledger).cash), {day: float(v) for day, v in marks.items()}
+        float(Opening(ledger).cash),
+        {day: float(value) for day, value in marks.items()},
+        next((why for why in said if why), None),
     )
 
 
@@ -145,42 +151,46 @@ class Standing(NamedTuple):
 
 
 def standings(contest: Contest, tracks: Mapping[str, Track]) -> list[Standing]:
-    """Every account against both bars, and what the declared rules say of it."""
-    for name in (contest.index, contest.bar):
-        if name not in tracks:
-            raise ValueError("A strategy to measure against has no account")
+    """Every account against both bars, and what the declared rules say of it.
+
+    Against a bar without an account nobody is judged. The loss limit holds without one.
+    """
     found = []
     for name, track in sorted(tracks.items()):
         last = track.marks[max(track.marks)] if track.marks else track.cash
         made = last / track.cash - 1
         pairs = {
-            rival: judge(track, tracks[rival]) if rival != name else None
+            rival: judge(track, tracks[rival])
+            if rival != name and rival in tracks
+            else None
             for rival in (contest.index, contest.bar)
         }
         is_bar = name in pairs
         index, bar = pairs[contest.index], pairs[contest.bar]
-        drop = None
-        if not is_bar and made <= -float(contest.drop_loss_pct) / 100:
+        drop = track.dropped
+        if drop is None and not is_bar and made <= -float(contest.drop_loss_pct) / 100:
             drop = "it reached the declared loss"
-        elif not is_bar and bar is not None and bar.verdict == "worse":
+        elif drop is None and not is_bar and bar is not None and bar.verdict == "worse":
             drop = "it is worse than the owner's rule"
         won = [pair is not None and pair.verdict == "better" for pair in (index, bar)]
-        found.append(Standing(name, made, index, bar, drop, not is_bar and all(won)))
+        found.append(Standing(name, made, index, bar, drop, drop is None and all(won)))
     return found
 
 
 def tracks_in(accounts: Path) -> dict[str, Track]:
-    """Every account the loop has opened."""
-    return {
-        path.name: track_of(Ledger(path))
-        for path in sorted(accounts.glob("*"))
-        if (path / "ledger" / "opening").is_dir()
-    }
+    """Every account the loop has opened and whose ledger can be read."""
+    found = {}
+    for path in sorted(accounts.glob("*")):
+        try:
+            found[path.name] = track_of(Ledger(path))
+        except (KeyError, ValueError, BrokerError):
+            continue  # not opened yet, or its own evening halts and says so
+    return found
 
 
 def _pair(name: str, pair: Pair | None) -> str:
     if pair is None:
-        return f"  against {name}: it is that one"
+        return f"  against {name}: it is that one, or that one has no account"
     if pair.difference is None:
         return f"  against {name}: {pair.verdict}, {pair.days} of {FIRST_LOOK} sessions"
     gap = pair.difference
@@ -192,7 +202,7 @@ def _pair(name: str, pair: Pair | None) -> str:
 
 def render(found: list[Standing]) -> str:
     """For the owner, in a shell of their own. Never for the public log."""
-    lines = []
+    lines = [f"{len(found)} tried so far: the more, the likelier one wins by luck."]
     for item in found:
         words = item.drop or ("earned more money" if item.earned else "goes on")
         lines.append(f"{item.strategy_id}: {item.made:+.1%} so far; {words}")

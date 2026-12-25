@@ -849,21 +849,20 @@ sales, then stops and targets the open has already passed, at the open's price. 
 day a stop comes before a target when both were touched. Every fill pays the half-spread the declared
 table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
 `slippage_bps`. A stock whose cost is not known is never bought.
-A swap sells one day and buys the next, because the gate counts only cash held now. A
+A swap sells one day and buys the next, whole, because the gate counts only cash held now. A
 target works from the session after its entry on.
 
 **What it keeps.** The account is worked out from its ledger alone: the cash it opened
 with, every order, and every session with the prices it was settled at. Any machine gets
 the same account, and a price the vendor corrects later changes nothing that happened. A
-second run in one evening changes nothing. An evening nobody ran is settled later, takes
+second run in one evening trades nothing. An evening nobody ran is settled later, takes
 no decision, and is counted. Splits and dividends are followed. A held stock without a
 price for five sessions is sold at its last close, as in the backtester. So
 is one whose ticker passed to another company.
 
 **When it stops.** A strategy halts, and no other does, when its file has changed (give
-the new one an ID of its own), the prices do not reach
-the last close, or its orders and fills disagree. It is `locked` when your drawdown limit
-has set its kill switch. Entries wait when `get_regime` has no reading.
+the new one an ID of its own), the prices do not reach the last close, or its orders and
+fills disagree. Entries wait when `get_regime` has no reading.
 
 **Kinds of strategy** (`research` in its file):
 
@@ -890,13 +889,11 @@ more money: the loop says so, and moves none itself.
 **What you do once.** The job in `refresh.yml` does the rest every weekday evening, once
 this is on `main` and `HF_TOKEN` is a secret there.
 
-1. Copy `examples/loop/` to `lake/loop/owner/` and write your own numbers in it. Put your
-   ranked strategies in its `strategies/` folder too.
-2. Add `lake/loop/owner/risk.yaml`, from `config/risk.example.yaml`, with
-   `unattended_paper_orders: true`. These limits hold for the loop only. An index fund held
-   whole needs `position_max_per_underlying_pct: 100`, and `leverage` must name every
-   stock (1 for an ordinary one).
-3. Send it: `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+1. Copy `examples/loop/` to `lake/loop/owner/` and write your own numbers in it: the
+   settings, the limits (`risk.yaml`, for the loop only) and one file for each strategy.
+   Your ranked strategies go in its `strategies/` folder too. `leverage` in the limits
+   must name every stock a strategy may buy: 1 for an ordinary one.
+2. Send it: `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
 
 The same files can be made and edited on huggingface.co in that private dataset, with the
 paths `loop/owner/...`. The job reads them and never writes them.
@@ -909,12 +906,23 @@ ls lake/loop/evenings                    # the newest says which strategy, and w
 uv run --no-sync quantflux-loop standings
 ```
 
-To let a locked strategy buy again, clear its kill switch and send the ledger back:
+The states that fail the job: `halted`, `missed` (it ran after the open), `blocked` (every
+order a strategy ever wanted was refused, so the limits are not right yet) and `locked`
+(your drawdown limit set the kill switch tonight; later evenings say `still locked` and do
+not fail). A locked strategy still sells. It can buy again once its value is back within
+`max_drawdown_pct` of its highest and you have cleared the switch:
 
 ```sh
 QUANTFLUX_LAKE="$PWD/lake/loop/accounts/<id>" uv run --no-sync quantflux-exec-admin clear-kill-switch --reason "reviewed"
 uv run --no-sync quantflux-backup push quantflux-lake-loop
 ```
 
-Do that while the job is not running. A push is refused when the dataset holds records
-your copy lacks: pull into a fresh lake and start again.
+A push is refused when the dataset holds records your copy lacks: pull into a fresh lake
+and start again.
+
+**What it cannot see.** A split the vendor lists late: a held stock that opens 40% lower or
+70% higher with none listed halts its strategy for up to three sessions, and is then taken
+as a real move. A smaller split listed late, or a single stock's price that comes a day
+late, is settled as if it had not been, and stays so. While a strategy is halted its value
+stands still, and nobody is judged on days it lacks. Each new ID starts with fresh cash, so
+`standings` says how many were tried.

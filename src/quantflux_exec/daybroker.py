@@ -171,19 +171,15 @@ class DayBroker:
         if symbol in self.book_now.held:
             return
         self.book_now.closes[symbol] = bar.close
+        self.book_now.closed_at[symbol] = self.book_now.last.closes_at
         self.book_now.costs.pop(symbol, None)
         if bar.next_cost_bps is not None:
             self.book_now.costs[symbol] = bar.next_cost_bps
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]:
-        last = self.book_now.last
-        if last is None:
-            return {}
-        closes = self.book_now.closes
+        closes, at = self.book_now.closes, self.book_now.closed_at
         return {
-            key: Quote(price=closes[key], as_of=last.closes_at)
-            for key in keys
-            if key in closes
+            key: Quote(price=closes[key], as_of=at[key]) for key in keys if key in at
         }
 
     def closed_since(self) -> datetime | None:

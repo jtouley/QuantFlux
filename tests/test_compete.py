@@ -3,7 +3,6 @@
 import random
 from datetime import date
 
-import pytest
 from loop_fixtures import DAYS, START, House, market, threshold
 
 from quantflux_research import compete, loop_cli
@@ -72,8 +71,14 @@ def test_the_declared_rules() -> None:
     assert found["fund"].drop is None and found["mine"].drop is None
     text = compete.render(list(found.values()))
     assert "too early, 10 of" in text and "goes on" in text
-    with pytest.raises(ValueError, match="has no account"):
-        compete.standings(CONTEST, {"fund": tracks["fund"]})
+    # Without an account to measure against nobody is judged, but the limit holds.
+    alone = compete.standings(CONTEST, {"lost": tracks["lost"], "good": tracks["good"]})
+    assert [item.drop for item in alone] == [None, "it reached the declared loss"]
+    assert not any(item.earned for item in alone)
+    # Dropped once, it neither goes on nor wins later.
+    gone = tracks | {"good": tracks["good"]._replace(dropped="it was dropped")}
+    (back,) = [i for i in compete.standings(CONTEST, gone) if i.strategy_id == "good"]
+    assert back.drop == "it was dropped" and not back.earned
 
 
 def test_equal_strategies_are_seldom_called_different() -> None:
@@ -93,8 +98,8 @@ def test_a_drop_comes_from_the_ledgers_and_is_carried_out(
     prices = market()
     for day in DAYS[START + 3 :]:
         bar = prices["ACME"][day]
-        half = [round(value / 2, 2) for value in bar[:4]]
-        prices["ACME"][day] = type(bar)(*half)
+        less = [round(value * 0.65, 2) for value in bar[:4]]
+        prices["ACME"][day] = type(bar)(*less)
     home = House(
         tmp_path / "lake",
         monkeypatch,

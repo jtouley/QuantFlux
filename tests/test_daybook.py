@@ -83,7 +83,7 @@ ENTRY = {"limit": 101, "stop": 90}
         ((103, 105, 102, 104), []),  # it never did: missed
         ((99, 105, 89, 95), [99, 90]),  # bought and stopped out the same day
         ((103, 105, 89, 95), [101, 90]),  # the same, bought during the day
-        ((85, 95, 84, 95), [85, 90]),  # KNOWN
+        ((85, 95, 84, 95), [85, 85]),
     ],
 )
 def test_an_entry(ohlc, paid) -> None:
@@ -199,7 +199,7 @@ def test_a_split_and_a_dividend_change_no_value() -> None:
     stop, target = (item for item in found.open())
     assert (stop.quantity, stop.price) == (40, D("22.5"))
     assert (target.quantity, target.price) == (40, 30)
-    assert found.equity == D(10_000) + 40 * D("0.5")
+    assert found.equity == D(10_000) + 10 * D("0.5")
     assert [change.kind for change in found.changes] == ["split"]
 
 
@@ -216,14 +216,13 @@ def test_a_stock_with_no_price_keeps_its_last_close_and_then_goes() -> None:
     assert found.held == {} and prices(found)[-1] == 100
 
 
-def test_a_part_sold_shrinks_the_stop_and_ends_the_target() -> None:
+def test_each_entry_has_a_stop_of_its_own() -> None:
     found = held(
         sent(2, "e2", limit=101, stop=95), session(2, ACME=bar(100, 110, 94, 100))
     )
     # The second entry's stop at 95 went, the first one's at 90 stands.
     assert found.held["ACME"].quantity == 10
     assert [item.price for item in found.open("stop")] == [90]
-    assert found.open("target")[0].quantity == 10
 
 
 def test_a_session_is_settled_once_and_in_order() -> None:
@@ -248,3 +247,12 @@ def test_an_entry_or_a_flatten_names_its_session(bad) -> None:
     found = book(first)
     with pytest.raises(ValueError, match="already"):
         found.send(first)
+
+
+def test_an_add_takes_the_target_of_the_smaller_position_away() -> None:
+    """Both on one day once left the sold shares' stop to sell the new ones."""
+    found = held(
+        sent(2, "e2", limit=101, stop=85), session(2, ACME=bar(100, 125, 95, 105))
+    )
+    assert found.held["ACME"].quantity == 20 and found.open("target") == []
+    assert sum(item.quantity for item in found.open("stop")) == 20

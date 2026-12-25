@@ -247,6 +247,7 @@ class Loaded(NamedTuple):
     id: str
     sha256: str
     rule: Rule
+    path: Path
 
 
 def load_rule(path: Path) -> Loaded:
@@ -259,7 +260,7 @@ def load_rule(path: Path) -> Loaded:
     if kind == "ranked":
         strategy, sha = load_strategy(path)
         rule: Rule = Ranked(strategy.universe, strategy.research)
-        return Loaded(strategy.id, sha, rule)
+        return Loaded(strategy.id, sha, rule, path)
     if kind not in KINDS:
         raise ValueError("A strategy is ranked, threshold or hold")
     if body.get("id") != path.stem:
@@ -267,4 +268,4 @@ def load_rule(path: Path) -> Loaded:
     rule = KINDS[kind].model_validate(research)
     if not rule.symbols <= frozenset(body["universe"]):
         raise ValueError("The gate knows only the symbols in a strategy's universe")
-    return Loaded(path.stem, sha, rule)
+    return Loaded(path.stem, sha, rule, path)

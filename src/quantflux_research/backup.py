@@ -23,8 +23,10 @@ Ported from health-data-registry (naming.assert_private and ingest.Storage).
 import argparse
 import hashlib
 import json
+import logging
 import os
 import sys
+import warnings
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
@@ -42,7 +44,11 @@ from quantflux_research.store import lake_root
 PER_COMMIT = 500
 
 
-class NotPrivate(ValueError):
+class Refused(ValueError):
+    """Nothing was done, for a reason of ours that names no file of the owner's."""
+
+
+class NotPrivate(Refused):
     """The dataset could not be shown to be private, so nothing was sent or read."""
 
 
@@ -138,7 +144,7 @@ def _refuse_lost_lines(
     for name in sorted(n for n in names if n.endswith(".jsonl") and n in there):
         copy = Path(api.hf_hub_download(repo, name, repo_type="dataset"))
         if not (lake / name).read_bytes().startswith(copy.read_bytes()):
-            raise ValueError(
+            raise Refused(
                 f"{repo} holds lines of {name} that this lake lacks; nothing was sent"
             )
 
@@ -158,7 +164,7 @@ def _refuse_another_ledger(api: Any, repo: str, lake: Path, dataset: Dataset) ->
             continue
         path = lake / item.path
         if not path.is_file() or _git_id(path.read_bytes()) != item.blob_id:
-            raise ValueError(
+            raise Refused(
                 f"{repo} holds records that this lake lacks; nothing was sent"
             )
 
@@ -179,10 +185,12 @@ def push(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
     if not fixed | growing:
         return 0
     assert_private(api, repo)
+    # A ledger goes on from the very state it was compared with, or not at all.
+    seen = api.repo_info(repo, repo_type="dataset").sha if dataset.fixed else None
     there = set(api.list_repo_files(repo, repo_type="dataset"))
     gone = [name for name in fixed - there if not (lake / name).is_file()]
     if gone:
-        raise ValueError(f"{len(gone)} raw files are missing here, such as {gone[0]}")
+        raise Refused(f"{len(gone)} raw files are missing here, such as {gone[0]}")
     _refuse_lost_lines(api, repo, lake, growing, there)
     _refuse_another_ledger(api, repo, lake, dataset)
     sending = (fixed - there) | growing
@@ -193,6 +201,7 @@ def push(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
             [CommitOperationAdd(name, str(lake / name)) for name in batch],
             repo_type="dataset",
             commit_message=f"Lake backup: {len(batch)} files",
+            parent_commit=seen,
         )
     return len(sending)
 
@@ -254,7 +263,7 @@ def _grow_rejections(
         if own.startswith(copy):
             continue
         if not copy.startswith(own):
-            raise ValueError(f"{repo} and this lake disagree on {name}")
+            raise Refused(f"{repo} and this lake disagree on {name}")
         with (lake / name).open("ab") as log:
             log.write(copy[len(own) :])
         grown += 1
@@ -284,11 +293,14 @@ def main() -> None:
         from huggingface_hub import HfApi
     except ImportError:
         sys.exit("Install the backup extra first: uv sync --extra backup")
+    if public_log():  # a retry's warning would show the address of a file
+        logging.disable(logging.CRITICAL)
+        warnings.simplefilter("ignore")
     try:
         lake = lake_root()
         unknown = set(args.datasets) - config.datasets.keys()
         if unknown:
-            raise ValueError(f"No such dataset in backup.yaml: {sorted(unknown)}")
+            raise Refused(f"No such dataset in backup.yaml: {sorted(unknown)}")
         api = HfApi()
         owner = api.whoami()["name"]
         run = push if args.action == "push" else pull
@@ -298,7 +310,7 @@ def main() -> None:
         if args.action == "push" and (left := _elsewhere(lake, config)):
             print(f"Not backed up, as backup.yaml lists no dataset: {', '.join(left)}")
     except Exception as exc:
-        if isinstance(exc, ValueError) or not public_log():
+        if isinstance(exc, Refused) or not public_log():
             sys.exit(f"Backup stopped: {exc}")
         # Its text can hold a file's path, and so a strategy's name.
         sys.exit(f"Backup stopped: {type(exc).__name__}")

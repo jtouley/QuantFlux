@@ -1,0 +1,50 @@
+# An example of loop/owner/risk.yaml in the lake: limits for the daily loop's simulated accounts, and for nothing else.
+# Invented numbers, wide enough for an index fund held whole: read each one and write your own. config/risk.example.yaml
+# explains the fields. leverage must name every stock and fund a strategy may buy: 1 for an ordinary one.
+mode: paper                 # live is refused until a live broker adapter exists
+unattended_paper_orders: true   # the loop asks nobody, so it needs this
+accounts:                   # our aliases only, never a broker account number
+  alpaca: qf-alpaca-paper
+options:
+  max_premium_per_trade_pct: 0
+  max_premium_total_pct: 0
+  min_days_to_expiry: 7
+shorts:
+  max_per_name_pct: 0
+  max_gross_pct: 0
+margin:
+  max_gross_exposure_ratio: 1     # gross exposure as a multiple of equity
+  min_maintenance_cushion_pct: 15 # equity over the estimated requirement
+  assumed_maintenance_rate_pct: 30
+crypto_max_pct: 0
+position_max_per_underlying_pct: 100  # a 3x fund counts three times here, in margin and in shorts
+leverage: {SPY: 1, QQQ: 1, IWM: 1}
+order:
+  max_limit_distance_pct: 1
+  llm_orders_per_day: 0
+  proposal_ttl_seconds: 900
+loss:
+  max_daily_loss_pct: 10
+  max_drawdown_pct: 35      # then the account buys nothing until it is back above this
+cooldown:
+  minutes_after_exit: 1440  # no new entry in an underlying for this long after any exit in it, options included
+stoploss_guard:             # locks new entries after a run of losing stop-outs
+  stop_outs: 3              # this many losing stop-outs within the lookback set the lock
+  lookback_minutes: 10080   # 7 days
+  lock_minutes: 1440        # the lock lasts this long after the latest of them
+  only_per_symbol: false    # false counts and locks the whole account; true, each underlying on its own
+reconciliation:
+  max_age_hours: 30         # entries stop when the last quantflux-exec-admin reconcile is older: daily, plus slack
+day_trades:
+  max_per_5_days: 3
+  exempt_brokers: []        # add a broker once it confirms the old rule is gone
+freshness:
+  llm_quote_seconds: 900
+  runner_quote_seconds: 5
+  # How long a get_regime answer may be cited. It adds to the 48 hours a copy may have when it is read, and an answer
+  # from before a new file or a rejection still counts until it runs out. Asking again is free, so keep it short.
+  regime_seconds: 21600
+wash_sale:
+  window_days: 30
+  advisory: true            # true until holdings outside these brokers are fed in
+near_limit_fraction: 0.8    # checks at this share of a limit are shown as warnings

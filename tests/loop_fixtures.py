@@ -61,6 +61,8 @@ def total_return(bars: dict[date, Bar]) -> dict[date, float]:
 
 
 def _sql(value: object) -> str:
+    if value is None:
+        return "NULL"
     return repr(value) if isinstance(value, float | int) else f"'{value}'"
 
 
@@ -69,8 +71,8 @@ TABLES = {
     "raw_close DOUBLE, dollar_volume_63 DOUBLE, series_start DATE",
     "staging.stg_massive_daily_bars": "symbol VARCHAR, bar_start_ms BIGINT, "
     "open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE",
-    "intermediate.int_split_events": "symbol VARCHAR, day DATE, split_ratio DOUBLE",
-    "intermediate.int_dividend_events": "symbol VARCHAR, day DATE, dividend DOUBLE",
+    "intermediate.int_daily_bar_events": "symbol VARCHAR, day DATE, "
+    "split_ratio DOUBLE, dividend DOUBLE, declared_ratio DOUBLE, declared_cash DOUBLE",
 }
 
 
@@ -81,16 +83,19 @@ def _rows(name: str, bars: dict[date, Bar], through: date, since: date | None):
         if day > through:
             continue
         # Each stock costs something else, and a little more as time passes.
-        volume = 1e6 * (1 + NAMES.index(name)) * (100 - DAYS.index(day))
+        volume = (
+            1e6 * (1 + sum(name > other for other in NAMES)) * (100 - DAYS.index(day))
+        )
         start = since if since and day >= since else FIRST
         midnight = datetime.combine(day, time(0), EXCHANGE)
         ms = int(midnight.timestamp() * 1000)
         yield 0, (name, day, index[day], bar.close, volume, start)
         yield 1, (name, ms, bar.open, bar.high, bar.low, bar.close)
-        if bar.split != 1:
-            yield 2, (name, day, bar.split)
-        if bar.dividend:
-            yield 3, (name, day, bar.dividend)
+        split = bar.split if bar.split != 1 else None
+        listed = (split, bar.dividend or None)
+        # What the vendor lacks is declared by hand, in columns of its own.
+        both = (None, None, *listed) if name == "BOLT" else (*listed, None, None)
+        yield 2, (name, day, *both)
 
 
 def write_market(
@@ -101,7 +106,7 @@ def write_market(
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "warehouse.duckdb"
     path.unlink(missing_ok=True)
-    held: list[list[str]] = [[], [], [], []]
+    held: list[list[str]] = [[], [], []]
     for name, bars in prices.items():
         for place, row in _rows(name, bars, through, breaks.get(name)):
             held[place].append(f"({', '.join(map(_sql, row))})")

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,7 +44,7 @@ class Hub:
         self.repos[repo] = {}
 
     def repo_info(self, repo: str, repo_type: str) -> SimpleNamespace:
-        return SimpleNamespace(private=self.private)
+        return SimpleNamespace(private=self.private, sha=len(self.commits))
 
     def list_repo_files(self, repo: str, repo_type: str) -> list[str]:
         return sorted(self.repos[repo])
@@ -56,6 +57,7 @@ class Hub:
         ]
 
     def create_commit(self, repo: str, operations: list[Any], **more: Any) -> None:
+        assert more["parent_commit"] in (None, len(self.commits)), "412"
         self.commits.append([op.path_in_repo for op in operations])
         for op in operations:
             self.repos[repo][op.path_in_repo] = Path(op.path_or_fileobj).read_bytes()
@@ -271,8 +273,30 @@ def test_a_public_log_never_shows_a_path(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path))
     monkeypatch.setattr("sys.argv", ["quantflux-backup", "push"])
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    with pytest.raises(SystemExit, match="^Backup stopped: OSError$"):
-        main()
+    try:
+        with pytest.raises(SystemExit, match="^Backup stopped: OSError$"):
+            main()
+        # A library that warns of a retry says nothing either.
+        assert not logging.getLogger("huggingface_hub").isEnabledFor(logging.ERROR)
+    finally:
+        logging.disable(logging.NOTSET)
     monkeypatch.delenv("GITHUB_ACTIONS")
     with pytest.raises(SystemExit, match="secret-idea"):
         main()
+
+
+def test_a_push_that_meets_another_is_refused(
+    tmp_path: Path, hub: Hub, monkeypatch
+) -> None:
+    lake = tmp_path / "lake"
+    _event(lake, "session/1")
+    listed = hub.list_repo_tree
+
+    def meanwhile(*args: Any, **more: Any) -> list[Any]:
+        found = listed(*args, **more)
+        hub.commits.append(["somebody else's"])
+        return found
+
+    monkeypatch.setattr(hub, "list_repo_tree", meanwhile)
+    with pytest.raises(AssertionError, match="412"):
+        push(hub, lake, REPO, LOOP)

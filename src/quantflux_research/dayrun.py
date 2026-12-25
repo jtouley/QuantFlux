@@ -7,7 +7,7 @@ gate refuses one (tested in `test_loop`).
 
 An entry is a limit at the close plus the room the owner's limits allow, good for the
 next session only. It is sized in whole shares and paid from cash held now, never from
-a sale still to come: a swap sells one day and buys the next.
+a sale still to come: a swap sells one day and buys the next, whole.
 """
 
 from collections.abc import Iterable, Mapping
@@ -84,11 +84,15 @@ def _order(terms: Terms, symbol: str, side: str, **fields: object) -> Order:
 def _entries(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> list[Order]:
     cash, equity, found = book.cash, book.equity, []
     for symbol, share in plan.buy:
-        if symbol not in book.closes or symbol not in book.costs:
+        fresh = book.closed_at.get(symbol) == book.last.closes_at
+        if not fresh or symbol not in book.costs:
             continue
         cost = 1 + book.costs[symbol] / 10_000
         limit = tick(book.closes[symbol] * (1 + terms.room_pct / 100))
-        money = min(equity * Decimal(str(share)), cash)
+        wanted = equity * Decimal(str(share))
+        if plan.sell and wanted > cash:
+            continue  # tomorrow, whole, when what leaves tonight has been paid for
+        money = min(wanted, cash)
         shares = (money / (limit * cost)).to_integral_value(rounding=ROUND_DOWN)
         if limit <= 0 or shares < 1:
             continue

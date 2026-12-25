@@ -15,7 +15,7 @@ from quantflux_research import compete, loop
 from quantflux_research.store import lake_root
 
 # States that need the owner. The job fails on them, so that GitHub sends its mail.
-NEEDS_THE_OWNER = frozenset({"halted", "locked", "missed"})
+NEEDS_THE_OWNER = frozenset({"halted", "locked", "missed", "blocked"})
 
 
 def _contest(folder: loop.Folder) -> compete.Contest | None:
@@ -26,11 +26,18 @@ def _contest(folder: loop.Folder) -> compete.Contest | None:
 def _drops(folder: loop.Folder) -> dict[str, str]:
     """Who goes, by the declared rules, from what the ledgers held before tonight."""
     contest = _contest(folder)
-    tracks = compete.tracks_in(folder.account("x").parent)
-    if contest is None or not {contest.index, contest.bar} <= tracks.keys():
+    if contest is None:
         return {}
+    tracks = compete.tracks_in(folder.account("x").parent)
     found = compete.standings(contest, tracks)
     return {item.strategy_id: item.drop for item in found if item.drop}
+
+
+def _unknown_bar(folder: loop.Folder) -> bool:
+    """Whether the settings measure against a strategy that has no file."""
+    contest = _contest(folder)
+    files = {path.stem for path in folder.strategies.glob("*.yaml")}
+    return contest is not None and not {contest.index, contest.bar} <= files
 
 
 def _evening(lake: Path) -> int:
@@ -38,14 +45,17 @@ def _evening(lake: Path) -> int:
     try:
         drops = _drops(folder)
         found = loop.evening(lake, lambda: datetime.now(UTC), drops.get)
+        unknown = _unknown_bar(folder)
     except Exception as exc:  # its text could name what a public log must not
         print(f"The evening did not run: {type(exc).__name__}")
         return 1
     print(loop.public(found))
     needs = not found or any(item.state in NEEDS_THE_OWNER for item in found)
+    if unknown:
+        print("The settings measure against a strategy that has no file.")
     if needs:
         print("The owner is needed: the newest file in loop/evenings says why.")
-    return 1 if needs else 0
+    return 1 if needs or unknown else 0
 
 
 def _standings(lake: Path) -> int:

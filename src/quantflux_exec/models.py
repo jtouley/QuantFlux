@@ -358,10 +358,11 @@ def load_limits(path: Path) -> tuple[RiskLimits, bytes]:
 
 
 def load_strategies(directory: Path) -> dict[str, Strategy]:
-    strategies: dict[str, Strategy] = {}
-    for path in sorted(directory.glob("*.yaml")):
-        strategy = Strategy.model_validate(yaml.safe_load(path.read_bytes()))
-        if path.stem != strategy.id:
-            raise ValueError(f"Strategy filename does not match its ID: {path.name}")
-        strategies[strategy.id] = strategy
-    return strategies
+    return {path.stem: load_strategy(path) for path in sorted(directory.glob("*.yaml"))}
+
+
+def load_strategy(path: Path) -> Strategy:
+    strategy = Strategy.model_validate(yaml.safe_load(path.read_bytes()))
+    if path.stem != strategy.id:
+        raise ValueError(f"Strategy filename does not match its ID: {path.name}")
+    return strategy

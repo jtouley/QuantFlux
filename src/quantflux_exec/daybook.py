@@ -9,7 +9,9 @@ at what price, follows from four numbers a day: open, high, low and close.
 - At the open: flattens, then stops and targets the open has already passed, at the open
   and not at their own price, then entries whose limit the open meets.
 - During the day a stop comes before a target when both were touched, and an entry that
-  fills at its limit can still be stopped out that day, never sold at a target.
+  fills at its limit can still be stopped out that day, never sold at a target. One that
+  opens under its own stop is sold at that open. An entry that adds to a position takes
+  its resting target away: the next evening sets one for all of it.
 - Every fill pays the stock's declared cost, within its price, as it was known at the
   close before. What costs nobody knows how much is not bought.
 - A ticker that passes to another company ends the position at its last close, and every
@@ -148,6 +150,8 @@ class DayBook:
     cash: Decimal
     held: dict[str, Holding] = field(default_factory=dict)
     closes: dict[str, Decimal] = field(default_factory=dict)
+    # When each of those closes was.
+    closed_at: dict[str, datetime] = field(default_factory=dict)
     # The last known cost of trading each stock, in basis points a side.
     costs: dict[str, Decimal] = field(default_factory=dict)
     orders: dict[str, _Resting] = field(default_factory=dict)
@@ -227,6 +231,7 @@ class DayBook:
         self._gone(session.bars)
         for symbol, bar in session.bars.items():
             self.closes[symbol] = bar.close
+            self.closed_at[symbol] = session.closes_at
             if bar.next_cost_bps is not None:
                 self.costs[symbol] = bar.next_cost_bps
         for item in self.open("entry", "flatten"):
@@ -270,9 +275,9 @@ class DayBook:
 
     def _change_shares(self, symbol: str, bar: DayBar, session: Session) -> None:
         holding = self.held.get(symbol)
+        before = holding.quantity if holding is not None else ZERO
         if bar.split != ONE:
             if holding is not None:
-                before = holding.quantity
                 holding.quantity = before * bar.split
                 holding.last_entry /= bar.split
                 self.changes.append(
@@ -291,8 +296,8 @@ class DayBook:
             for item in self.open():
                 if item.symbol == symbol:
                     item.split *= bar.split
-        if holding is not None and bar.dividend:
-            self.cash += holding.quantity * bar.dividend
+        # For each share held the evening before, as the warehouse counts it.
+        self.cash += before * bar.dividend
 
     def _at_the_open(self, bars: Mapping[str, DayBar]) -> None:
         for item in self._due("flatten", bars):
@@ -304,8 +309,11 @@ class DayBook:
             if bars[item.symbol].open >= item.price:
                 self._leave(item, bars[item.symbol].open)
         for item in self._due("entry", bars):
-            if bars[item.symbol].open <= item.price:
-                self._enter(item, bars[item.symbol].open)
+            opened = bars[item.symbol].open
+            if opened <= item.price:
+                stop = self._enter(item, opened)
+                if stop is not None and opened <= stop.price:
+                    self._leave(stop, opened)  # it opened under its own stop
 
     def _during_the_day(self, bars: Mapping[str, DayBar]) -> None:
         for item in self.open("stop"):
@@ -359,7 +367,9 @@ class DayBook:
             holding.last_entry = price
             holding.entries += 1
             holding.opened_on = self._day
-        self.closes.setdefault(item.symbol, price)
+            for target in self.open("target"):  # it was for the smaller position
+                if target.symbol == item.symbol:
+                    target.status = "cancelled"
         if item.sent_stop is None:
             return None
         stop = _Resting(

@@ -2,7 +2,8 @@
 
 A session holds each stock's prices as traded, and the split and dividend that took
 effect before its open. They come from the build LATEST names, once, on the evening the
-session is settled. After that the ledger holds them.
+session is settled. After that the ledger holds them. Splits and payments are the
+warehouse's own, those declared by hand included.
 
 What a trade costs is the declared half-spread for the stock's dollar volume, at the
 level results are judged under (`trading_costs`), plus slippage, as in the backtester.
@@ -31,14 +32,14 @@ WITH bars AS (
     WINDOW earlier AS (PARTITION BY symbol, series_start ORDER BY day)
 )
 SELECT b.symbol, b.day, s.open, s.high, s.low, b.raw_close,
-       coalesce(x.split_ratio, 1), coalesce(d.dividend, 0), b.series_start = b.day,
+       coalesce(e.split_ratio, e.declared_ratio, 1),
+       coalesce(e.dividend, e.declared_cash, 0), b.series_start = b.day,
        b.volume_before, b.close_before, b.dollar_volume_63
 FROM bars b
 JOIN staging.stg_massive_daily_bars s ON s.symbol = b.symbol
  AND CAST(timezone('America/New_York', to_timestamp(s.bar_start_ms / 1000)) AS DATE)
      = b.day
-LEFT JOIN intermediate.int_split_events x ON x.symbol = b.symbol AND x.day = b.day
-LEFT JOIN intermediate.int_dividend_events d ON d.symbol = b.symbol AND d.day = b.day
+JOIN intermediate.int_daily_bar_events e ON e.symbol = b.symbol AND e.day = b.day
 WHERE b.day BETWEEN ? AND ?
 ORDER BY b.day, b.symbol
 """
