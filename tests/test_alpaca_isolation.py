@@ -66,11 +66,16 @@ def account(tmp_path, monkeypatch) -> tuple[FakeAlpaca, str]:
     fake.trade_age = 5
     monkeypatch.setattr(alpaca_http, "_open_wire", lambda: fake)
     monkeypatch.setattr(alpaca_http, "_pause", lambda seconds: None)
-    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr("quantflux_exec.server._lock_folder", lambda: tmp_path)
     monkeypatch.setenv(BROKER_VAR, ALPACA_PAPER)
     monkeypatch.setenv(KEY_ID_VAR, KEY_ID)
     monkeypatch.setenv(SECRET_VAR, SECRET)
     return fake, regime
+
+
+def unlock(gateway) -> None:
+    for lock in gateway.lock:
+        lock.close()
 
 
 # Hosts ---------------------------------------------------------------------------
@@ -240,12 +245,12 @@ def test_the_environment_opens_the_paper_account(
         gateway_from_environment()
     monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path / "lake"))
     (tmp_path / "risk.yaml").write_text(LIMITS.model_dump_json())
-    for lock in tmp_path.glob("quantflux-*.lock"):
+    for lock in tmp_path.glob("*.lock"):
         assert not any(secret in lock.name for secret in PRIVATE)
-    gateway.lock.close()
+    unlock(gateway)
     again = gateway_from_environment()
     assert len(list(again.ledger.events("order"))) == 1
-    again.lock.close()
+    unlock(again)
 
 
 @pytest.mark.parametrize("name", [KEY_ID_VAR, SECRET_VAR])
@@ -292,7 +297,7 @@ def test_the_owner_reconciles_the_paper_account(account, monkeypatch, capsys) ->
     capsys.readouterr()
     assert admin(monkeypatch, "reconcile") == 1
     assert not any(secret in capsys.readouterr().err for secret in PRIVATE)
-    gateway.lock.close()
+    unlock(gateway)
 
 
 def test_reconciling_recovers_an_order_the_gateway_lost(
@@ -314,7 +319,7 @@ def test_reconciling_recovers_an_order_the_gateway_lost(
     statuses = [e["payload"]["status"] for e in gateway.ledger.events("order")]
     assert statuses == ["error", "filled"]
     assert len(fake.sent("POST")) == 1
-    gateway.lock.close()
+    unlock(gateway)
 
 
 # Shapes ---------------------------------------------------------------------------

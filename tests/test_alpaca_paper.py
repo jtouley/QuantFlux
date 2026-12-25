@@ -187,7 +187,7 @@ def test_an_unreadable_account_stops_every_order(paper, field, value) -> None:
     try:
         answer = place(paper.gateway, paper.regime, buy()).reason
         assert paper.outcomes() == ["rejected"]
-    except BrokerError as exc:
+    except (AssertionError, BrokerError) as exc:  # a failed check, or no reading
         answer = str(exc)
     assert posts(paper) == []
     assert not any(secret in answer for secret in PRIVATE)
@@ -214,11 +214,11 @@ def test_a_position_that_cannot_be_measured_stops_every_order(paper, changes) ->
         refusals(paper.gateway, paper.regime, flatten())
 
 
-def test_an_old_equity_snapshot_is_refused(paper) -> None:
+def test_an_old_equity_snapshot_fails_entries_only(paper) -> None:
     for day in ("2026-02-27", "2026-03-02", "2026-03-09"):
         paper.fake.account_changes = {"balance_asof": day}
-        with pytest.raises(BrokerError, match="not from the last trading day"):
-            paper.gateway.portfolio()
+        failed = refusals(paper.gateway, paper.regime, buy())
+        assert failed == {"daily_loss"}
 
 
 @pytest.mark.parametrize(

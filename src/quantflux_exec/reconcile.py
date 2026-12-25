@@ -384,10 +384,11 @@ def unsettled(ledger: Ledger) -> dict[str, datetime]:
         datetime.fromisoformat(run["at"]) for run in ledger.events("reconciliation")
     ]
     last_run = max(runs, default=None)
-    sent = {
-        event["payload"]["proposal_id"]: datetime.fromisoformat(event["at"])
-        for event in ledger.events("intent")
-    }
+    sent = {}
+    for kind in ("intent", "order"):  # an error is recorded after the send
+        for event in ledger.events(kind):
+            at = datetime.fromisoformat(event["at"])
+            sent[event["payload"]["proposal_id"]] = at
     return {
         proposal_id: at
         for proposal_id, at in sent.items()

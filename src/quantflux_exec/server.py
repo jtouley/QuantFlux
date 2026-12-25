@@ -10,8 +10,8 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
-import tempfile
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -63,7 +63,6 @@ from quantflux_exec.models import (
     RiskLimits,
     Strategy,
     instrument_key,
-    key_underlying,
     load_limits,
     load_strategies,
 )
@@ -172,6 +171,26 @@ def shown(name: str, value: object) -> str:
     if len(text) > MAX_SHOWN_CHARS:
         raise ValueError(f"Refused: {name} is over {MAX_SHOWN_CHARS} characters")
     return text
+
+
+def _tests_a_price(order: Mapping[str, Any]) -> bool:
+    """Whether a verdict on this order says something about the market price."""
+    return order["purpose"] == "entry" or order["limit_price"] is not None
+
+
+def _lock(path: Path) -> Any:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise ValueError("Another gateway already runs on this paper account") from None
+    return lock
+
+
+def _lock_folder() -> Path:
+    """The user's own home, from the system and not from a variable."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".quantflux"
 
 
 class Gateway:
@@ -338,7 +357,8 @@ class Gateway:
         Whether a limit is near enough to the last price is one bit of that price, so
         a run of proposals would find it to the cent.
         """
-        if self.prices_to_model or order.purpose == "flatten" or order.source != "llm":
+        shown = order.model_dump(mode="json")
+        if self.prices_to_model or order.source != "llm" or not _tests_a_price(shown):
             return
         today = self.clock().astimezone(EXCHANGE_TIME).date()
         made = 0
@@ -348,13 +368,13 @@ class Gateway:
             made += (
                 at == today
                 and earlier["underlying"] == order.underlying
-                and earlier["purpose"] != "flatten"
+                and _tests_a_price(earlier)
             )
         if made >= PROPOSALS_PER_SYMBOL:
             raise ValueError(
                 f"Refused: {made} orders in {order.underlying} were proposed today. "
-                "More would let their verdicts give away its price. A flatten is "
-                "allowed."
+                "More would let their verdicts give away its price. A stop "
+                "or a flatten at market is allowed."
             )
 
     def _proposal(self, proposal_id: str) -> tuple[dict[str, Any], Order]:
@@ -461,9 +481,11 @@ class Gateway:
         event, order = self._proposal(proposal_id)
         ctx = self._context(order, event["payload"]["research_result_ids"])
         checks = run_gate(order, ctx)
+        note = UNTRUSTED
         drawdown = next(check for check in checks if check.name == "drawdown")
         if drawdown.status == "fail" and not ctx.kill_switch:
             self.kill("Drawdown limit reached: " + drawdown.detail)
+            note += " The kill switch is now on." + self.without_stop()
         ok = passed(checks)
         broker = route(order, ctx)
         loss = max_loss(order)
@@ -495,6 +517,7 @@ class Gateway:
             route=broker,
             max_loss=loss,
             cancels_first=cancels,
+            note=note,
         )
 
     def ready(self, proposal_id: str) -> Placement | None:
@@ -523,7 +546,7 @@ class Gateway:
                 ),
                 proposal_id=proposal_id,
             )
-        if order.purpose != "flatten" and event["at"] < self._last_recovery():
+        if order.purpose != "flatten" and self._found_since(event):
             return Placement(
                 placed=False,
                 reason=(
@@ -535,14 +558,14 @@ class Gateway:
             )
         return None
 
-    def _last_recovery(self) -> str:
-        """When a lost order was last found, as the ledger writes times."""
-        found = [
-            e["at"]
-            for e in self.ledger.events("order")
-            if e["payload"].get("recovered")
-        ]
-        return max(found, default="")
+    def _found_since(self, proposal: dict[str, Any]) -> bool:
+        """Whether a lost order was found after this proposal was made."""
+        made = datetime.fromisoformat(proposal["at"])
+        return any(
+            event["payload"].get("recovered")
+            and datetime.fromisoformat(event["at"]) > made
+            for event in self.ledger.events("order")
+        )
 
     def _lost_orders(self) -> dict[str, datetime]:
         """Orders nobody knows the fate of, after looking for them at the broker."""
@@ -587,6 +610,11 @@ class Gateway:
             lines.append(
                 "warning: an earlier order was sent and its outcome is not known. It "
                 "may have changed this position"
+            )
+        if self._found_since(event):
+            lines.append(
+                "warning: since this was proposed, an earlier order whose answer was "
+                "lost was found at the broker. This one may repeat it"
             )
         payload = event["payload"]
         lines.append(f"thesis: {shown('thesis', payload['thesis'])}")
@@ -730,15 +758,7 @@ class Gateway:
                 report=final,
             )
         self._record_result(record, result)
-        reason = f"Broker reports the order as {result.status}"
-        try:
-            self.sync_fills()
-        except BrokerError:  # the order is placed and recorded: say so, not an error
-            reason += ". Its fills cannot be read yet; they are recorded later"
-        if order.attached_stop is not None and not result.stop_works:
-            reason += ". It shows NO attached stop: check the order at the broker."
-        if result.status in ("rejected", "cancelled") and result.stops_cancelled:
-            reason += f".{no_stop(result.stops_cancelled)}"
+        reason = self._sent(order, result)
         return Placement(
             placed=result.status in ("open", "filled"),
             reason=reason,
@@ -748,6 +768,19 @@ class Gateway:
             status=result.status,
             report=final,
         )
+
+    def _sent(self, order: Order, result: BrokerOrder) -> str:
+        """What to say of an order the broker holds, once its fills are recorded."""
+        reason = f"Broker reports the order as {result.status}"
+        try:
+            self.sync_fills()
+        except BrokerError:  # the order is placed and recorded: say so, not an error
+            reason += ". Its fills cannot be read yet; they are recorded later"
+        if order.attached_stop is not None and not result.stop_works:
+            reason += ". It shows NO attached stop: check the order at the broker."
+        if result.status in ("rejected", "cancelled") and result.stops_cancelled:
+            reason += f".{no_stop(result.stops_cancelled)}"
+        return reason
 
     def _record_result(self, record: dict[str, Any], result: BrokerOrder) -> None:
         payload = record | {
@@ -759,32 +792,51 @@ class Gateway:
             payload["stops_cancelled"] = list(result.stops_cancelled)
         self.ledger.append("order", payload, self.clock())
 
+    def _meant_to_be_guarded(self) -> dict[tuple[str, str], Decimal]:
+        """Shares opened with a stop since each position was last flat."""
+        stopped = {
+            (placed.broker, placed.broker_order_id)
+            for placed in placed_orders(self.ledger)
+            if placed.order.attached_stop is not None
+        }
+        held: dict[tuple[str, str], Decimal] = {}
+        guarded: dict[tuple[str, str], Decimal] = {}
+        for fill in recorded_fills(self.ledger):
+            place = (fill.broker, fill.instrument)
+            held[place] = held.get(place, Decimal(0)) + fill.quantity
+            if (fill.broker, fill.broker_order_id) in stopped:
+                size = guarded.get(place, Decimal(0)) + fill.quantity
+                guarded[place] = size
+            if held[place] == 0:
+                guarded.pop(place, None)
+        return guarded
+
+    def _working_stops(self) -> dict[tuple[str, str], Decimal]:
+        """What the open stops at each broker would trade."""
+        working: dict[tuple[str, str], Decimal] = {}
+        for name, broker in self.brokers.items():
+            for record in broker.order_history():
+                if record.status == "open" and record.stop_price is not None:
+                    for key, quantity in record.quantities.items():
+                        place = (name, key)
+                        working[place] = working.get(place, Decimal(0)) + quantity
+        return working
+
     def without_stop(self) -> str:
-        """A warning when held shares have lost the stop their entry carried."""
+        """A warning when held shares lack the stop their entry carried."""
         try:
-            held = {item.underlying for item in self.portfolio().positions}
-            records = {
-                (name, record.broker_order_id): record
-                for name, broker in self.brokers.items()
-                for record in broker.order_history()
-            }
+            positions = self.portfolio().positions
+            working = self._working_stops()
         except BrokerError:
             return " Whether every position still has its stop could not be checked."
-        guarded = {
-            key_underlying(key)
-            for record in records.values()
-            if record.status == "open" and record.stop_price is not None
-            for key in record.quantities
-        }
-        lost = set()
-        for placed in placed_orders(self.ledger):
-            stop = records.get((placed.broker, placed.stop_order_id))
-            if stop is not None and stop.status in ("cancelled", "rejected"):
-                lost.add(placed.order.underlying)
-        names = sorted((lost & held) - guarded)
-        if not names:
-            return ""
-        return f" NO STOP is left on the shares held in {', '.join(names)}."
+        guarded, bare = self._meant_to_be_guarded(), []
+        for item in positions:
+            place, sign = (item.broker, item.key), 1 if item.quantity > 0 else -1
+            meant = min(guarded.get(place, Decimal(0)) * sign, item.quantity * sign)
+            left = meant + min(Decimal(0), working.get(place, Decimal(0)) * sign)
+            if left > 0:
+                bare.append(f"{left:f} of the {abs(item.quantity):f} {item.key} held")
+        return f" NO STOP works for {', '.join(bare)}." if bare else ""
 
     def cancel(self, broker_order_id: str) -> bool:
         """Cancel an open order this gateway placed."""
@@ -802,6 +854,20 @@ class Gateway:
                 )
                 return done
         raise ValueError("Unknown order: only orders placed here can be cancelled")
+
+    def cancel_answer(self, broker_order_id: str) -> str:
+        done = self.cancel(broker_order_id)
+        text = (
+            "Cancelled." if done else "Not cancelled: not open, or not confirmed yet."
+        )
+        return text + self.without_stop()
+
+    def kill_answer(self, reason: str) -> str:
+        try:
+            text = f"Cancelled {self.kill(reason)} open orders."
+        except BrokerError as exc:  # the switch is on all the same
+            text = str(exc)
+        return f"Kill switch is on. {text}{self.without_stop()}"
 
     def kill(self, reason: str) -> int:
         """Block new risk and cancel every open order. Only the owner clears it."""
@@ -886,20 +952,12 @@ def create_server(gateway: Gateway) -> FastMCP:
 
         The answer also says when shares are left without their stop.
         """
-        done = gateway.cancel(broker_order_id)
-        text = (
-            "Cancelled." if done else "Not cancelled: not open, or not confirmed yet."
-        )
-        return text + gateway.without_stop()
+        return gateway.cancel_answer(broker_order_id)
 
     @server.tool(annotations=trades)
     def kill_switch(reason: str) -> str:
         """Cancel every open order and block new risk until the owner clears it."""
-        try:
-            text = f"Cancelled {gateway.kill(reason)} open orders."
-        except BrokerError as exc:
-            text = str(exc)
-        return f"Kill switch is on. {text}{gateway.without_stop()}"
+        return gateway.kill_answer(reason)
 
     return server
 
@@ -919,21 +977,16 @@ def paper_account(lake: Path, limits: RiskLimits) -> tuple[Ledger, AlpacaPaperBr
     return Ledger(lake, aliases, namespace=account_scope(alias)), broker
 
 
-def _only_gateway(account: AlpacaPaperBroker) -> Any:
+def _only_gateway(account: AlpacaPaperBroker, ledger: Ledger) -> Any:
     """Hold the account, or refuse: two gateways could both spend its limits.
 
-    One lock for each account on this computer, whatever lake or alias a gateway uses.
-    Its name is a digest of Alpaca's random ID for the account, which cannot be read
-    back. The lock goes with the process, however that ends.
+    One lock for the account on this computer, whatever lake or alias a gateway uses,
+    and one for the ledger. The first is named by a digest of Alpaca's random ID for
+    the account, which cannot be read back. They go with the process, however it ends.
     """
     names = "\n".join(sorted(account.account_aliases()))
     digest = hashlib.sha256(names.encode()).hexdigest()[:32]
-    try:
-        lock = Path(tempfile.gettempdir(), f"quantflux-{digest}.lock").open("a")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise ValueError("Another gateway already runs on this paper account") from None
-    return lock
+    return _lock(_lock_folder() / f"{digest}.lock"), _lock(ledger.root / ".lock")
 
 
 def gateway_from_environment() -> Gateway:
@@ -952,7 +1005,7 @@ def gateway_from_environment() -> Gateway:
     choice = os.environ.get(BROKER_VAR, SIMULATOR)
     if choice == ALPACA_PAPER:
         ledger, account = paper_account(lake, limits)
-        lock = _only_gateway(account)
+        lock = _only_gateway(account, ledger)
         gateway = Gateway(brokers={"alpaca": account}, ledger=ledger, **settings)
         gateway.lock = lock
         return gateway

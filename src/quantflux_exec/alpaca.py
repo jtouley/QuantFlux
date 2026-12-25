@@ -383,11 +383,15 @@ class AlpacaPaperBroker:
     @_sealed
     def order_history(self) -> tuple[OrderRecord, ...]:
         families = _families(read_list(PlacedOrder, self._raw_orders()))
+        guarded = _guarded(families)
         records = []
         for order, parent, stop in families:
             if _asleep(order, parent):
                 continue
-            records.append(_record(order, parent, stop))
+            # A target beside a working stop goes with it, so the two are one: neither
+            # is a rival a flatten could cancel alone.
+            paired = parent is not None and _group(order, parent) in guarded
+            records.append(_record(order, parent, stop or paired))
             if order.replaces is None:
                 self._filled[order.id] = order.filled_qty
         return tuple(records)
@@ -465,20 +469,26 @@ class AlpacaPaperBroker:
             self._sessions[today] = max(earlier)
         return self._sessions[today]
 
+    def _day_start(self, account: Account, today: date) -> Decimal:
+        """Equity at the last trading day's close, or 0 when Alpaca does not show it.
+
+        The gate's daily-loss check fails every entry on 0 and lets a close through. An
+        error here would stop a flatten too, which has no use for the figure.
+        """
+        try:
+            current = account.balance_asof == self._last_session(today)
+        except BrokerError:
+            current = False
+        return account.last_equity if current and account.last_equity else Decimal(0)
+
     @_sealed
     def book(self, account_alias: str, today: date) -> Book:
         account = self._account()
-        # After today's close it may be today's already. No entry is sent then.
-        if account.balance_asof not in (self._last_session(today), today):
-            raise BrokerError(
-                f"Alpaca's last equity is from {account.balance_asof} and not from the "
-                "last trading day, so the day's loss cannot be measured"
-            )
         held, history = self._positions()
         return Book(
             equity=account.equity,
             cash=account.cash,
-            day_start_equity=account.last_equity,
+            day_start_equity=self._day_start(account, today),
             maintenance_requirement=account.maintenance_margin,
             positions=tuple(
                 Position(
@@ -628,7 +638,7 @@ class AlpacaPaperBroker:
             body["stop_loss"] = {"stop_price": _plain(order.attached_stop)}
         return body
 
-    def _check_market(self, order: Order, today: date) -> None:
+    def _check_market(self, order: Order) -> None:
         """Everything that must hold for the account, the stock and the hour."""
         account = self._account()
         if account.status not in ("ACTIVE", "PAPER_ONLY"):
@@ -654,11 +664,6 @@ class AlpacaPaperBroker:
                 "price nobody has seen. Only a flatten may wait for the open."
             )
         if order.purpose == "entry":
-            if account.balance_asof >= today:
-                raise OrderRefused(
-                    "Refused: Alpaca's last equity is not from before today, so the "
-                    "day's loss cannot be measured"
-                )
             self._check_entry(order, account)
 
     def _open_buys(
@@ -707,10 +712,10 @@ class AlpacaPaperBroker:
             earlier = self.find(client_order_id)
             if earlier is not None:
                 return earlier
-            self._check_market(order, today)
+            self._check_market(order)
             if order.purpose != "entry":
-                self._free_shares(order, cancelled)
-            if self._clock() > send_by:
+                self._free_shares(order, cancelled, send_by)
+            if not cancelled and self._clock() > send_by:
                 raise OrderRefused(
                     "Refused: Alpaca answered too slowly, so what was checked is old. "
                     "Nothing was sent."
@@ -793,7 +798,9 @@ class AlpacaPaperBroker:
             stop_works=not has_stop or any(leg.status not in DEAD for leg in stops),
         )
 
-    def _free_shares(self, order: Order, cancelled: list[str]) -> None:
+    def _free_shares(
+        self, order: Order, cancelled: list[str], send_by: datetime
+    ) -> None:
         """Make sure a sale has shares to sell, and only shares that are held.
 
         `cancelled` collects each stop as it goes, so that an error on the way out
@@ -836,6 +843,8 @@ class AlpacaPaperBroker:
                 "this order. Flatten the whole position at market, so that nothing is "
                 "left without a stop."
             )
+        if self._clock() > send_by:
+            return  # too late to send, and the stop is still there
         for stop_id in stops:
             cancelled.append(stop_id)  # from here on it may be gone
             if not self._cancel(stop_id):
@@ -909,13 +918,21 @@ class AlpacaPaperBroker:
         families = _families(read_list(OrderStub, self._raw_orders()))
         guarded = _guarded(families)
         for order, parent, stop in families:
-            protects = stop or (order.side == "sell" and order.stop_price is not None)
+            sells_at_stop = order.side == "sell" and order.stop_price is not None
+            protects = stop or (sells_at_stop and self._holds(order.symbol))
             if (
                 order.status not in FINISHED
                 and not protects
                 and _group(order, parent) not in guarded
             ):
                 yield order.id
+
+    def _holds(self, symbol: str | None) -> bool:
+        """Whether shares are held, or may be. A stop with none held opens a short."""
+        try:
+            return symbol in self._holdings()
+        except BrokerError:
+            return True
 
     @_sealed
     def cancel_all(self) -> int:

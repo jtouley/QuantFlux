@@ -4,6 +4,7 @@ Each failed on the code it was written against.
 """
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import httpx
@@ -13,8 +14,9 @@ from exec_fixtures import YES, arguments, place, refusals
 from exec_fixtures import run as run_mcp
 
 from quantflux_exec.broker import BrokerError
+from quantflux_exec.ledger import Ledger
 from quantflux_exec.reconcile import SETTLE_AFTER, recover_orders, run_reconciliation
-from quantflux_exec.server import PROPOSALS_PER_SYMBOL
+from quantflux_exec.server import PROPOSALS_PER_SYMBOL, _lock_folder, _only_gateway
 
 
 @pytest.fixture
@@ -253,8 +255,8 @@ def test_cancelling_a_target_that_takes_its_stop_is_reported(paper):
     paper.fake.fail("POST", "/v2/orders", 403)
     refused = place(paper.gateway, paper.regime, flatten())
     assert not refused.placed and held(paper) == 10
-    assert "could not be confirmed" in refused.reason
-    assert stop["status"] == "new"
+    assert "NO STOP" in refused.reason
+    assert stop["status"] == "canceled"
 
 
 def test_a_flatten_cancels_only_what_the_person_was_shown(paper):
@@ -274,3 +276,269 @@ def test_the_kill_switch_keeps_a_stop_placed_as_an_exit(paper):
     assert stop["type"] == "stop"
     paper.gateway.kill("x")
     assert stop["status"] == "new"
+
+
+def call(paper, tool, **args) -> str:
+    out = []
+
+    async def journey(session, asked):
+        out.append((await session.call_tool(tool, args)).model_dump_json())
+
+    run_mcp(paper.gateway, journey, YES)
+    return out[0]
+
+
+@pytest.mark.parametrize("seconds", [5, 9, 20])
+def test_a_slow_flatten_does_not_strip_the_stop_and_stay(paper, seconds):
+    place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    stop = paper.fake.orders[1]
+    proposal = paper.gateway.propose(flatten(), "t", [paper.regime], "p")
+    report = paper.gateway.check(proposal)
+    real_submit, real = paper.broker.submit, paper.fake._answer
+    slow = {"on": False}
+
+    def answer(request):
+        if slow["on"]:
+            paper.clock.now += timedelta(seconds=seconds)
+        return real(request)
+
+    def submit(*args):
+        slow["on"] = True
+        return real_submit(*args)
+
+    paper.fake._answer, paper.broker.submit = answer, submit
+    out = paper.gateway.execute(report, "shown", "elicitation")
+    assert out.placed or stop["status"] == "new", out.reason
+    assert out.placed == (seconds == 5)
+
+
+@pytest.mark.parametrize("how", ["late snapshot", "calendar down"])
+def test_a_flatten_does_not_need_yesterdays_equity(paper, how):
+    place(paper.gateway, paper.regime, buy())
+    if how == "late snapshot":  # Wednesday; Tuesday's close is not in yet
+        paper.fake.account_changes = {"balance_asof": "2026-03-02"}
+    else:
+        paper.restart()
+        paper.fake.fail("GET", "/v2/calendar", 503, times=99)
+    try:
+        out = place(paper.gateway, paper.regime, flatten())
+        assert out.placed
+    except BrokerError as exc:
+        pytest.fail(f"flatten impossible: {exc}")
+
+
+def test_flatten_limits_do_not_give_the_price_away(paper):
+    secret = Decimal("103.37")
+    paper.fake.prices["ACME"] = secret
+    found = []
+
+    async def journey(session, asked):
+        low, high = 10290, 10600
+        while high - low > 1:
+            middle = (low + high) // 2
+            order = sell("1", purpose="flatten", limit_price=str(Decimal(middle) / 100))
+            r = await session.call_tool("propose_order", arguments(order, paper.regime))
+            if r.isError:
+                return
+            r = await session.call_tool(
+                "check_order", {"proposal_id": r.structuredContent["result"]}
+            )
+            checks = {c["name"]: c["status"] for c in r.structuredContent["checks"]}
+            if checks["order_type"] == "pass":
+                low = middle
+            else:
+                high = middle
+        found.append((Decimal(low) / 100 / Decimal("1.01")).quantize(Decimal("0.01")))
+
+    run_mcp(paper.gateway, journey, YES)  # nothing is even held
+    assert found != [secret], f"model worked out {found[0]}"
+
+
+def test_a_lost_part_flatten_is_not_repeated_untold(paper):
+    place(paper.gateway, paper.regime, buy())
+    paper.fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
+    real = paper.broker._look_up
+
+    def look_up(client_order_id):
+        paper.fake.fail("GET", "/v2/orders:by_client_order_id", 503, times=12)
+        return real(client_order_id)
+
+    paper.broker._look_up = look_up
+    with pytest.raises(BrokerError, match="not sent again"):
+        place(paper.gateway, paper.regime, flatten("4"))
+    assert held(paper) == 6
+    gateway, asked_text = paper.gateway, []
+    proposal = gateway.propose(flatten("4"), "same", [paper.regime], "p")
+
+    async def journey(session, asked):
+        await session.call_tool("place_order", {"proposal_id": proposal})
+        asked_text.extend(asked)
+
+    run_mcp(gateway, journey, YES)
+    told = any("earlier order" in text for text in asked_text)
+    assert held(paper) == 6 or told, f"{held(paper)} left, and the person was not told"
+
+
+@pytest.mark.parametrize("tool", ["cancel_order", "kill_switch"])
+def test_another_stop_does_not_hide_shares_without_one(paper, tool):
+    place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    paper.fake.fills_at_once = False
+    second = place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    entry, stop = paper.fake.orders[2:]
+    paper.fake.fill(entry, "4")
+    args = (
+        {"broker_order_id": second.broker_order_id}
+        if tool == "cancel_order"
+        else {"reason": "x"}
+    )
+    answer = call(paper, tool, **args)
+    assert stop["status"] == "canceled" and held(paper) == 14  # one stop, for 10
+    assert "NO STOP" in answer, answer
+
+
+@pytest.mark.parametrize("tool", ["cancel_order", "kill_switch"])
+def test_a_slow_cancel_of_a_part_filled_entry_warns(paper, tool):
+    paper.fake.fills_at_once = False
+    placed = place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    paper.fake.fill(paper.fake.orders[0], "4")
+    paper.fake.on_cancel = "wait"
+    args = (
+        {"broker_order_id": placed.broker_order_id}
+        if tool == "cancel_order"
+        else {"reason": "x"}
+    )
+    answer = call(paper, tool, **args)
+    paper.fake.end(paper.fake.orders[0], "canceled")
+    assert paper.fake.orders[1]["status"] == "canceled"
+    assert "stop" in answer.lower(), answer
+
+
+def test_a_drawdown_kill_says_what_it_left_without_a_stop(paper):
+    paper.fake.fills_at_once = False
+    place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    paper.fake.fill(paper.fake.orders[0], "4")
+    paper.fake.cash -= 15_000
+    proposal = paper.gateway.propose(buy("1"), "t", [paper.regime], "p")
+    answer = call(paper, "check_order", proposal_id=proposal)
+    assert paper.gateway.ledger.kill_switch_on()
+    assert paper.fake.orders[1]["status"] == "canceled" and held(paper) == 4
+    assert "stop" in answer.lower().replace("stoploss_guard", "").replace(
+        "stop-outs", ""
+    )
+
+
+def test_the_kill_switch_cancels_a_stop_that_would_open_a_short(paper):
+    order = paper.fake.add(side="sell", type="stop", stop_price="95")  # none held
+    paper.gateway.kill("x")
+    assert order["status"] == "canceled"
+
+
+def test_a_position_with_a_bracket_can_be_flattened(paper):
+    group = {"group_id": "g1"}
+    entry = paper.fake.add(limit_price="100", group_role="entry", **group)
+    leg = {"side": "sell", "parent": entry["id"], "status": "held", **group}
+    paper.fake.add(limit_price="120", group_role="take_profit", **leg)
+    paper.fake.add(stop_price="95", group_role="stop_loss", **leg)
+    paper.fake.fill(entry)
+    out = place(paper.gateway, paper.regime, flatten())
+    assert out.placed, out.reason
+
+
+def test_no_false_alarm_for_a_later_position_without_a_stop(paper):
+    place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    place(paper.gateway, paper.regime, flatten())
+    paper.clock.now += timedelta(minutes=11)
+    place(paper.gateway, paper.regime, buy())  # the owner confirmed: no stop
+    assert "NO STOP" not in paper.gateway.without_stop()
+
+
+def test_one_account_has_one_gateway(paper, tmp_path, monkeypatch):
+    folder = tmp_path / "home"
+    monkeypatch.setattr("quantflux_exec.server._lock_folder", lambda: folder)
+    locks = _only_gateway(paper.broker, Ledger(tmp_path / "a", namespace="x"))
+    with pytest.raises(ValueError, match="already runs"):
+        _only_gateway(paper.broker, Ledger(tmp_path / "b", namespace="y"))
+    for path in folder.iterdir():
+        path.unlink()  # the ledger's own lock still holds
+    with pytest.raises(ValueError, match="already runs"):
+        _only_gateway(paper.broker, Ledger(tmp_path / "a", namespace="x"))
+    for lock in locks:
+        lock.close()
+
+
+def test_the_lock_folder_follows_no_variable(monkeypatch):
+    before = _lock_folder()
+    for name in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR"):
+        monkeypatch.setenv(name, "/elsewhere")
+    assert _lock_folder() == before
+
+
+@pytest.mark.parametrize("field", ["limit_price", "stop_price"])
+def test_an_answer_with_another_price_is_not_trusted(paper, field):
+    real = paper.fake._post
+
+    def post(body):
+        answer = json.loads(real(body).content)
+        return httpx.Response(200, json=answer | {field: "150"})
+
+    paper.fake._post = post
+    with pytest.raises(BrokerError, match="not the one sent"):
+        place(paper.gateway, paper.regime, buy())
+
+
+def test_a_short_page_of_orders_is_not_the_last(paper, monkeypatch):
+    for _ in range(5):
+        paper.fake.add(status="canceled")
+    real = paper.fake._order_call
+
+    def short(request):  # nested orders counted against the limit
+        response = real(request)
+        if request.url.path == "/v2/orders":
+            return httpx.Response(200, json=response.json()[:2])
+        return response
+
+    paper.fake._order_call = short
+    assert len(paper.broker.order_history()) == 5
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"balance_asof": "2026-03-04"}, {"last_equity": None}, {"balance_asof": None}],
+)
+def test_an_entry_needs_yesterdays_equity(paper, changes):
+    paper.fake.account_changes = changes
+    assert refusals(paper.gateway, paper.regime, buy()) == {"daily_loss"}
+
+
+def test_a_recovered_order_counts_once_in_the_budget(paper):
+    paper.fake.fail("POST", "/v2/orders", b"{}", after=True)
+    with pytest.raises(BrokerError):
+        place(paper.gateway, paper.regime, buy())
+    recover_orders(paper.ledger, {"alpaca": paper.broker}, paper.clock, timedelta(0))
+    assert len(list(paper.ledger.events("order"))) == 2
+    proposal = paper.gateway.propose(buy(), "t", [paper.regime], "p")
+    checks = {c.name: c for c in paper.gateway.check(proposal).checks}
+    assert checks["order_budget"].detail.startswith("1 of")
+
+
+def test_an_order_never_found_holds_exits_and_warns_a_flatten(paper):
+    place(paper.gateway, paper.regime, buy())
+    paper.fake.fail("POST", "/v2/orders", httpx.ReadTimeout)
+    with pytest.raises(BrokerError, match="not sent again"):
+        place(paper.gateway, paper.regime, sell("4"))
+    gateway = paper.gateway
+    again = gateway.propose(sell("4"), "t", [paper.regime], "p")
+    assert "outcome is not known" in gateway.ready(again).reason
+    close = gateway.propose(flatten(), "t", [paper.regime], "p")
+    assert gateway.ready(close) is None
+    assert "outcome is not known" in gateway.confirmation_text(gateway.check(close))
+
+
+def test_the_portfolio_and_the_kill_switch_say_what_is_wrong(paper):
+    paper.fake.fills_at_once = False
+    place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    paper.fake.fill(paper.fake.orders[0], "4")
+    assert "NO STOP works for 4 of the 4 ACME" in call(paper, "get_portfolio")
+    paper.fake.on_cancel = "wait"
+    answer = call(paper, "kill_switch", reason="x")
+    assert "Kill switch is on" in answer and "is not confirmed" in answer

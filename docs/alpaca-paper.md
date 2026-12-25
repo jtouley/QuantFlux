@@ -77,6 +77,7 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 - That a stop stays `held` until its entry fills, that nested lists show replaced
   stops, and how fast fills show after an order reads as filled.
 - What `last_equity` and `balance_asof` hold on an account's first day, and that the
-  date is the last trading day's. Any other value stops the gateway.
+  date is the last trading day's. On any other value the daily-loss check fails every
+  entry; a close still goes through.
 - That IEX trades often enough in your symbols to pass your freshness limit.
 - Whether a paper fill is anything like a real one. It is not evidence of slippage.

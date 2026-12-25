@@ -574,7 +574,8 @@ uv run --locked --no-editable quantflux-exec
 The keys work on Alpaca's paper host and its price host, and the gateway can reach no
 other. It stops at the start if the account's number does not say paper. One gateway
 runs per account on a computer; a second one refuses to start. Its ledger is
-`lake/ledger/paper-<alias>/`, and the kill switch is shared with the simulator.
+`lake/ledger/paper-<alias>/`, and the kill switch is shared with the simulator. The
+lock is a file in `~/.quantflux/`.
 
 What differs from the simulator:
 
@@ -582,7 +583,8 @@ What differs from the simulator:
 - The model sees verdicts, quantities and cash, but no price, equity or percentage
   worked out from one: Alpaca's data terms keep those from an MCP server. You see
   them in the confirmation. A verdict still says a little about the price, so the
-  model may propose six orders a day in one stock, flattens aside.
+  model may propose six orders a day in one stock. Stops and market flattens do not
+  count.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
 - An attached stop works only once its entry has filled **in full**. A part fill has

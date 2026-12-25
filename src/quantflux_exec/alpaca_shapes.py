@@ -65,8 +65,9 @@ class Account(Shape):
     currency: str
     equity: Number
     cash: Number
-    last_equity: Number
-    balance_asof: date
+    # Only entries need these two. Without them the daily-loss check fails.
+    last_equity: Number | None = None
+    balance_asof: date | None = None
     maintenance_margin: AtLeastZero
     non_marginable_buying_power: Number
     account_blocked: StrictBool
@@ -94,6 +95,7 @@ class OrderStub(Shape):
     status: str
     group_id: str | None = None
     group_role: str | None = None
+    symbol: str | None = None
     side: str | None = None
     stop_price: Number | None = None
     legs: tuple["OrderStub", ...] | None = None
