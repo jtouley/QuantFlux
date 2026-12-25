@@ -21,7 +21,9 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 | `reference/patchorderbyorderid-1` | A replacement is a new order with a new ID. The adapter never replaces one; it reports one made by hand. |
 | `reference/getaccount-1` | Balances and blocks. The day-trade count and the pattern-day-trader flag are gone. The example of a paper account is numbered `PALPACA_123`. |
 | `reference/getallopenpositions` | `qty_available`: shares no open order reserves. No opening date is given. |
-| `reference/getaccountactivitiesbyactivitytype-1` | Fills, 100 a page, `page_token`. `sell_short` is a side of its own. |
+| `reference/getaccountactivities-2` | Fills and corporate actions in one list, 100 a page, `page_token`. `sell_short` is a side of its own. |
+| `docs/sse-events` (non-trade activities) | Examples of each corporate action. A split and a name change are two entries: one takes away every old share, one adds the new count. |
+| `docs/mandatory-corporate-actions` | What each action does to a holder's shares, and to resting orders. |
 | `reference/get-v2-assets-symbol_or_asset_id` | `tradable`, `fractionable`, `shortable`. `borrow_status` has taken the place of `easy_to_borrow`. |
 | `reference/legacyclock`, `reference/legacycalendar` | Whether the market is open, and which day traded last, to date `last_equity`. |
 | `reference/stocklatesttrades-1`, `docs/market-data-faq` | The last trade with its exchange time, and `u` on a trade that was cancelled or corrected. |
@@ -68,6 +70,53 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   again. All but a flatten waits until it is found, or until a reconciliation at least
   two minutes later shows that Alpaca does not hold it.
 
+## Corporate actions
+
+| Action | Documented | What the adapter does |
+| --- | --- | --- |
+| Forward and reverse split | Two entries, `SPLIT` with `FSPLIT` or `RSPLIT` | Follows it when the shares taken away are exactly what was held and the result is what Alpaca shows. Lots keep their dates and total cost. |
+| Symbol or CUSIP change | Two entries, `NC` with `SNC`, `CNC` or `SCNC` | The same. Exits and loss sales carry over to the new name. |
+| Cash dividend | Cash only; a paper account does not simulate them | Nothing: no share moves. |
+| Stock dividend | Two accounts of `qty` that disagree: the new shares, or the shares that earned it | Not followed. |
+| Spin-off, merger, reorganisation, voluntary offer, journal, transfer | Examples only, or nothing | Not followed. |
+
+Two things make this strict. The examples with a signed `qty` are for Alpaca's Broker
+API; the Trading API's own reference says `qty` is present for dividends only. And the
+paper-trading page does not say whether a paper account applies splits at all. If the
+quantity is missing, a split is simply one more action that does not add up.
+
+What is not followed stops entries, through the gate's reconciliation check, and exits.
+A flatten stays possible because its size comes from Alpaca's own position, it is sent
+as `sell_to_close`, and Alpaca refuses a sale past what it holds. It cannot open or add
+risk. The confirmation says that cost, loss and day-trade status are not known. The
+owner's `accept-position` then records a reviewed starting point.
+
+The ledger records an action once the position follows from it. If Alpaca takes one
+back, a second record says so and the first no longer counts.
+
+Resting stops: one page says forward splits adjust sell stops and reverse splits cancel
+all good-till-cancelled orders. Another says that orders of a group, which an attached
+stop is, are neither adjusted nor cancelled. So nothing is assumed: the warning counts
+the shares a working stop covers, and reconciliation reports a stop that is not as sent.
+
+## An entry that fills in part
+
+No documented order closes the gap. An `oto` order must be `day` or `gtc`, so it cannot
+be fill-or-kill, and its stop sleeps until the entry has filled in full. What is done
+instead, in this order: wait 15 seconds; cancel the rest; go on only once the order
+reads `canceled`, after which nothing more of it can fill; read the fills; send a stop
+for exactly what filled. It cannot oversell: the attached stop went with the entry, the
+count is final, the sale is `sell_to_close`, and Alpaca must show that many shares free.
+It is sent only while nothing in that stock has been sold or split since the entry
+filled, because after that nobody can say whose shares are left, or at what price. Its
+ID follows from the entry's, and another is sent only once the last is known to have
+ended. It passes the gate, and is sent only if the text the person confirmed contained
+the sentence about it.
+
+The gap is then the seconds this takes. It is longer when the gateway stops in between
+(it finishes the job when it starts again), when a cancel is not confirmed, or when the
+gate refuses the stop.
+
 ## Only a real account can prove
 
 - That a paper account's number starts with `PA` and its key ID with `PK`. The first
@@ -81,4 +130,6 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   date is the last trading day's. On any other value the daily-loss check fails every
   entry; a close still goes through.
 - That IEX trades often enough in your symbols to pass your freshness limit.
+- Whether a paper account applies splits and name changes, and with which entries.
+- Whether Alpaca takes the follow-up stop the moment the entry reads `canceled`.
 - Whether a paper fill is anything like a real one. It is not evidence of slippage.

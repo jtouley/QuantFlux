@@ -18,7 +18,12 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from quantflux_research.backtest import Costs, Targets
-from quantflux_research.features import Bar, Bars
+from quantflux_research.features import Bars
+
+# What each trade costs besides the strategy's own slippage. Flat, because the spread in
+# the price table is an estimate from daily highs and lows, not one anyone paid, and a
+# paper account fills near the last trade.
+HALF_SPREAD_BPS = 5
 
 
 @dataclass(frozen=True)
@@ -46,12 +51,9 @@ class _Book:
     def worth(self) -> float:
         return self.cash + sum(item.value for item in self.held.values())
 
-    def _rate(self, bar: Bar) -> float:
-        spread = bar.half_spread_bps
-        spread = self.costs.default_half_spread_bps if spread is None else spread
-        if spread is None:
-            raise ValueError("A stock has no spread and no default: costs unmodelled")
-        return (spread + self.costs.slippage_bps) / 10_000
+    @property
+    def _rate(self) -> float:
+        return (HALF_SPREAD_BPS + self.costs.slippage_bps) / 10_000
 
     def mark(self, day: date) -> None:
         for symbol, item in self.held.items():
@@ -65,14 +67,14 @@ class _Book:
         bar = self.bars.on(symbol, day)
         if bar is not None and symbol in self.held:
             value = self.held.pop(symbol).value
-            self.cash += value * at * (1 - self._rate(bar))
+            self.cash += value * at * (1 - self._rate)
 
     def buy(self, symbol: str, day: date, amount: float) -> None:
         bar = self.bars.on(symbol, day)
         amount = min(amount, self.cash)
         if bar is not None and symbol not in self.held and amount > 1e-9:
             self.cash -= amount
-            self.held[symbol] = _Held(amount / (1 + self._rate(bar)), bar.close)
+            self.held[symbol] = _Held(amount / (1 + self._rate), bar.close)
 
 
 def _trade(book: _Book, day: date, wanted: Mapping[str, float], locked: bool) -> None:

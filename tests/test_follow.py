@@ -197,7 +197,7 @@ def test_it_buys_at_the_next_close_and_does_not_trim() -> None:
     found, held = returns(
         {"A": [1, 1, 2, 2, 2], "B": [1, 1, 1, 1, 2]}, {DAYS[0]: both, DAYS[2]: both}
     )
-    cost = 1 / 1.0005
+    cost = 1 / 1.001
     assert found[0] == pytest.approx(cost - 1)
     assert found[1] == pytest.approx(0.5)  # A doubled, and is kept whole after it
     assert found[3] == pytest.approx(1 / 3)
@@ -208,7 +208,7 @@ def test_a_stop_and_a_lock_are_taken_over() -> None:
     prices = {"A": [1, 1, 0.5, 1, 1]}
     facts = Facts(stopped={DAYS[2]: {"A": 1.8}})
     found, held = returns(prices, {DAYS[0]: {"A": 1.0}}, facts)
-    assert found[1] == pytest.approx(0.9 * 0.9995 - 1)
+    assert found[1] == pytest.approx(0.9 * 0.999 - 1)
     assert found[2:] == [0, 0] and held == 1
     late, held = returns(
         prices, {DAYS[0]: {"A": 1.0}}, Facts(locked={DAYS[1], DAYS[2]})

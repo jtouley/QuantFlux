@@ -14,33 +14,36 @@ through:
 The backtest here is `held`: the one this gateway could have run, with the account's own
 stop-outs and the days the gate's loss limits kept entries out.
 
-Calibration (2026-12-25). Seven price signals, 3 to 20 stocks at a time, weekly and
-monthly, each on 60 stocks drawn at random from the 300 most traded, in 43 windows of 40
-days: 2,256 cases. The windows overlap, so there are about nine separate stretches and
-not 43. A simulated person followed each through the gateway's rules: whole shares, no
-trimming, ten entries a day, a 10% stop set off by the day's low, loss limits of 2% and
-10%, fills at the day's average price. Share that passes both rules:
+Calibration (2026-12-25), on daily bars from December 2024 to December 2026. Seven price
+signals, 3 to 20 stocks at a time, weekly and monthly, each on 60 stocks drawn at random
+from the 300 most traded, in 43 windows of 40 days: 2,256 cases. The windows overlap, so
+there are about nine separate stretches and not 43. Left out: three stocks with false
+jumps in the price table, and 26 that came back after over ten days without one.
+The backtest pays 10 bps a trade, the simulated person 2. That person followed each
+signal through the gateway's rules: whole shares, no trimming, ten entries a day, a 10%
+stop set off by the day's low, loss limits of 2% and 10%, fills at the day's average
+price, splits followed with their stop. Share that passes both rules:
 
     threshold                         30%   40%   50%   60%
-    follows it                        82%   91%   95%   97%
-    follows it, bought at the close   87%   93%   95%   96%
-    follows it, bought at the open    49%   65%   75%   82%
-    follows it, $10,000 account       58%   76%   87%   92%
-    follows it, 5% stops              69%   82%   88%   92%
-    80% invested                      42%   78%   90%   94%
-    60% invested                       0%    1%   29%   69%
+    follows it                        88%   94%   97%   97%
+    follows it, bought at the close   91%   95%   97%   97%
+    follows it, bought at the open    52%   68%   79%   85%
+    follows it, $10,000 account       63%   79%   88%   93%
+    follows it, 5% stops              74%   83%   89%   93%
+    80% invested                      54%   84%   93%   96%
+    60% invested                       0%    1%   33%   72%
     40% invested                       0%    0%    0%    0%
     in cash, or left after 10 days     0%    0%    0%    0%
     another signal, or random picks    0%    0%    0%    0%
-    a week all in the worst stock      0%    1%    2%    3%
-    a week all in a poor stock         4%    9%   16%   22%
+    a week all in the worst stock      1%    2%    3%    4%
+    a week all in a poor stock         4%   10%   16%   22%
 
-The 60% account decides the threshold: 45% would let 7% of those through. In the worst
-stretch 76% of the followers passed. Rule 1 alone passes 99% of the followers and 74% of
-the accounts in cash, so rule 2 decides nearly every case. Against the plain backtester,
-which trims to equal weights and never stops out, 43% of the followers passed at 40%,
-and no threshold told them from a 60% account. One follower in ten could not be judged,
-because the backtest held something on under half of the days.
+The 60% account decides the threshold: 45% would let 8% of those through. In the worst
+stretch 82% of the followers passed. Rule 1 alone passes nearly all the followers and
+73% of the accounts in cash, so rule 2 decides nearly every case. Against the plain
+backtester, which trims to equal weights and never stops out, 43% of the followers
+passed at 40%, and no threshold told them from a 60% account. One follower in ten could
+not be judged, because the backtest held something on under half of the days.
 
 Both intervals are the backtester's own: circular blocks of 21 days, 1,000 draws. A
 day whose close was not recorded is not skipped. The two are compared across it, so a
@@ -50,6 +53,7 @@ bad day cannot go missing.
 import math
 import random
 from collections.abc import Callable, Mapping, Set
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -71,6 +75,7 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.build import latest_build
 from quantflux_research.calendar import sessions
+from quantflux_research.features import Bars
 from quantflux_research.held import Facts, held_returns
 
 # The share of an idle account's tracking error that still counts as following. Set by
@@ -142,29 +147,67 @@ def _size(values: list[float]) -> float:
     return math.sqrt(sum(value**2 for value in values) / len(values))
 
 
-def _facts(lake: Path, evidence: Evidence) -> Facts:
-    """The account's stop fills as shares of that day's traded close, and its locks."""
-    fills = {
-        (new_york_day(trade.filled_at), trade.instrument): float(trade.price)
-        for trade in evidence.stopped
-    }
-    if not fills:
-        return Facts(locked=evidence.locked)
+Raw = Mapping[tuple[date, str], float]
+
+
+def _raw_closes(lake: Path, symbols: Set[str]) -> Raw:
+    """Every traded close of some stocks, as it was on the day."""
     found = latest_build(lake)
     if found is None:
         raise ValueError("No warehouse has been built; run quantflux-build")
     with duckdb.connect(str(found[1]), read_only=True) as connection:
         rows = connection.execute(
             "SELECT day, symbol, raw_close FROM marts.fct_daily_bars "
-            "WHERE list_contains(?, symbol) AND list_contains(?, day)",
-            [sorted({s for _, s in fills}), sorted({d for d, _ in fills})],
+            "WHERE list_contains(?, symbol) AND raw_close > 0",
+            [sorted(symbols)],
         ).fetchall()
-    closes = {(day, symbol): float(close) for day, symbol, close in rows if close}
+    return {(day, symbol): float(close) for day, symbol, close in rows}
+
+
+def _first_names(evidence: Evidence) -> dict[str, str]:
+    """The name each renamed stock had when the account first met it."""
+    first: dict[str, str] = {}
+    for change in evidence.changes:
+        old, new = change.from_instrument, change.to_instrument
+        if change.kind == "name_change" and old != new:
+            first[new] = first.get(old, old)
+    return first
+
+
+def _facts(evidence: Evidence, raw: Raw, first: Mapping[str, str]) -> Facts:
+    """The account's stop fills as shares of that day's traded close, and its locks."""
     shares: dict[date, dict[str, float]] = {}
-    for (day, symbol), price in fills.items():
-        if (day, symbol) in closes:
-            shares.setdefault(day, {})[symbol] = price / closes[day, symbol]
+    for trade in evidence.stopped:
+        day, symbol = new_york_day(trade.filled_at), trade.instrument
+        if (day, symbol) not in raw:
+            raise ValueError(f"The close of a stock stopped out on {day} is missing")
+        share = float(trade.price) / raw[day, symbol]
+        shares.setdefault(day, {})[first.get(symbol, symbol)] = share
     return Facts(stopped=shares, locked=evidence.locked)
+
+
+def _joined(bars: Bars, evidence: Evidence, raw: Raw) -> Bars:
+    """The bars of a renamed stock go on under its first name.
+
+    An index starts afresh under a new ticker, so its level is carried over by the
+    traded closes on either side of the change, which moves no price by itself.
+    """
+    series = {name: bars.upto(name, date.max) for name in bars.symbols()}
+    first = _first_names(evidence)
+    for change in evidence.changes:
+        new, day = change.to_instrument, new_york_day(change.at)
+        if new not in first or change.from_instrument == new:
+            continue
+        name = first[new]
+        before = [bar for bar in series.get(name, ()) if bar.day < day]
+        after = [bar for bar in bars.upto(new, date.max) if bar.day >= day]
+        if not before or not after:
+            continue  # what is missing is named where the prices are checked
+        old, now = before[-1], after[0]
+        level = old.close / raw[old.day, change.from_instrument]
+        scale = level * raw[now.day, new] / now.close
+        series[name] = before + [replace(b, close=b.close * scale) for b in after]
+    return Bars(series)
 
 
 def _calendar(
@@ -200,9 +243,13 @@ def compare(
     two cannot be compared.
     """
     start, last = min(closes), max(closes)
-    traded = {trade.instrument for trade in evidence.trades}
-    symbols = strategy.universe | {strategy.research.benchmark} | traded
-    tester = Backtester(lake, strategy, sha, load_bars(lake, set(symbols)))
+    first = _first_names(evidence)
+    names = {trade.instrument for trade in evidence.trades} | first.keys()
+    traded = {first.get(name, name) for name in names}
+    raw = _raw_closes(lake, names | traded)
+    symbols = strategy.universe | {strategy.research.benchmark} | names | traded
+    bars = _joined(load_bars(lake, set(symbols)), evidence, raw)
+    tester = Backtester(lake, strategy, sha, bars)
     calendar = _calendar(tester, start, last, traded)
     known = [day for day in sorted(closes) if day <= calendar[-1]]
     if len(known) < 2:
@@ -213,7 +260,7 @@ def compare(
         costs = strategy.research.costs
         return held_returns(tester.bars, calendar, targets, decisions, costs, facts)
 
-    returns, held = run(_facts(lake, evidence))
+    returns, held = run(_facts(evidence, raw, first))
     made = dict(zip(calendar[1:], returns, strict=True))
     ours, theirs = [], []
     for before, after in zip(known, known[1:], strict=False):

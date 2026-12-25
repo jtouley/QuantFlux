@@ -26,6 +26,7 @@ KINDS = frozenset(
         "intent",
         "order",
         "fill",
+        "adjustment",
         "cancel",
         "kill_switch",
         "equity_mark",

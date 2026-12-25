@@ -40,6 +40,10 @@ def buy(weeks: Weeks, share: str = "0.98", **fields) -> None:
     weeks.buy(quantity(weeks, share), attached_stop=stop, **fields)
 
 
+def more(weeks: Weeks) -> None:
+    weeks.buy(1, attached_stop=Decimal(50))
+
+
 def sell_all(weeks: Weeks) -> None:
     order = flatten(str(weeks.fake._held("ACME")))
     assert place(weeks.gateway, weeks.regime, order).placed
@@ -180,7 +184,7 @@ def test_an_order_the_broker_refused_needs_its_chain(tmp_path, monkeypatch) -> N
     def refused(weeks: Weeks) -> None:
         weeks.fake.fail("POST", "/v2/orders", 422)
         with pytest.raises(AssertionError, match="Alpaca refused"):
-            weeks.buy(1)
+            weeks.buy(1, attached_stop=Decimal(50))
 
     go(tmp_path, monkeypatch, on(20, refused))
     write_prices(tmp_path)
@@ -190,7 +194,7 @@ def test_an_order_the_broker_refused_needs_its_chain(tmp_path, monkeypatch) -> N
 
 
 def test_a_start_that_is_gone_waits(tmp_path, monkeypatch) -> None:
-    go(tmp_path, monkeypatch, on(20, lambda weeks: (weeks.start(), weeks.buy(1))))
+    go(tmp_path, monkeypatch, on(20, lambda weeks: (weeks.start(), more(weeks))))
     write_prices(tmp_path)
     passes(tmp_path)
     files(tmp_path, "start")[-1].unlink()
@@ -241,7 +245,7 @@ def test_only_the_gates_own_lock_days_are_taken_over(tmp_path, monkeypatch) -> N
 def test_the_gate_marks_its_own_stop(tmp_path, monkeypatch) -> None:
     """A request that borrows the gate's words is still a request."""
     weeks = Weeks(tmp_path, monkeypatch)
-    weeks.gateway.kill_answer("Drawdown limit reached: x")
+    weeks.gateway.switch_on("Drawdown limit reached: x")
     weeks.gateway.kill("Drawdown limit reached: x", by="gate")
     marks = [event["payload"]["by"] for event in weeks.ledger.events("kill_switch")]
     assert marks == ["request", "gate"]
@@ -287,14 +291,15 @@ def test_a_flatten_that_waits_for_the_open(tmp_path, monkeypatch) -> None:
     passes(tmp_path)
 
 
-def test_a_part_fill_dealt_with_as_the_readme_says(tmp_path, monkeypatch) -> None:
+def test_a_part_fill_without_its_stop_and_flattened(tmp_path, monkeypatch) -> None:
+    """The gateway stopped before it could send the stop, and the owner flattens."""
+
     def part(weeks: Weeks) -> None:
-        weeks.fake.fills_at_once = False
+        weeks.leave_entries_open()
+        weeks.fake.part = "400"
         buy(weeks)
-        entry = weeks.fake.orders[0]
-        weeks.fake.fill(entry, "400")
-        weeks.gateway.cancel_answer(entry["id"])
-        weeks.fake.fills_at_once = True
+        weeks.gateway.cancel(weeks.fake.orders[0]["id"])
+        weeks.fake.part = None
         sell_all(weeks)
         weeks.clock.now += timedelta(minutes=11)
         buy(weeks)

@@ -10,6 +10,11 @@ is held to the same chain, by its proposal: a proposal of this strategy, a check
 person saw that passed, that person's answer to the prompt, a second passed check
 after it, and only then the mark that it was sent. One proposal covers one order.
 
+One order has another chain: the stop for the part of an entry that filled, which goes
+out without a second prompt (`_Chain._follow_gap`). It has to be exactly the stop its
+entry carried, for exactly what filled, and lead back to a person's answer to a prompt
+that said so.
+
 Its texts are ours. They name order IDs and dates, never what a broker or a model
 wrote.
 """
@@ -23,12 +28,15 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime
 
+from quantflux_exec.history import LedgerAdjustment, recorded_adjustments
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import EXCHANGE_TIME, Finite, Frozen, Order
 from quantflux_exec.reconcile import unsettled
 
 # The one answer that comes from a person.
 BY_A_PERSON = "elicitation"
+# The one that follows from it: the entry's own prompt said a stop would be sent.
+WITH_THE_ENTRY = "agreed_with_entry"
 # Money that no fill explains, as a share of the opening cash. Paper trading has no
 # fees, dividends or interest, so more than this is a transfer, a reset or a trade the
 # ledger does not hold.
@@ -36,6 +44,7 @@ UNEXPLAINED_SHARE = Decimal("0.001")
 # A fill this near to a reading may be in it or not.
 READING_SLACK = timedelta(minutes=2)
 LOSS_CHECKS = frozenset({"daily_loss", "drawdown", "stoploss_guard"})
+CENT = Decimal("0.01")
 UNREADABLE = (ArithmeticError, AttributeError, KeyError, TypeError, ValueError)
 
 
@@ -53,6 +62,8 @@ class Reading(Frozen):
     held: dict[str, Finite]
     # None when nobody looked.
     without_stop: dict[str, Finite] | None
+    # Positions that do not follow from the fills, and what is not known of each.
+    unexplained: dict[str, str]
 
 
 class Trade(Frozen):
@@ -73,6 +84,7 @@ class Start(Frozen):
     limits: str
     strategies: dict[str, str]
     code: str
+    follow_up: str
 
 
 class Evidence(Frozen):
@@ -92,6 +104,8 @@ class Evidence(Frozen):
     notes: tuple[str, ...]
     lowest_cash: Decimal | None
     trades: tuple[Trade, ...]
+    # Splits, name changes and positions the owner accepted, as they stand.
+    changes: tuple[LedgerAdjustment, ...]
     # Fills of the stops that entries carried.
     stopped: tuple[Trade, ...]
     # Days the gate refused an entry for a loss limit, or had stopped all entries for
@@ -170,14 +184,16 @@ def _start(event: dict[str, Any]) -> Start:
         limits=payload["limits"]["sha256"],
         strategies={k: v["sha256"] for k, v in payload["strategies"].items()},
         code=payload["code_sha256"],
+        follow_up=payload["follow_up"],
     )
 
 
 class _Chain:
     """Answers, for one proposal, what is missing between it and the broker."""
 
-    def __init__(self, reader: _Reader, strategy: str) -> None:
+    def __init__(self, reader: _Reader, strategy: str, starts: Iterable[Start]) -> None:
         self.strategy = strategy
+        self.sentences = {start.id: start.follow_up for start in starts}
         self.proposals = {event["id"]: event for event in reader.events("proposal")}
         self.intents = {event["id"]: event for event in reader.events("intent")}
         self.checks = self._by_proposal(reader.events("check"))
@@ -189,6 +205,11 @@ class _Chain:
         for event in events:
             found.setdefault(event["payload"].get("proposal_id"), []).append(event)
         return found
+
+    def follows(self, proposal_id: str | None) -> str | None:
+        """The entry whose filled part an order guards, by proposal."""
+        proposal = self.proposals.get(proposal_id)
+        return None if proposal is None else proposal["payload"].get("follows")
 
     def order(self, proposal_id: str) -> Order | None:
         try:
@@ -212,11 +233,23 @@ class _Chain:
             return "no proposal"
         if order.strategy_id != self.strategy:
             return "a proposal of another strategy"
+        sent = self._sent(proposal_id)
+        if sent is None:
+            return "no mark that the gateway sent it"
+        answers = self._by_a_person(proposal_id, sent)
+        if not answers:
+            return "no person's confirmation before it was sent"
+        return self._check_gap(proposal_id, answers[-1], sent, records)
+
+    def _sent(self, proposal_id: str) -> datetime | None:
         intent = self.intents.get(proposal_id)
         if intent is None or intent["payload"].get("proposal_id") != proposal_id:
-            return "no mark that the gateway sent it"
-        sent = _at(intent)
-        answers = [
+            return None
+        return _at(intent)
+
+    def _by_a_person(self, proposal_id: str, sent: datetime) -> list[dict[str, Any]]:
+        """Every yes a person gave to a prompt they were shown, before the send."""
+        return [
             answer
             for answer in self.answers.get(proposal_id, [])
             if answer["payload"].get("confirmed") is True
@@ -224,9 +257,55 @@ class _Chain:
             and answer["payload"].get("shown")
             and _at(answer) <= sent
         ]
-        if not answers:
-            return "no person's confirmation before it was sent"
-        return self._check_gap(proposal_id, answers[-1], sent, records)
+
+    def follow_gap(
+        self, proposal_id: str, records: Iterable[dict[str, Any]], filled: Decimal
+    ) -> str | None:
+        """What is missing between a follow-up stop and the prompt that promised it.
+
+        The entry's own chain is judged apart. `filled` is what the entry bought.
+        """
+        entry_id = self.follows(proposal_id)
+        stop, entry = self.order(proposal_id), self.order(entry_id)
+        if stop is None or entry is None or self.follows(entry_id) is not None:
+            return "a stop that follows no entry"
+        if not _is_the_stop_of(stop, entry, filled):
+            return "a stop that is not the one its entry carried, for what filled"
+        sent, entered = self._sent(proposal_id), self._sent(entry_id)
+        if sent is None or entered is None:
+            return "no mark that the gateway sent it"
+        promised = {a["id"]: a for a in self._by_a_person(entry_id, entered)}
+        for answer in reversed(self.answers.get(proposal_id, [])):
+            said = answer["payload"]
+            agreed = promised.get(said.get("agreed_in"))
+            if (
+                said.get("confirmed") is True
+                and said.get("method") == WITH_THE_ENTRY
+                and agreed is not None
+                and _at(agreed) <= _at(answer) <= sent
+            ):
+                break
+        else:
+            return "no person's agreement to a stop that follows"
+        checks = self.checks.get(proposal_id, [])
+        seen = [check for check in checks if check["id"] == said.get("check_id")]
+        if not seen or not self._passed(seen[0]) or _at(seen[0]) > _at(answer):
+            return "no passed check behind it"
+        sentence = self.sentences.get(seen[0]["payload"].get("start"))
+        if not sentence or sentence not in agreed["payload"]["shown"]:
+            return "a prompt that did not say a stop would follow"
+        ours = {"check_id": seen[0]["id"], "confirmation_id": answer["id"]}
+        return self._named_otherwise(ours | {"follows": entry_id}, records)
+
+    @staticmethod
+    def _named_otherwise(
+        ours: dict[str, Any], records: Iterable[dict[str, Any]]
+    ) -> str | None:
+        for record in records:
+            for name, event_id in ours.items():
+                if record.get(name, event_id) != event_id:
+                    return "a record that names another check or confirmation"
+        return None
 
     def _check_gap(
         self,
@@ -243,24 +322,46 @@ class _Chain:
         if not last or not self._passed(last[-1]):
             return "no passed check between the confirmation and the send"
         ours = {"check_id": last[-1]["id"], "confirmation_id": answer["id"]}
-        for record in records:
-            for name, event_id in ours.items():
-                if record.get(name, event_id) != event_id:
-                    return "a record that names another check or confirmation"
-        return None
+        return self._named_otherwise(ours | {"follows": None}, records)
+
+
+def _is_the_stop_of(stop: Order, entry: Order, filled: Decimal) -> bool:
+    """Whether an order is the stop an entry carried, for the part that filled."""
+    if entry.purpose != "entry" or entry.attached_stop is None or filled == 0:
+        return False
+    (leg,) = entry.legs
+    side = "sell" if leg.side == "buy" else "buy"
+    expected = {
+        "legs": (leg.model_copy(update={"side": side, "effect": "close"}),),
+        "quantity": abs(filled),
+        "order_type": "stop",
+        "limit_price": None,
+        "stop_price": entry.attached_stop,
+        "purpose": "exit",
+        "attached_stop": None,
+    }
+    return stop == entry.model_copy(update=expected)
 
 
 class _Orders:
     """Every order the ledger or the broker knows, and the proposal it came from."""
 
-    def __init__(self, reader: _Reader, chain: _Chain) -> None:
+    def __init__(
+        self, reader: _Reader, chain: _Chain, changes: Iterable[LedgerAdjustment]
+    ) -> None:
         self.chain = chain
+        self.changes = [change for change in changes if change.kind != "review"]
         self.records = [event["payload"] for event in reader.events("order")]
         self.runs = reader.parsed("reconciliation", self._run)
         self.fills: dict[str, Trade] = {}
         for fill_id, trade in reader.parsed("fill", _trade):
             self.fills.setdefault(fill_id, trade)
-        self.stops = {item.get("stop_order_id") for item in self.records} - {None}
+        self.stops = {item.get("stop_order_id") for item in self.records} | {
+            item.get("broker_order_id")
+            for item in self.records
+            if chain.follows(item.get("proposal_id"))
+        }
+        self.stops.discard(None)
         # Stops the gateway cancelled itself to send a flatten.
         self.stood_down = {
             stop for item in self.records for stop in item.get("stops_cancelled", ())
@@ -307,9 +408,20 @@ class _Orders:
 
     def _chain_gap(self, proposal_id: str, records: list[dict]) -> str | None:
         try:
-            return self.chain.gap(proposal_id, records)
+            entry_id = self.chain.follows(proposal_id)
+            if entry_id is None:
+                return self.chain.gap(proposal_id, records)
+            filled = self._filled(self.entry_ids.get(entry_id, ()))
+            return self.chain.follow_gap(proposal_id, records, filled)
         except UNREADABLE:
             return "a record that cannot be read"
+
+    def _filled(self, order_ids: Iterable[str]) -> Decimal:
+        wanted = set(order_ids)
+        fills = self.fills.values()
+        return sum(
+            (t.quantity for t in fills if t.broker_order_id in wanted), Decimal(0)
+        )
 
     def unsent_gaps(self) -> list[str]:
         """Sends that left no order at the broker. A refusal does not excuse one."""
@@ -330,7 +442,7 @@ class _Orders:
         found = {}
         for at, _, findings in self.runs:
             for item in findings:
-                if self._explained(item):
+                if self._explained(item) or self._followed(item, at):
                     continue
                 text = f"order {item['broker_order_id']}: {self._words(item)}"
                 found.setdefault(text, new_york_day(at))
@@ -350,6 +462,37 @@ class _Orders:
             return item["what"].removeprefix("fill ") in self.fills
         return item["broker_order_id"] in self.proposal_of
 
+    def _followed(self, item: dict[str, str], seen: datetime) -> bool:
+        """Whether a split or a name change that was followed accounts for it.
+
+        Alpaca may carry an order over to the new shares, or end it. The size and the
+        price then have to be the confirmed ones, carried over exactly.
+        """
+        order_id = item["broker_order_id"]
+        proposal_id = self.proposal_of.get(order_id)
+        order = self.chain.order(proposal_id)
+        if order is None or item["kind"] == "missing_at_broker":
+            return False
+        sent = _at(self.chain.proposals[proposal_id])
+        name, ratio, changed = order.underlying, Decimal(1), False
+        for change in self.changes:
+            if sent < change.at <= seen and change.from_instrument == name:
+                name, changed = change.to_instrument, True
+                ratio *= change.added / change.removed
+        if not changed:
+            return False
+        if item["what"] == "resting":
+            # Whether its shares are left without a stop shows in the readings.
+            return item["ledger"] == "open" and order_id in self.stops
+        if item["what"] in ("limit_price", "stop_price"):
+            carried = Decimal(item["ledger"]) / ratio
+            return abs(Decimal(item["at_broker"]) - carried) <= CENT
+        if item["what"] in ("ordered", "filled"):
+            ours, theirs = json.loads(item["ledger"]), json.loads(item["at_broker"])
+            carried = {name: Decimal(size) * ratio for size in ours.values()}
+            return carried == {key: Decimal(size) for key, size in theirs.items()}
+        return False
+
     def _never_woke(self, item: dict[str, str]) -> bool:
         """Whether this is the stop of an entry that filled in part and no further.
 
@@ -365,11 +508,7 @@ class _Orders:
         ]
         if order is None or not parents:
             return False
-        filled = sum(
-            trade.quantity
-            for trade in self.fills.values()
-            if trade.broker_order_id == parents[0]
-        )
+        filled = self._filled(parents[:1])
         confirmed = {order.underlying: f"{-order.quantity.normalize():f}"}
         whole = json.loads(item["at_broker"]) == confirmed
         return whole and 0 < filled < order.quantity
@@ -427,12 +566,32 @@ def _money(
     return texts, min(lowest, *(r.cash for r in readings))
 
 
-def _bare(readings: Iterable[Reading], by: str) -> list[str]:
+def _settling(
+    readings: Iterable[Reading], changes: Iterable[LedgerAdjustment]
+) -> set[tuple[str, date]]:
+    """The first day looked at after each split or name change, by instrument.
+
+    Alpaca can end a stop or leave it at its old size then, and nobody can act before
+    having seen it. From the next day on, bare shares are the owner's doing.
+    """
+    readings, found = list(readings), set()
+    for change in changes:
+        after = [r.day for r in readings if r.by == "reconcile" and r.at >= change.at]
+        if after and change.kind != "review":
+            found.add((change.to_instrument, min(after)))
+    return found
+
+
+def _bare(
+    readings: Iterable[Reading], by: str, settling: set[tuple[str, date]]
+) -> list[str]:
     found = []
     for reading in readings:
         if reading.by != by:
             continue
         for key, quantity in (reading.without_stop or {}).items():
+            if (key, reading.day) in settling:
+                continue
             text = f"{reading.day}: {quantity:f} {key} held without the stop it carried"
             found.append(text)
     return list(dict.fromkeys(found))
@@ -514,7 +673,43 @@ def _lost_files(reader: _Reader, chain: _Chain, starts: Iterable[Start]) -> list
     ]
 
 
-def _notes(orders: _Orders, readings: tuple[Reading, ...]) -> list[str]:
+def _changes(reader: _Reader) -> tuple[LedgerAdjustment, ...]:
+    reader.events("adjustment")
+    try:
+        return recorded_adjustments(reader.ledger)
+    except (OSError, *UNREADABLE):
+        reader.unreadable.add("adjustment")
+        return ()
+
+
+def _told(change: LedgerAdjustment) -> str:
+    day, name = new_york_day(change.at), change.from_instrument
+    if change.kind == "review":
+        return (
+            f"{day}: you accepted {change.added:f} {name} as Alpaca showed it, which "
+            "its fills do not explain. Nothing here can check it"
+        )
+    what = change.kind.replace("_", " ")
+    return (
+        f"{day}: a {what} of {change.removed:f} {name} into {change.added:f} "
+        f"{change.to_instrument} was followed"
+    )
+
+
+def _open_questions(readings: tuple[Reading, ...]) -> list[str]:
+    """Positions nobody can follow, as the last daily run left them."""
+    daily = [reading for reading in readings if reading.by == "reconcile"]
+    return [
+        f"the position in {name} does not follow from its fills: accept it or close it"
+        for name in sorted(daily[-1].unexplained if daily else ())
+    ]
+
+
+def _notes(
+    orders: _Orders,
+    readings: tuple[Reading, ...],
+    changes: Iterable[LedgerAdjustment],
+) -> list[str]:
     looks = [reading.at for reading in readings if reading.by == "reconcile"]
     runs = [at for at, _, _ in orders.runs]
     blind = [
@@ -522,7 +717,9 @@ def _notes(orders: _Orders, readings: tuple[Reading, ...]) -> list[str]:
         for at, after in zip(runs, [*runs[1:], None], strict=False)
         if not any(at <= look and (after is None or look < after) for look in looks)
     ]
-    found = [f"{text} (seen between two runs)" for text in _bare(readings, "gateway")]
+    found = [_told(change) for change in changes]
+    seen = _bare(readings, "gateway", set())
+    found += [f"{text} (seen between two runs)" for text in seen]
     if blind:
         found.append(f"{len(blind)} reconciliations have no reading, first {blind[0]}")
     return found
@@ -531,25 +728,26 @@ def _notes(orders: _Orders, readings: tuple[Reading, ...]) -> list[str]:
 def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
     """Everything the ledger says about one strategy on one paper account."""
     reader = _Reader(ledger, now)
-    chain = _Chain(reader, strategy)
-    orders = _Orders(reader, chain)
+    starts = reader.parsed("start", _start)
+    changes = _changes(reader)
+    chain = _Chain(reader, strategy, starts)
+    orders = _Orders(reader, chain, changes)
     trades = tuple(sorted(orders.fills.values(), key=lambda trade: trade.filled_at))
     readings = reader.parsed("reading", _reading)
-    starts = reader.parsed("start", _start)
 
     known = orders.known()
     gaps = {order_id: orders.gap(order_id) for order_id in known}
     failures = [f"order {key}: {gap}" for key, gap in gaps.items() if gap]
     failures += orders.unsent_gaps() + orders.differences()
     money, lowest = _money(readings, trades)
-    failures += money + _bare(readings, "reconcile")
+    failures += money + _bare(readings, "reconcile", _settling(readings, changes))
 
     sent = [_at(event) for event in chain.intents.values()]
     last = max((at for at, _, _ in orders.runs), default=None)
     missing = _unsettled(ledger, reader) + _unreconciled(reader, trades, last)
     if trades and (not readings or trades[0].filled_at < readings[0].at):
         missing.append("there is no reading from before the first fill")
-    missing += _lost_files(reader, chain, starts)
+    missing += _lost_files(reader, chain, starts) + _open_questions(readings)
     kills = sum(e["payload"].get("on") is True for e in reader.events("kill_switch"))
     missing += [f"{name} cannot be read" for name in sorted(reader.unreadable)]
 
@@ -574,9 +772,10 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
         lost=len(lost),
         found=len(lost & orders.entry_ids.keys()),
         kills=kills,
-        notes=tuple(_notes(orders, readings)),
+        notes=tuple(_notes(orders, readings, changes)),
         lowest_cash=lowest,
         trades=trades,
+        changes=changes,
         stopped=tuple(t for t in trades if t.broker_order_id in orders.stops),
         locked=_locked(reader, chain),
         readings=readings,

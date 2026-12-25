@@ -15,11 +15,11 @@ another process, compares our ledger with something we did not write into it.
 
 import json
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import AwareDatetime
@@ -84,6 +84,37 @@ class BrokerOrder(Frozen):
     stops_cancelled: tuple[str, ...] = ()
 
 
+class Adjustment(Frozen):
+    """A change to a position that no order made.
+
+    A split or a name change, as the broker posted it and only once it added up. Or a
+    review: the owner has looked at a position nobody could follow and accepted what
+    the broker shows as the new starting point.
+    """
+
+    adjustment_id: str
+    kind: Literal["split", "name_change", "review"]
+    from_instrument: str
+    to_instrument: str
+    # Shares held before it and after it.
+    removed: Decimal
+    added: Decimal
+    # It comes before every fill from this time on.
+    at: AwareDatetime
+    # What the broker says a reviewed position cost. None for the other kinds.
+    cost_basis: Decimal | None = None
+
+
+def timeline(fills: Iterable[Any], changes: Iterable[Any]) -> Iterator[Any]:
+    """Fills in the order given, with each change before the first fill after it."""
+    waiting = sorted(changes, key=lambda change: change.at)
+    for fill in fills:
+        while waiting and waiting[0].at <= fill.filled_at:
+            yield waiting.pop(0)
+        yield fill
+    yield from waiting
+
+
 class OrderRecord(Frozen):
     """One order as the broker remembers it, whoever placed it."""
 
@@ -141,6 +172,9 @@ class Book(Frozen):
     day_start_equity: Decimal
     maintenance_requirement: Decimal
     positions: tuple[Position, ...]
+    # Positions that do not follow from the account's fills, and what is not known of
+    # each. Entries wait for the owner; a flatten may go on, and says so.
+    unexplained: dict[str, str] = {}
 
 
 class OrderHistory(Protocol):
@@ -163,6 +197,23 @@ class Broker(OrderHistory, Protocol):
     simulated: bool
     # Whether the terms its prices come under let a model read them.
     prices_to_model: bool
+    # What the person agrees to with an entry that carries a stop, when part of it may
+    # fill with no stop at work: a fixed sentence, among its terms. None when a broker
+    # guards each share as it fills.
+    follow_up: str | None
+
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
+        """Splits and name changes behind the positions, oldest first.
+
+        With them the instruments whose position does not follow yet, of which nothing
+        can be said either way.
+        """
+        ...
+
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        """Take the kill switch to look at right before an entry is sent, and while
+        one is waited for."""
+        ...
 
     def refusal(self, order: Order) -> str | None:
         """Why this broker can never take such an order, or None. Reads nothing."""
@@ -249,6 +300,7 @@ class SimBroker:
 
     simulated = True
     prices_to_model = True
+    follow_up = None
 
     def __init__(
         self,
@@ -384,6 +436,12 @@ class SimBroker:
             maintenance_requirement=short * SIM_SHORT_MAINTENANCE,
             positions=positions,
         )
+
+    def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
+        return (), frozenset()
+
+    def heed(self, kill_switch_on: Callable[[], bool]) -> None:
+        return None  # an order fills or rests at once, so there is no wait to end
 
     def refusal(self, order: Order) -> str | None:
         return None

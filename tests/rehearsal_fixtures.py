@@ -78,7 +78,6 @@ class World:
         clock.now = datetime.now(UTC)
         self.fake = FakeAlpaca(clock)
         self.fake.trade_age = 1
-        self.fake.fills_at_once = False
         self.asked: list[str] = []
         self.answer: ElicitResult | None = None
         self._files()
@@ -279,13 +278,8 @@ class Rehearsal:
             ]
             assert len(self.fake.orders) == 2, "the stop did not go with its entry"
             bought, stop = self.fake.orders
-            assert (stop["side"], stop["stop_price"], stop["status"]) == (
-                "sell",
-                "95",
-                "held",
-            )
-            self.fake.fill(bought)
-            assert stop["status"] == "new"
+            assert (stop["side"], stop["stop_price"]) == ("sell", "95")
+            assert (bought["status"], stop["status"]) == ("filled", "new")
             book = await gateway.ask("get_portfolio")
             assert [p["quantity"] for p in book["positions"]] == ["10"]
             assert "NO STOP" not in book["note"]
@@ -306,7 +300,7 @@ class Rehearsal:
             shown_in_full(self.world.asked[-1], flatten(), self.cited)
             (_, stop, sale) = self.fake.orders
             assert stop["status"] == "canceled"
-            self.fake.fill(sale)
+            assert sale["status"] == "filled"
             assert (await gateway.ask("get_portfolio"))["positions"] == []
             answer = await gateway.ask("kill_switch", reason="rehearsal")
             assert answer.startswith("Kill switch is on")

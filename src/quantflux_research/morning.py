@@ -184,7 +184,7 @@ def _room(desk: Desk) -> Item:
     if share < 1:
         detail = (
             f"With {picks} stocks at a time your limits allow {share:.0%} invested. "
-            "The backtest always has 100%. At 80% one account in five that "
+            "The backtest always has 100%. At 80% one account in six that "
             "follows it faithfully fails, and at 60% nearly all"
         )
         return Item("room to track", "look", detail)

@@ -91,7 +91,7 @@ class Weeks(Paper):
         text = self.limits.model_dump_json().encode()
         self.gateway.limits = self.limits
         self.gateway.start_id = note_start(
-            self.ledger, text, self.strategies, self.clock()
+            self.ledger, text, self.strategies, self.broker.follow_up, self.clock()
         )
 
     def _worth(self, price: Decimal) -> Decimal:

@@ -30,12 +30,14 @@ def note_reading(
     ledger: Ledger,
     portfolio: Portfolio,
     without_stop: Mapping[str, Decimal] | None,
+    unexplained: Mapping[str, str],
     by: Literal["gateway", "reconcile"] = "gateway",
 ) -> str:
     """Record the account as it was read. `without_stop` is None when nobody looked.
 
     `day_start_equity` is the equity at the last close before `day`, and 0 when the
-    broker does not show it.
+    broker does not show it. `unexplained` names the positions that do not follow from
+    the fills, and what is not known of each.
     """
     held: dict[str, Decimal] = {}
     for position in portfolio.positions:
@@ -49,6 +51,7 @@ def note_reading(
         "maintenance_requirement": str(portfolio.maintenance_requirement),
         "held": _texts(held),
         "without_stop": None if without_stop is None else _texts(without_stop),
+        "unexplained": dict(unexplained),
     }
     return ledger.append("reading", payload, portfolio.as_of)
 
@@ -69,8 +72,14 @@ def code_sha256() -> str:
     return digest.hexdigest()
 
 
-def note_start(ledger: Ledger, limits: bytes, strategies: Path, now: datetime) -> str:
-    """Record the files a gateway starts with, whole: they are in no repository."""
+def note_start(
+    ledger: Ledger, limits: bytes, strategies: Path, follow_up: str, now: datetime
+) -> str:
+    """Record the files a gateway starts with, whole: they are in no repository.
+
+    `follow_up` is the sentence by which a person agrees to a later stop for the part of
+    an entry that fills. Its wording may change; what was agreed to under it may not.
+    """
     payload = {
         "limits": _file(limits),
         "strategies": {
@@ -78,5 +87,6 @@ def note_start(ledger: Ledger, limits: bytes, strategies: Path, now: datetime) -
             for path in sorted(strategies.glob("*.yaml"))
         },
         "code_sha256": code_sha256(),
+        "follow_up": follow_up,
     }
     return ledger.append("start", payload, now)

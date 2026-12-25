@@ -595,21 +595,41 @@ What differs from the simulator:
   count.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
-- An attached stop works only once its entry has filled **in full**. A part fill has
-  no stop, and if the rest is then cancelled it never gets one. The cancel, the
-  portfolio and reconciliation all say so, and you flatten or accept it.
-- While a stop rests it holds the shares, so the only way out beside it is a market
+- An attached stop works only once its entry has filled **in full**. So an entry with
+  a stop gets 15 seconds. What has not filled by then is cancelled, and the part that
+  has gets a stop order of its own at the same price. The confirmation of the entry
+  says so, and that you are not asked again. The gate can refuse that stop, on an old
+  price for one. Then, and for as long as part of an entry is open, the answers and
+  the portfolio say how many shares have no stop. After a sale or a split in that stock
+  no such stop is sent any more: its price was agreed for other shares. The model cannot
+  cancel this stop, and it comes back when a flatten that removed it is refused. When you
+  or Alpaca cancel it, it stays cancelled, and the warning stays.
+- While a stop rests it holds its shares, so the only way out for those is a market
   flatten of the whole position. The stop is cancelled first. If the flatten is then
   refused, the answer says that the position has no stop.
 - One entry may be open at a time. Cancel an open buy before you close that stock.
   Only a flatten is sent while the market is closed.
-- The kill switch leaves stops in place, those placed as an exit included.
+- The kill switch leaves stops in place, those placed as an exit included. It does not
+  queue behind other tools: it blocks new entries at once and ends an entry's wait.
+- A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
+  plain one as a possible wash trade.
 - After a lost answer the gateway looks for the order and never sends it twice. If it
   cannot be found, everything but a flatten waits: reconcile after two minutes. If it
   is found later, orders proposed before that must be proposed again.
-- A stock split or a transfer in a held stock stops the gateway, because positions no
-  longer follow from fills. Flatten in Alpaca's dashboard and start a new paper
-  account under a new alias.
+- A split or a name change in a held stock is followed when Alpaca's two entries for it
+  match what was held and what is held now. Look at the stop afterwards: Alpaca's
+  pages do not agree on what happens to one.
+- Any other change to a position (a merger, a spin-off, a stock dividend, a transfer, or
+  a split that does not add up) stops entries and exits. A flatten of what Alpaca says
+  is held still works, and its confirmation says what is not known. To go on, look at
+  the position in Alpaca's dashboard and accept it, with the share count you see there:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin accept-position --symbol ACME --quantity 40 --reason "4-for-1 split"
+```
+
+  The accepted position starts afresh at Alpaca's cost, and counts as a possible loss
+  sale for the wash-sale check. Nothing in the ledger is changed: the review is added.
 
 ## Eight weeks of paper trading: each morning, and the verdict
 
@@ -623,8 +643,8 @@ Alpaca's prices.
 1. The strategy's `train`, `validation` and `sealed` windows must all end before the
    first paper day. Days it was chosen on, or is still to be tested on, cannot judge it.
 2. The backtester always has the whole account invested, in equal parts. An account
-   your limits hold under about 80% invested often fails on tracking, and one at 60%
-   nearly always does. The morning check says
+   your limits hold at 80% invested fails on tracking about one time in six, and one at
+   60% nearly always. The morning check says
    so under `room to track`: change the strategy's `count` or your limits before you
    start, not after.
 3. Then leave the strategy file alone. One change after the first order, a comment
@@ -658,13 +678,28 @@ These fail it for good, acknowledged or not. Start again under a new alias:
 
 - An order at the broker, or a fill, without its whole chain: a proposal of this
   strategy, a passed check, your answer to the prompt, a second passed check and the
-  mark that it was sent. An order the broker refused needs them too.
+  mark that it was sent. An order the broker refused needs them too. The stop the
+  gateway sends for a part-filled entry has no prompt of its own. It counts when the
+  entry's prompt said it would come, and it is exactly the stop the entry carried, for
+  exactly what filled.
 - Any other difference a reconciliation ever found.
-- Shares held without the stop their entry carried, at any daily run. A part-filled
-  entry counts: cancel the rest and flatten what filled before the next run. Shares
-  that a flatten waiting for the open will sell do not count.
+- Shares held without the stop their entry carried, at any daily run. Shares that a
+  flatten waiting for the open will sell do not count. When an entry fills in part, the
+  gateway sends the stop for that part itself; if the answer says it could not, flatten
+  before the next run.
 - Borrowed money or a margin call. Cash is replayed fill by fill, so a loan that lasted
   an hour shows. Cash that no fill explains, such as a deposit, fails as well.
+
+**Splits and changed positions.** These do not fail it by themselves:
+
+- A split or name change the gateway followed. The backtest counts total return, so a
+  split moves neither side. Alpaca may end your stop or leave it at the old size: you
+  have the day of the first run after it to place a new one or flatten. Shares still
+  without a stop at the run of the next trading day fail it.
+- A position you accepted with `accept-position`. The scorecard tells you each one,
+  because nothing in it can check what you accepted. While a position waits for that,
+  the answer is `not yet`. Cash that came with it, as in a cash merger, is money no fill
+  explains, and that does fail it.
 
 After 40 days the account must also have done what the backtest says it should have, on
 the same days, before tax. Both must hold over the first 40 days, so going on until it
@@ -679,17 +714,17 @@ and never trimmed, and it takes over the account's own stop-outs and the days yo
 limits kept entries out. Nothing you or the model chose is taken over.
 
 The 40% was measured on two years of real prices, 2,256 cases in about nine separate
-stretches of 40 days. Of simulated people who followed their strategy faithfully 91%
+stretches of 40 days. Of simulated people who followed their strategy faithfully 94%
 passed, of accounts only 60% invested 1%, and of those in cash, out of the market after
 ten days or following something else none. The calibration in `tracking.py` has the whole
 table. What it means for you:
 
 - **Order late in the day.** The backtester buys at the close. Of followers who bought
-  at the open only 65% passed.
+  at the open only 68% passed.
 - **Fund the account with $100,000 rather than $10,000,** or trade cheap stocks: whole
-  shares alone brought 91% down to 76%. Stops of 5% in place of 10% brought it to 82%.
-- **About one honest follower in ten still fails, and one in ten cannot be judged,**
-  because the loss limits kept it out of the market for most of the weeks.
+  shares alone brought 94% down to 79%. Stops of 5% in place of 10% brought it to 83%.
+- **About one honest follower in seventeen still fails, and one in ten cannot be
+  judged,** because the loss limits kept it out of the market for most of the weeks.
 - A week in one poor stock passes about one time in ten. The scorecard is no substitute
   for reading your own orders.
 - Your sealed test had no stops and no loss limits. The scorecard prints what the

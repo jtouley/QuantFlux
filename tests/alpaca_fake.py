@@ -29,6 +29,7 @@ from exec_fixtures import (
 from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca import AlpacaPaperBroker, account_scope
 from quantflux_exec.alpaca_http import Credentials
+from quantflux_exec.history import recorded_adjustments
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import EXCHANGE_TIME
 from quantflux_exec.server import Gateway
@@ -53,10 +54,15 @@ class FakeAlpaca(httpx.BaseTransport):
         self.faults: list[dict] = []
         self.orders: list[dict] = []
         self.fills: list[dict] = []
+        self.actions: list[dict] = []
+        # Shares moved by anything but a fill, by symbol.
+        self.moved: dict[str, Decimal] = {}
         self.cash = Decimal(100_000)
         self.prices = {"ACME": Decimal(100)}
         self.is_open = True
         self.fills_at_once = True
+        # How much of a new buy fills at once when only a part of it does.
+        self.part: str | None = None
         self.on_cancel = "cancel"
         self.account_changes: dict = {}
         self.position_changes: dict = {}
@@ -119,7 +125,7 @@ class FakeAlpaca(httpx.BaseTransport):
             "/v2/account": self._account,
             "/v2/positions": self._positions,
             "/v2/calendar": self._calendar,
-            "/v2/account/activities/FILL": lambda: self._activity(request.url.params),
+            "/v2/account/activities": lambda: self._activity(request.url.params),
             "/v2/clock": lambda: {
                 "timestamp": stamp(self.clock.now),
                 "is_open": self.is_open,
@@ -134,7 +140,7 @@ class FakeAlpaca(httpx.BaseTransport):
             Decimal(f["qty"]) * (1 if f["side"] == "buy" else -1)
             for f in self.fills
             if f["symbol"] == symbol
-        )
+        ) + self.moved.get(symbol, Decimal(0))
 
     def _reserved(self, symbol: str) -> Decimal:
         return sum(
@@ -191,9 +197,36 @@ class FakeAlpaca(httpx.BaseTransport):
 
     def _activity(self, params: httpx.QueryParams) -> list[dict]:
         size, after = int(params["page_size"]), params.get("page_token")
-        ids = [fill["id"] for fill in self.fills]
+        asked = params["activity_types"].split(",")
+        found = sorted(self.fills + self.actions, key=lambda item: item["id"])
+        found = [item for item in found if item["activity_type"] in asked]
+        ids = [item["id"] for item in found]
         start = ids.index(after) + 1 if after else 0
-        return self.fills[start : start + size]
+        return found[start : start + size]
+
+    def post(self, kind: str, sub: str, *entries: tuple[str, str], **changes) -> None:
+        """Post a corporate action as Alpaca's examples show it, one item an entry."""
+        day = self.clock.now.astimezone(EXCHANGE_TIME).date().isoformat()
+        for symbol, quantity in entries:
+            self._ids += 1
+            item = {
+                "activity_type": kind,
+                "activity_sub_type": sub,
+                "id": self._activity_id(),
+                "status": "executed",
+                "symbol": symbol,
+                "qty": quantity,
+                "date": day,
+                "net_amount": "0",
+            }
+            self.actions.append(item | changes)
+            before = self.moved.get(symbol, Decimal(0))
+            self.moved[symbol] = before + Decimal(quantity)
+
+    def _activity_id(self) -> str:
+        """New York time first, as in the reference's example of a fill."""
+        at = self.clock.now.astimezone(EXCHANGE_TIME)
+        return f"{at:%Y%m%d%H%M%S}000::{UUID(int=self._ids)}"
 
     def _asset(self, symbol: str) -> httpx.Response:
         if symbol not in self.prices:
@@ -288,7 +321,7 @@ class FakeAlpaca(httpx.BaseTransport):
         free = self._held(symbol) - self._reserved(symbol)
         if sells and Decimal(body["qty"]) > free:
             return self._refuse(403, "insufficient qty available for order")
-        if sells and self._crosses(body):
+        if self._crosses(body):
             return self._refuse(403, "potential wash trade detected")
         fields = {
             key: body[key]
@@ -318,21 +351,28 @@ class FakeAlpaca(httpx.BaseTransport):
             )
         answer = json.loads(json.dumps(self.nested(entry)))
         entry["status"] = "new" if self.is_open else "accepted"
-        if self.fills_at_once and self.is_open and self._marketable(entry):
+        if self.part is not None and not sells:
+            self.fill(entry, self.part)
+        elif self.fills_at_once and self.is_open and self._marketable(entry):
             self.fill(entry)
         return httpx.Response(200, json=answer)
 
-    def _crosses(self, sale: dict) -> bool:
-        """Alpaca's wash-trade table, for a sale beside an open limit buy."""
-        return any(
-            o["symbol"] == sale["symbol"]
-            and o["side"] == "buy"
-            and o["status"] in LIVE_STATES
-            and (
-                sale["type"] in ("market", "stop")
-                or Decimal(o["limit_price"]) >= Decimal(sale["limit_price"])
-            )
+    def _crosses(self, body: dict) -> bool:
+        """Alpaca's wash-trade table, which an order of a group is exempt from."""
+        resting = [
+            o
             for o in self.orders
+            if o["symbol"] == body["symbol"]
+            and o["side"] != body["side"]
+            and o["status"] in LIVE_STATES
+        ]
+        if body["side"] == "buy":
+            guarded = any(o["stop_price"] for o in resting)
+            return guarded and body.get("order_class") != "oto"
+        return any(
+            body["type"] in ("market", "stop")
+            or Decimal(o["limit_price"]) >= Decimal(body["limit_price"])
+            for o in resting
         )
 
     def _marketable(self, item: dict) -> bool:
@@ -353,7 +393,7 @@ class FakeAlpaca(httpx.BaseTransport):
         self.fills.append(
             {
                 "activity_type": "FILL",
-                "id": f"{self.clock.now:%Y%m%d%H%M%S}000::{UUID(int=self._ids)}",
+                "id": self._activity_id(),
                 "order_id": item["id"],
                 "symbol": item["symbol"],
                 "side": item["side"],
@@ -401,6 +441,7 @@ class Paper:
         self.clock = Clock()
         self.fake = FakeAlpaca(self.clock)
         self.waits: list[float] = []
+        self.unwatched = False
         monkeypatch.setattr(alpaca_http, "_open_wire", lambda: self.fake)
         monkeypatch.setattr(alpaca_http, "_pause", self.waits.append)
         at = (NOW - timedelta(hours=1)).isoformat()
@@ -408,8 +449,12 @@ class Paper:
         self.restart()
 
     def restart(self) -> Gateway:
-        broker = AlpacaPaperBroker(Credentials(KEY_ID, SECRET), ALIAS, self.clock)
+        broker = AlpacaPaperBroker(
+            Credentials(KEY_ID, SECRET), ALIAS, self.clock, self.reviews
+        )
         self.broker = broker
+        if self.unwatched:
+            broker._watch = lambda result: result
         self.ledger = Ledger(
             self.root, broker.account_aliases(), namespace=account_scope(ALIAS)
         )
@@ -423,6 +468,16 @@ class Paper:
             clock=self.clock,
         )
         return self.gateway
+
+    def reviews(self) -> list:
+        ledger = Ledger(self.root, namespace=account_scope(ALIAS))
+        return [c for c in recorded_adjustments(ledger) if c.kind == "review"]
+
+    def leave_entries_open(self) -> None:
+        """As if the gateway stopped right after it sent and recorded an entry."""
+        self.unwatched = True
+        self.broker._watch = lambda result: result
+        self.gateway.finish_entries = lambda: ""
 
     def outcomes(self) -> list[str]:
         return [event["payload"]["status"] for event in self.ledger.events("order")]

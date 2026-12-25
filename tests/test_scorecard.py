@@ -416,8 +416,7 @@ def test_a_ledger_nobody_reconciled_lately_waits(lake) -> None:
 
 def test_an_order_after_the_last_reconciliation_waits(tmp_path, monkeypatch) -> None:
     weeks = play(tmp_path, monkeypatch)
-    weeks.price = weeks.price - 1
-    weeks.buy(1)  # rests below the market
+    weeks.buy(1, attached_stop=Decimal(50))
     write_prices(tmp_path)
     waits(tmp_path, "newer than the last reconciliation", now=at(LAST, 17))
 
@@ -427,7 +426,7 @@ def test_a_lost_order_waits_until_it_is_settled(tmp_path, monkeypatch) -> None:
     weeks.fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
     weeks.fake.fail("GET", "/v2/orders:by_client_order_id", 404, times=5)
     with pytest.raises(BrokerError):
-        weeks.buy(1, limit_price=weeks.price)
+        weeks.buy(1, attached_stop=Decimal(50))
     write_prices(tmp_path)
     waits(tmp_path, "the outcome of proposal", now=at(WEEKS[-3], 17))
     weeks.fake.faults.clear()
