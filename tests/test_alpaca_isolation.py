@@ -66,6 +66,7 @@ def account(tmp_path, monkeypatch) -> tuple[FakeAlpaca, str]:
     fake.trade_age = 5
     monkeypatch.setattr(alpaca_http, "_open_wire", lambda: fake)
     monkeypatch.setattr(alpaca_http, "_pause", lambda seconds: None)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     monkeypatch.setenv(BROKER_VAR, ALPACA_PAPER)
     monkeypatch.setenv(KEY_ID_VAR, KEY_ID)
     monkeypatch.setenv(SECRET_VAR, SECRET)
@@ -222,13 +223,25 @@ def test_an_account_number_in_the_models_text_becomes_our_alias(paper) -> None:
 # The owner's side ---------------------------------------------------------------------
 
 
-def test_the_environment_opens_the_paper_account(account) -> None:
+def test_the_environment_opens_the_paper_account(
+    account, monkeypatch, tmp_path
+) -> None:
     fake, regime = account
     gateway = gateway_from_environment()
     assert isinstance(gateway.brokers["alpaca"], AlpacaPaperBroker)
     assert place(gateway, regime, buy()).placed
     with pytest.raises(ValueError, match="already runs"):
         gateway_from_environment()
+    # Another lake and another alias are still the same account.
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path / "other"))
+    limits = LIMITS.model_copy(update={"accounts": {"alpaca": "another-name"}})
+    (tmp_path / "risk.yaml").write_text(limits.model_dump_json())
+    with pytest.raises(ValueError, match="already runs"):
+        gateway_from_environment()
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path / "lake"))
+    (tmp_path / "risk.yaml").write_text(LIMITS.model_dump_json())
+    for lock in tmp_path.glob("quantflux-*.lock"):
+        assert not any(secret in lock.name for secret in PRIVATE)
     gateway.lock.close()
     again = gateway_from_environment()
     assert len(list(again.ledger.events("order"))) == 1
@@ -315,6 +328,7 @@ def test_a_recording_is_checked_against_the_same_shapes(paper) -> None:
         "/v2/orders": [paper.fake.nested(paper.fake.orders[0])],
         "/v2/account/activities/FILL": paper.fake.fills,
         "/v2/assets": json.loads(paper.fake._asset("ACME").content),
+        "/v2/calendar": paper.fake._calendar()[:1],
         "/v2/clock": {"timestamp": "2026-03-04T10:00:00-05:00", "is_open": True},
         "/v2/stocks/trades/latest": {
             "trades": {"ACME": {"p": 99.5, "t": "2026-03-04T15:00:00.123456789Z"}}

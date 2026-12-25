@@ -53,7 +53,7 @@ class BrokerError(RuntimeError):
     knows whether the order exists.
     """
 
-    # Protective stops cancelled before the error, by broker order ID.
+    # Protective stops the broker was asked to cancel first, by broker order ID.
     stops_cancelled: tuple[str, ...] = ()
 
 
@@ -78,6 +78,8 @@ class BrokerOrder(Frozen):
     status: OrderStatus
     fills: tuple[Fill, ...] = ()
     stop_order_id: str | None = None
+    # False when the stop the order carried is missing or already dead.
+    stop_works: bool = True
     # Protective stops the broker had to cancel to send this order.
     stops_cancelled: tuple[str, ...] = ()
 

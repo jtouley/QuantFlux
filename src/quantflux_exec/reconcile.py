@@ -400,15 +400,16 @@ def recover_orders(
     ledger: Ledger,
     brokers: Mapping[BrokerName, Broker],
     clock: Callable[[], datetime],
+    after: timedelta = SETTLE_AFTER,
 ) -> int:
     """Look for orders whose answer was lost, and record the ones a broker holds.
 
-    Nothing is sent. A very recent order is left alone: the process that sent it may
-    still be about to record it.
+    Nothing is sent. An order sent less than `after` ago is left alone: another process
+    may still be about to record it.
     """
     found = 0
     for proposal_id, at in unsettled(ledger).items():
-        if clock() < at + SETTLE_AFTER:
+        if clock() < at + after:
             continue
         for name, broker in sorted(brokers.items()):
             result = broker.find(proposal_id)

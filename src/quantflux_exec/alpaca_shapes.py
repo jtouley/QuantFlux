@@ -94,6 +94,7 @@ class OrderStub(Shape):
     status: str
     group_id: str | None = None
     group_role: str | None = None
+    side: str | None = None
     stop_price: Number | None = None
     legs: tuple["OrderStub", ...] | None = None
 
@@ -146,6 +147,12 @@ class MarketClock(Shape):
 
     timestamp: AwareDatetime
     is_open: StrictBool
+
+
+class MarketDay(Shape):
+    """One item of GET /v2/calendar."""
+
+    date: date
 
 
 class LastTrade(Shape):
@@ -206,6 +213,7 @@ SHAPES: Mapping[str, type[Shape]] = {
     "/v2/account/activities/FILL": Execution,
     "/v2/assets": Asset,
     "/v2/clock": MarketClock,
+    "/v2/calendar": MarketDay,
     "/v2/stocks/trades/latest": LastTrades,
 }
 _FIELDS = frozenset(

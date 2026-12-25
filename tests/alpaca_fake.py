@@ -30,6 +30,7 @@ from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca import AlpacaPaperBroker, account_scope
 from quantflux_exec.alpaca_http import Credentials
 from quantflux_exec.ledger import Ledger
+from quantflux_exec.models import EXCHANGE_TIME
 from quantflux_exec.server import Gateway
 
 ACCOUNT_NUMBER = "PA0SYNTHETIC1"
@@ -117,6 +118,7 @@ class FakeAlpaca(httpx.BaseTransport):
         answers: dict[str, Callable] = {
             "/v2/account": self._account,
             "/v2/positions": self._positions,
+            "/v2/calendar": self._calendar,
             "/v2/account/activities/FILL": lambda: self._activity(request.url.params),
             "/v2/clock": lambda: {
                 "timestamp": stamp(self.clock.now),
@@ -145,7 +147,8 @@ class FakeAlpaca(httpx.BaseTransport):
 
     def _account(self) -> dict:
         value = sum(self._held(name) * price for name, price in self.prices.items())
-        yesterday = (self.clock.now - timedelta(days=1)).date().isoformat()
+        today = self.clock.now.astimezone(EXCHANGE_TIME).date().isoformat()
+        yesterday = max(d["date"] for d in self._calendar() if d["date"] < today)
         return {
             "id": ACCOUNT_ID,
             "account_number": ACCOUNT_NUMBER,
@@ -162,6 +165,11 @@ class FakeAlpaca(httpx.BaseTransport):
             "trading_blocked": False,
             "trade_suspended_by_user": False,
         } | self.account_changes
+
+    def _calendar(self) -> list[dict]:
+        today = self.clock.now.astimezone(EXCHANGE_TIME).date()
+        days = [today - timedelta(days=back) for back in range(14, -1, -1)]
+        return [{"date": day.isoformat()} for day in days if day.weekday() < 5]
 
     def _positions(self) -> list[dict]:
         found = []
@@ -280,6 +288,8 @@ class FakeAlpaca(httpx.BaseTransport):
         free = self._held(symbol) - self._reserved(symbol)
         if sells and Decimal(body["qty"]) > free:
             return self._refuse(403, "insufficient qty available for order")
+        if sells and self._crosses(body):
+            return self._refuse(403, "potential wash trade detected")
         fields = {
             key: body[key]
             for key in ("client_order_id", "symbol", "side", "qty", "type")
@@ -311,6 +321,19 @@ class FakeAlpaca(httpx.BaseTransport):
         if self.fills_at_once and self.is_open and self._marketable(entry):
             self.fill(entry)
         return httpx.Response(200, json=answer)
+
+    def _crosses(self, sale: dict) -> bool:
+        """Alpaca's wash-trade table, for a sale beside an open limit buy."""
+        return any(
+            o["symbol"] == sale["symbol"]
+            and o["side"] == "buy"
+            and o["status"] in LIVE_STATES
+            and (
+                sale["type"] in ("market", "stop")
+                or Decimal(o["limit_price"]) >= Decimal(sale["limit_price"])
+            )
+            for o in self.orders
+        )
 
     def _marketable(self, item: dict) -> bool:
         price = self.prices[item["symbol"]]
@@ -363,7 +386,10 @@ class FakeAlpaca(httpx.BaseTransport):
         """End an order. Alpaca ends the rest of its group with it."""
         item["status"] = status
         for other in self.orders:
-            if other["parent"] == item["id"] and other["status"] in LIVE_STATES:
+            related = other["parent"] == item["id"] or (
+                item.get("group_id") and other.get("group_id") == item["group_id"]
+            )
+            if related and other["status"] in LIVE_STATES:
                 other["status"] = "canceled"
 
 

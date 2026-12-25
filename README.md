@@ -573,7 +573,7 @@ uv run --locked --no-editable quantflux-exec
 
 The keys work on Alpaca's paper host and its price host, and the gateway can reach no
 other. It stops at the start if the account's number does not say paper. One gateway
-runs per account; a second one refuses to start. Its ledger is
+runs per account on a computer; a second one refuses to start. Its ledger is
 `lake/ledger/paper-<alias>/`, and the kill switch is shared with the simulator.
 
 What differs from the simulator:
@@ -581,19 +581,22 @@ What differs from the simulator:
 - You confirm every order. The autoconfirm variable does nothing here.
 - The model sees verdicts, quantities and cash, but no price, equity or percentage
   worked out from one: Alpaca's data terms keep those from an MCP server. You see
-  them in the confirmation.
+  them in the confirmation. A verdict still says a little about the price, so the
+  model may propose six orders a day in one stock, flattens aside.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
 - An attached stop works only once its entry has filled **in full**. A part fill has
-  no stop, and if the rest is then cancelled it never gets one. Reconciliation
-  reports that, and you flatten or accept it.
+  no stop, and if the rest is then cancelled it never gets one. The cancel, the
+  portfolio and reconciliation all say so, and you flatten or accept it.
 - While a stop rests it holds the shares, so the only way out beside it is a market
   flatten of the whole position. The stop is cancelled first. If the flatten is then
   refused, the answer says that the position has no stop.
-- One entry may be open at a time, and only a flatten is sent while the market is
-  closed.
+- One entry may be open at a time. Cancel an open buy before you close that stock.
+  Only a flatten is sent while the market is closed.
+- The kill switch leaves stops in place, those placed as an exit included.
 - After a lost answer the gateway looks for the order and never sends it twice. If it
-  cannot be found, entries wait: reconcile after two minutes.
+  cannot be found, everything but a flatten waits: reconcile after two minutes. If it
+  is found later, orders proposed before that must be proposed again.
 - A stock split or a transfer in a held stock stops the gateway, because positions no
   longer follow from fills. Flatten in Alpaca's dashboard and start a new paper
   account under a new alias.

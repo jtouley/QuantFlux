@@ -23,7 +23,7 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 | `reference/getallopenpositions` | `qty_available`: shares no open order reserves. No opening date is given. |
 | `reference/getaccountactivitiesbyactivitytype-1` | Fills, 100 a page, `page_token`. `sell_short` is a side of its own. |
 | `reference/get-v2-assets-symbol_or_asset_id` | `tradable`, `fractionable`, `shortable`. `borrow_status` has taken the place of `easy_to_borrow`. |
-| `reference/legacyclock` | Whether the market is open. |
+| `reference/legacyclock`, `reference/legacycalendar` | Whether the market is open, and which day traded last, to date `last_equity`. |
 | `reference/stocklatesttrades-1`, `docs/market-data-faq` | The last trade with its exchange time, and `u` on a trade that was cancelled or corrected. |
 | `docs/fractional-trading` | 9 decimals, more are cut off without an error; day orders only; no fractional shorts. |
 | `docs/user-protection` | An order that could trade against another of the account's own is refused with a 403. |
@@ -43,8 +43,10 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   ends; the ledger's `check` records hold the price each check used.
 - **What the gateway does about it.** The model never gets a position's price, the
   account's equity, or the detail of a check that is worked out from a price: with
-  one position, equity less cash gives its price. It still gets every verdict. You
-  see the details in the confirmation, which is shown to a person, and in the ledger.
+  one position, equity less cash gives its price. It still gets every verdict, and
+  whether a limit is within 1% of the last trade is one bit of that price. Six
+  proposals a day in one stock keep that coarse; they do not make it nothing. You see
+  the details in the confirmation, which is shown to a person, and in the ledger.
 - **Trading** (Customer Agreement; Terms and Conditions). Neither has a clause of its
   own for paper accounts.
 
@@ -62,8 +64,8 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   once; at Alpaca an order can wait, and a second entry would pass the same limits.
 - **No borrowing.** An entry must fit in the account's own cash.
 - **Not known is not no.** An order whose answer was lost is looked for and never sent
-  again. Entries wait until it is found, or until a reconciliation at least two
-  minutes later shows that Alpaca does not hold it.
+  again. All but a flatten waits until it is found, or until a reconciliation at least
+  two minutes later shows that Alpaca does not hold it.
 
 ## Only a real account can prove
 
@@ -74,7 +76,7 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   outside this repository and run `check_recording(endpoint, body)` on each.
 - That a stop stays `held` until its entry fills, that nested lists show replaced
   stops, and how fast fills show after an order reads as filled.
-- What `last_equity` and `balance_asof` hold on an account's first day and on a
-  weekend. An unusable value stops the gateway.
+- What `last_equity` and `balance_asof` hold on an account's first day, and that the
+  date is the last trading day's. Any other value stops the gateway.
 - That IEX trades often enough in your symbols to pass your freshness limit.
 - Whether a paper fill is anything like a real one. It is not evidence of slippage.

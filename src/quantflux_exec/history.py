@@ -61,9 +61,15 @@ class Exit(Frozen):
 
 
 def placed_orders(ledger: Ledger) -> tuple[PlacedOrder, ...]:
+    """Every order record once. The gateway and a recovery can both record one order."""
     placed = []
+    seen = set()
     for event in ledger.events("order"):
         payload = event["payload"]
+        place = (payload["broker"], payload.get("broker_order_id"))
+        if place[1] is not None and place in seen:
+            continue
+        seen.add(place)
         proposal = ledger.read("proposal", payload["proposal_id"])
         if proposal is None:
             raise ValueError(f"Order record {event['id']} has no proposal")

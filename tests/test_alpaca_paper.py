@@ -215,9 +215,9 @@ def test_a_position_that_cannot_be_measured_stops_every_order(paper, changes) ->
 
 
 def test_an_old_equity_snapshot_is_refused(paper) -> None:
-    for day in ("2026-02-20", "2026-03-09"):
+    for day in ("2026-02-27", "2026-03-02", "2026-03-09"):
         paper.fake.account_changes = {"balance_asof": day}
-        with pytest.raises(BrokerError, match="days old"):
+        with pytest.raises(BrokerError, match="not from the last trading day"):
             paper.gateway.portfolio()
 
 
@@ -390,7 +390,6 @@ def test_an_order_whose_answer_was_lost_is_found_and_not_sent_again(paper, how) 
         with pytest.raises(BrokerError):
             place(paper.gateway, paper.regime, buy(attached_stop="95"))
         assert paper.outcomes() == ["error"]
-        paper.clock.now += SETTLE_AFTER
         paper.gateway._lost_orders()
         assert paper.outcomes() == ["error", "filled"]
     else:
@@ -419,6 +418,8 @@ def test_an_order_that_may_exist_blocks_entries_until_reconciled(paper) -> None:
     assert "outcome is not known" in attempt().reason
     assert reconcile(paper).findings == ()
     assert attempt() is None
+    late = paper.gateway.propose(sell(), "thesis", [paper.regime], "plan")
+    assert paper.gateway.ready(late) is None
 
 
 def test_a_crash_between_sending_and_recording_is_recovered(paper, monkeypatch) -> None:
@@ -432,9 +433,9 @@ def test_a_crash_between_sending_and_recording_is_recovered(paper, monkeypatch) 
 
     gateway = paper.restart()
     late = gateway.propose(buy(), "thesis", [paper.regime], "plan")
-    assert "outcome is not known" in gateway.ready(late).reason
-    paper.clock.now += SETTLE_AFTER
-    assert gateway.ready(late) is None  # found at Alpaca, and recorded
+    assert "found at the broker" in gateway.ready(late).reason
+    again = gateway.propose(buy(), "thesis", [paper.regime], "plan")
+    assert gateway.ready(again) is None
     (recorded,) = paper.ledger.events("order")
     assert recorded["payload"]["recovered"]
     assert recorded["payload"]["stop_order_id"] == paper.fake.orders[1]["id"]
@@ -603,7 +604,7 @@ def test_the_kill_switch_leaves_a_working_stop_and_its_target(paper) -> None:
     assert paper.gateway.kill("test") == 1
     assert by_hand["status"] == "canceled"
     assert stop["status"] == target["status"] == "new"
-    with pytest.raises(BrokerError, match="protective"):
+    with pytest.raises(BrokerError, match="flatten the position"):
         paper.gateway.cancel(stop["id"])
 
 
@@ -634,7 +635,7 @@ def test_a_flatten_says_when_it_left_a_position_without_a_stop(paper) -> None:
     paper.fake.fail("POST", "/v2/orders", 403)
     refused = place(paper.gateway, paper.regime, flatten())
     assert not refused.placed
-    assert f"{stop['id']} was cancelled first" in refused.reason
+    assert stop["id"] in refused.reason
     assert "NO STOP" in refused.reason
     assert ("quantity_mismatch", "resting") in kinds(paper)
 
