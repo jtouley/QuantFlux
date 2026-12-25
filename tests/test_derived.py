@@ -61,7 +61,7 @@ def _props(document: dict) -> list[dict]:
         ),
         (
             lambda d: _props(d)[5]["customProperties"].clear(),
-            "every value of derived output is an aggregate",
+            "may be a single row's",
         ),
         (
             lambda d: _props(d)[5].update(

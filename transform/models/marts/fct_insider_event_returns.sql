@@ -12,7 +12,7 @@ select
   CAST(CASE WHEN count(abn_21) >= 30 THEN sum(abn_21 * abn_21) END AS DOUBLE) AS "sumsq_abn_21",
   CAST(CASE WHEN count(abn_63) >= 30 THEN sum(abn_63) END AS DOUBLE) AS "sum_abn_63",
   CAST(CASE WHEN count(abn_63) >= 30 THEN sum(abn_63 * abn_63) END AS DOUBLE) AS "sumsq_abn_63",
-  CAST(CASE WHEN count(outcome_available_at) >= 30 THEN max(outcome_available_at) END AS TIMESTAMP WITH TIME ZONE) AS "available_at"
+  CAST((max(outcome_available_at)) AS TIMESTAMP WITH TIME ZONE) AS "available_at"
 from {{ ref('int_insider_event_outcomes') }} AS src
 where entry_day <= filing_date + INTERVAL 7 DAY AND abn_63 IS NOT NULL
 group by 1, 2, 3, 4, 5

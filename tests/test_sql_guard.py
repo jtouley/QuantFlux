@@ -4,7 +4,7 @@ import re
 
 import pytest
 from contract_fixtures import document, table
-from covenant.contracts import Table, Tables
+from covenant.contracts import ContractError, Table, Tables
 from covenant.generate import Resolver, generate
 from covenant.guard import ContractSqlRefused, guard
 
@@ -65,13 +65,17 @@ def test_a_read_of_the_contracts_own_columns_passes(query: str) -> None:
         ("select count(nope) from {object}", "nope"),
         ("select max(split_to) from {object}", "no number for a table with no rows"),
         ("select count(*), 1 from {object}", "no number"),
-        ("select count(*) from {object} where '{{ x }}' = ''", "template"),
     ],
 )
 def test_anything_else_is_refused(query: str, message: str) -> None:
     with pytest.raises(ContractSqlRefused, match=re.escape(message)) as refused:
         guard(_with_query(query), tables(), None)
     assert "massive_splits.r" in str(refused.value)
+
+
+def test_a_query_that_dbt_would_run_as_a_template_is_no_contract() -> None:
+    with pytest.raises(ContractError, match="template"):
+        _with_query("select count(*) from {object} where '{{ x }}' = ''")
 
 
 def _with_expression(expression: str, key: str = "expression") -> Tables:
