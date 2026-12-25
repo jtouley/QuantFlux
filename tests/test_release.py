@@ -309,12 +309,12 @@ def test_a_build_that_was_rolled_back_is_not_served_again(tmp_path: Path) -> Non
 
 
 def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:
-    with _one_at_a_time(tmp_path):
-        with (
-            pytest.raises(BuildFailed, match="another build"),
-            _one_at_a_time(tmp_path),
-        ):
-            pass
+    with (
+        _one_at_a_time(tmp_path),
+        pytest.raises(BuildFailed, match="another build"),
+        _one_at_a_time(tmp_path),
+    ):
+        pass
     with _one_at_a_time(tmp_path):  # let go once the first is done
         pass
 

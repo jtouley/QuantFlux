@@ -2,6 +2,7 @@
 
 import json
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -205,10 +206,8 @@ def test_the_model_cannot_cancel_the_follow_up_stop(paper):
     paper.fake.part = "4"
     enter(paper)
     stop = paper.fake.orders[-1]
-    try:
+    with suppress(Exception):
         paper.gateway.cancel_answer(stop["id"])
-    except Exception:
-        pass
     assert stop["status"] == "new"
 
 
@@ -662,10 +661,8 @@ def test_a_recovered_follow_up_stop_cannot_be_cancelled(paper):
     stop = paper.fake.orders[-1]
     assert (stop["type"], stop["status"]) == ("stop", "new")
     assert any(e["payload"].get("recovered") for e in paper.ledger.events("order"))
-    try:
+    with suppress(ValueError):
         paper.gateway.cancel_answer(stop["id"])
-    except ValueError:
-        pass
     assert stop["status"] == "new"
 
 

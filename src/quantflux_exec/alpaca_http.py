@@ -26,7 +26,7 @@ PAPER_HOST = "paper-api.alpaca.markets"
 # Prices. Alpaca serves none on the paper host, and nothing can be traded on this one.
 DATA_HOST = "data.alpaca.markets"
 KEY_ID_VAR = "QUANTFLUX_ALPACA_PAPER_KEY_ID"
-SECRET_VAR = "QUANTFLUX_ALPACA_PAPER_SECRET_KEY"
+SECRET_VAR = "QUANTFLUX_ALPACA_PAPER_SECRET_KEY"  # noqa: S105  (its name)
 
 TIMEOUT_SECONDS = 10.0
 READ_ATTEMPTS = 3

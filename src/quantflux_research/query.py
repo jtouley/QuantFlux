@@ -362,10 +362,7 @@ def _measure(measure: Measure, args: list[Any], time_column: str = "") -> str:
         )
     if measure.agg in SPANNED:
         return _spanned(measure, time_column)
-    if measure.agg == "count":
-        target = "*"
-    else:
-        target = _q(measure.column or "")
+    target = "*" if measure.agg == "count" else _q(measure.column or "")
     distinct = "DISTINCT " if measure.agg == "count_distinct" else ""
     agg = "count" if measure.agg == "count_distinct" else measure.agg
     expression = f"{agg}({distinct}{target})"

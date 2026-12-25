@@ -159,12 +159,12 @@ class World:
         start = StdioServerParameters(
             command=command, args=list(args), env=self.env, cwd=self.root
         )
-        async with stdio_client(start) as (reads, writes):
-            async with ClientSession(
-                reads, writes, elicitation_callback=on_elicit
-            ) as session:
-                await session.initialize()
-                yield Client(session)
+        async with (
+            stdio_client(start) as (reads, writes),
+            ClientSession(reads, writes, elicitation_callback=on_elicit) as session,
+        ):
+            await session.initialize()
+            yield Client(session)
 
     def research(self):
         return self._session(str(BIN / "quantflux-research"))

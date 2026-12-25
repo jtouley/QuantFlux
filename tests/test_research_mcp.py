@@ -23,7 +23,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
             cwd=tmp_path,
             env={"QUANTFLUX_LAKE": str(tmp_path / "lake")},
         )
-        async with stdio_client(params) as (reader, writer):
+        async with stdio_client(params) as (reader, writer):  # noqa: SIM117
             async with ClientSession(
                 reader, writer, read_timeout_seconds=timedelta(seconds=15)
             ) as session:

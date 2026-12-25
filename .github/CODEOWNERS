@@ -1,0 +1,4 @@
+# Every path is owned by the single maintainer, so GitHub asks them to review every pull request. No ruleset on main
+# requires that review.
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+* @jtouley

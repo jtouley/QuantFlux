@@ -481,7 +481,7 @@ def forward_returns(
             raise ValueError(f"{symbol} has no bar by {entry}")  # was scored that day
         bought = bars.asof(symbol, entry)
         sold = bars.asof(symbol, min(last, exit_day))
-        assert bought is not None and sold is not None  # a series has bars
+        assert bought is not None and sold is not None  # noqa: S101  (a series has bars)
         stopped += last < exit_day
         returns.append(sold.close / bought.close - 1)
     return returns, stopped
@@ -729,7 +729,7 @@ class Persistence(Strict):
 
 def _new_share(now: Scored, before: Scored, bucket: int) -> float:
     """The share of a quantile's names that were not in it at the last rebalance."""
-    assert now.buckets is not None and before.buckets is not None
+    assert now.buckets is not None and before.buckets is not None  # noqa: S101  (scored: it has buckets)
     current = {s for s, b in zip(now.symbols, now.buckets, strict=True) if b == bucket}
     earlier = {
         s for s, b in zip(before.symbols, before.buckets, strict=True) if b == bucket
