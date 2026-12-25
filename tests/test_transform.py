@@ -352,6 +352,39 @@ def test_fields_added_later_read_as_null(tmp_path: Path) -> None:
         read_sql(member, entry, {"a": "A", "c": "C"}, ["b"])
 
 
+def test_only_the_file_being_read_is_unpacked(tmp_path: Path, monkeypatch) -> None:
+    """All 13F files unpacked at once took 14 GB of disk."""
+    from dbt.adapters.duckdb.utils import SourceConfig
+
+    from quantflux_research import dbt_raw
+
+    root = tmp_path / "lake"
+    synthetic_lake(root)
+    source = "sec-insider-transactions"
+    for quarter in ("2026q1", "2026q2"):
+        store(root, source, f"{quarter}_form345.zip", _older(form345()))
+    plugin = dbt_raw.Plugin("qf_raw", {"lake": str(root)})
+    held, real = [], dbt_raw.extract
+
+    def extract(lake, entry, member, into):
+        path = real(lake, entry, member, into)
+        held.append(len(list(into.iterdir())))
+        return path
+
+    monkeypatch.setattr(dbt_raw, "extract", extract)
+    columns = {"accession_number": "ACCESSION_NUMBER", "aff10b5one": "AFF10B5ONE"}
+    meta = {
+        "catalog_source": source,
+        "member": "SUBMISSION.tsv",
+        "columns": columns,
+        "may_be_absent": ["aff10b5one"],
+    }
+    config = SourceConfig("x", "raw", "x", "", meta, [])
+    table = plugin.load(config).read_all()
+    assert held == [1, 1, 1] and list(plugin.copies.iterdir()) == []
+    assert table.num_rows == 15 and len(set(table["_period"].to_pylist())) == 3
+
+
 def test_changed_raw_bytes_fail_the_build(tmp_path: Path) -> None:
     root = tmp_path / "lake"
     synthetic_lake(root)

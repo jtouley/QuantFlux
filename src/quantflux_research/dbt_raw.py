@@ -35,7 +35,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -249,13 +249,29 @@ class Plugin(BasePlugin):
             return self._read(empty_sql(fields))
         if isinstance(entries[0], JsonFile):
             return self._json(entries, member, fields)
-        parts = [
-            read_sql(
-                extract(self.lake, entry, member, self.copies), entry, fields, absent
-            )
-            for entry in entries
-        ]
-        return self._read(" UNION ALL ".join(parts))
+        return self._datasets(entries, member, fields, absent)
+
+    def _datasets(
+        self,
+        entries: Sequence[PinnedFile],
+        member: str,
+        fields: dict[str, str],
+        absent: Sequence[str],
+    ) -> pyarrow.RecordBatchReader:
+        """The member's rows, file after file. Each copy is removed once it is read:
+        with every 13F file at once they took 14 GB."""
+
+        def batches() -> Iterator[pyarrow.RecordBatch]:
+            for entry in entries:
+                copy = extract(self.lake, entry, member, self.copies)
+                try:
+                    yield from self._read(read_sql(copy, entry, fields, absent))
+                finally:
+                    copy.unlink()
+
+        return pyarrow.RecordBatchReader.from_batches(
+            self._read(empty_sql(fields)).schema, batches()
+        )
 
     def _json(
         self, entries: Sequence[PinnedFile], member: str, fields: dict[str, str]
