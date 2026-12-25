@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 # dbt, DuckDB, pyarrow, pydantic, httpx and PyYAML come at the versions covenant holds for every repository.
 dependencies = [
-    "mcp>=1.26,<2",
+    "mcp>=1.26,<3",
     "odcs-covenant",
 ]
 
