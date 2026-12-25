@@ -606,16 +606,21 @@ def test_the_readmes_setup_trades(house) -> None:
     assert sent["index-fund"] == 1 and sent["my-dip"] > 2
 
 
+def until_short(home: House) -> tuple[str, list[date]]:
+    """Run evenings until something is held short: what, and the days after."""
+    for day in DAYS[START:]:
+        home.evening(day)
+        book = book_of(home.ledger("swing"))
+        short = [name for name, held in book.held.items() if held.quantity < 0]
+        if short:
+            return short[0], DAYS[DAYS.index(day) + 1 :]
+    raise AssertionError("nothing was ever short")
+
+
 def test_a_short_that_doubles_is_stopped_and_the_loop_goes_on(house) -> None:
     home = house(swing=shorts(rebalance=30))
     ledger = home.ledger("swing")
-    for day in DAYS[START:]:
-        home.evening(day)
-        short = [n for n, h in book_of(ledger).held.items() if h.quantity < 0]
-        if short:
-            break
-    (name,) = short
-    left = DAYS[DAYS.index(day) + 1 :]
+    name, left = until_short(home)
     for later in left:
         bar = home.prices[name][later]
         home.prices[name][later] = Bar(*(round(v * 1.5, 2) for v in bar[:4]))
@@ -634,13 +639,7 @@ def test_a_short_that_doubles_is_stopped_and_the_loop_goes_on(house) -> None:
 def test_an_account_a_short_has_emptied_halts_for_good(house) -> None:
     home = house(swing=shorts(rebalance=30, loop={"short_stop_pct": 1000}))
     ledger = home.ledger("swing")
-    for day in DAYS[START:]:
-        home.evening(day)
-        short = [n for n, h in book_of(ledger).held.items() if h.quantity < 0]
-        if short:
-            break
-    (name,) = short
-    left = DAYS[DAYS.index(day) + 1 :]
+    name, left = until_short(home)
     bar = home.prices[name][left[0]]
     home.prices[name][left[0]] = bar._replace(high=bar.high * 5)
     found = [home.evening(day)[0] for day in left[:3]]
@@ -651,12 +650,8 @@ def test_an_account_a_short_has_emptied_halts_for_good(house) -> None:
 
 def test_a_dropped_strategy_buys_its_shorts_back(house) -> None:
     home = house(swing=shorts())
-    for day in DAYS[START:]:
-        home.evening(day)
-        if any(h.quantity < 0 for h in book_of(home.ledger("swing")).held.values()):
-            break
+    _, left = until_short(home)
     home.dropped["swing"] = "it reached the declared loss"
-    at = DAYS.index(day)
-    assert home.evening(DAYS[at + 1])[0].state == "dropped"
-    home.evening(DAYS[at + 2])
+    assert home.evening(left[0])[0].state == "dropped"
+    home.evening(left[1])
     assert not book_of(home.ledger("swing")).held
