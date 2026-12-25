@@ -285,6 +285,8 @@ between the raw zip and an answer is hand-written SQL:
   the next run, and two builds of one lake never run together. `--rollback <id> --reason` serves an earlier
   build that passed, and `--diff [a] [b]` shows the contracts, inputs, row counts
   and columns that changed. A failed build leaves `failure.json`.
+- Going back to the code from before covenant takes one more step: delete `lake/builds/LATEST`, then run
+  `quantflux-build`. That code reads the files this version saved, but not a build it made.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
   them to parameterized SQL, checking every column against the mart's
   contract. A measure that adds rows up names the column it must not be added
