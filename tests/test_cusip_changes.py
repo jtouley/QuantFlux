@@ -1,8 +1,8 @@
 """CUSIPs followed through a change, and every way a ticker passes to another security.
 
-Each made-up security below meets one trap. Ten managers hold it before and after, in
-two report quarters, and the fails-to-deliver files list it from January to June 2026.
-All of it is synthetic (hard rule 11).
+Each made-up security below meets one trap. Twenty-two managers hold it before and
+after, in two report quarters, and the fails-to-deliver files list it from January to
+June 2026. All of it is synthetic (hard rule 11).
 """
 
 import csv
@@ -37,21 +37,26 @@ Q1, Q2 = "31-MAR-2026", "30-JUN-2026"
 JANUARY = date(2026, 1, 1)
 CHANGE, EVE = date(2026, 5, 12), date(2026, 5, 11)
 OCTOBER = datetime(2026, 10, 1, tzinfo=UTC)
-MANAGERS = range(10)
+MANAGERS = range(22)
 
 # A security: ticker, CUSIP before and after, price before and after, new shares per old
 # share (one number, or one per manager) and the names before and after.
-SAME = [1.0] * 10
+SAME = [1.0] * 22
 CHANGES: dict[str, tuple] = {
     # As Exxon Mobil did: a new home, a new issuer number, nothing else changed.
     "MOVE": ("10000A101", "20000B102", 50.0, 50.5, SAME),
-    "SPLT": ("10000C101", "10000C200", 2.0, 20.0, [0.1] * 10),
+    "SPLT": ("10000C101", "10000C200", 2.0, 20.0, [0.1] * 22),
     # A buyer takes the ticker of what it bought, at nearly the same price.
     "TAKE": ("10000D101", "20000E102", 50.0, 51.0, [2 + n / 5 for n in MANAGERS]),
     # What was spun off takes the ticker; the company goes on under another CUSIP.
-    "SPIN": ("10000F101", "20000G102", 100.0, 30.0, SAME),
+    "SPIN": ("10000F101", "20000G102", 100.0, 40.0, SAME),
     # Nothing marks it, but every manager has one share for two, at twice the price.
-    "ADRS": ("10000H101", "20000J102", 50.0, 100.0, [0.5] * 10),
+    "ADRS": ("10000H101", "20000J102", 50.0, 100.0, [0.5] * 22),
+    # The company sold most of itself and gave the ticker to a small part, whose price
+    # happens to be near the old one.
+    "LEFT": ("10000R101", "20000S102", 50.0, 48.0, [1 / 3] * 22),
+    # Every manager still has the share count it had, as those left with one share do.
+    "JUMP": ("10000T101", "10000T200", 2.0, 40.0, SAME),
     "KEEP": ("10000K101", "10000K200", 50.0, 25.0, SAME),
     "CLAS": ("10000N101", "10000N200", 50.0, 50.0, SAME),
     "PAST": ("10000P101", "20000Q102", 50.0, 50.0, SAME),
@@ -113,6 +118,7 @@ def _on(day: date) -> list[list[str]]:
         # The two marks round a change, as the files have them.
         (day == EVE, CHANGES["MOVE"][1], "MOVEZZZZ", "NEW"),
         (day == CHANGE, CHANGES["MOVE"][0], "MOVEXXXX", "OLD"),
+        (day == EVE, CHANGES["LEFT"][1], "LEFTZZZZ", "NEW"),
     ]
     rows += [
         _row(day, cusip, t, 50.0, name) for there, cusip, t, name in others if there
@@ -221,6 +227,8 @@ def _combined(result: MetricResult) -> list[str]:
         ("TAKE", "not_proven"),
         ("SPIN", "not_proven"),
         ("ADRS", "positions_carried"),
+        ("LEFT", "value_left"),
+        ("JUMP", "same_issuer"),
         ("KEEP", "old_lives_on"),
         ("CLAS", "other_class"),
         ("PAST", "new_is_older"),
@@ -247,14 +255,14 @@ def test_a_ticker_that_passed_on_is_judged(
 def test_a_change_of_cusip_is_not_read_as_selling(lake: Path) -> None:
     result = _ask(lake, "move")
     first, second = _table(result)
-    assert (first["holders"], second["holders"]) == ("10", "10")
+    assert (first["holders"], second["holders"]) == ("22", "22")
     assert (second["holders_change"], second["shares_change"]) == ("0", "0")
     assert second["filed_cusips"] == "10000A101 20000B102"
     assert _combined(result) == ["10000A101", "20000B102"]
     old, new = result.security.combined
     assert old.share_basis == new.share_basis
     assert "marked the new CUSIP" in new.combined_because
-    assert "9 managers" in new.combined_because
+    assert "21 managers" in new.combined_because
     assert "?" in result.sql and "20000B102" not in result.sql
     assert set(result.provenance.sources) == {SOURCE, "sec-form13f"}
     # The old CUSIP and the new one lead to the same answer.
@@ -270,16 +278,20 @@ def test_a_change_is_used_only_once_its_file_was_published(lake: Path) -> None:
     assert _table(before) == []
     after = _ask(lake, "MOVE", datetime(2026, 7, 10, 4, tzinfo=UTC))
     assert _combined(after) == ["10000A101", "20000B102"]
-    assert _table(after)[0]["holders"] == "10"
+    assert _table(after)[0]["holders"] == "22"
 
 
 def test_shares_are_not_compared_across_a_reverse_split(lake: Path) -> None:
     result = _ask(lake, "SPLT")
     first, second = _table(result)
     assert second["holders_change"] == "0" and second["shares_change"] == ""
-    assert (first["shares"], second["shares"]) == ("55000", "5500")
+    assert (first["shares"], second["shares"]) == ("253000", "25300")
     assert (first["share_basis"], second["share_basis"]) == ("0", "1")
     assert "not compared" in result.security.notes[0]
+    # A ratio of one share for one is not believed when the price went up 20 times.
+    jumped = _table(_ask(lake, "JUMP"))
+    assert [row["share_basis"] for row in jumped] == ["0", "1"]
+    assert jumped[1]["shares_change"] == ""
     # Before the reports that show the ratio were in, it was not known either way.
     early = _ask(lake, "SPLT", datetime(2026, 8, 16, tzinfo=UTC))
     assert _table(early)[1]["shares_change"] == ""
@@ -301,6 +313,7 @@ def test_what_managers_carried_over_counts_once_they_reported(lake: Path) -> Non
     [
         ("TAKE", "nothing proves"),
         ("SPIN", "nothing proves"),
+        ("LEFT", "under a third of their value"),
         ("KEEP", "listed under another ticker after"),
         ("CLAS", "two different share classes"),
         ("PAST", "listed under another ticker over 45 days before"),
@@ -320,7 +333,7 @@ def test_another_security_is_left_out_and_named(
 def test_a_cusip_without_its_leading_zeros_counts(lake: Path) -> None:
     result = _ask(lake, "ZERO")
     assert result.security.combined[0].also_filed_as == "100Z101"
-    assert [row["holders"] for row in _table(result)] == ["10", "10"]
+    assert [row["holders"] for row in _table(result)] == ["22", "22"]
 
 
 def test_a_ticker_nobody_has_now_is_refused(

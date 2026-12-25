@@ -63,7 +63,9 @@ models:
       not linked: the old CUSIP is listed under another ticker after the change; new_is_older = not linked:
       the new CUSIP was listed under another ticker over 45 days before; long_gap = not linked: more than
       40 days lie between the two; other_class = not linked: the names give two different share classes;
-      not_proven = not linked: nothing proves the ticker stayed with one company.'
+      value_left = not linked: 20 or more managers kept under a third of their value in the new CUSIP,
+      so most of the company went elsewhere; not_proven = not linked: nothing proves the ticker stayed
+      with one company.'
     data_tests:
     - not_null
   - name: is_linked
@@ -73,8 +75,10 @@ models:
     - not_null
   - name: shares_comparable
     data_type: boolean
-    description: True where one old share became one new share, within 10%, for the managers who carried
-      theirs over; false for a reverse split or a merger. Empty where fewer than 5 did.
+    description: True where one old share became one new share, within 5%, for the managers who carried
+      theirs over, and the price did not jump by half or more; false for a split, a consolidation or a
+      merger. The price is asked too because managers left with one share after a reverse split hide it.
+      Empty where fewer than 5 carried theirs over, or no price is known.
   - name: evidence_at
     data_type: timestamp with time zone
     description: When the 13F reports the share ratio rests on were public, the 48th day after the quarter
@@ -116,7 +120,7 @@ models:
       arguments:
         measure_sql: select count(*) FILTER (WHERE "verdict" IS NOT NULL AND "verdict" NOT IN ('same_issuer',
           'pending_mark', 'positions_carried', 'old_lives_on', 'new_is_older', 'long_gap', 'other_class',
-          'not_proven')) from {object}
+          'value_left', 'not_proven')) from {object}
         condition: value = 0.0
         nothing_to_judge: true
       config:

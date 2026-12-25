@@ -11,9 +11,9 @@ select
   CAST(j1."__j1_managers_carried" AS BIGINT) AS "managers_carried",
   CAST(j1."__j1_share_ratio" AS DOUBLE) AS "share_ratio",
   CAST(j1."__j1_at_that_ratio" AS DOUBLE) AS "at_that_ratio",
-  CAST((CASE WHEN refusal IS NOT NULL THEN refusal WHEN same_issuer THEN 'same_issuer' WHEN was_pending AND price_ratio BETWEEN 0.9 AND 1.1 THEN 'pending_mark' WHEN managers_carried >= 5 AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1 AND (price_ratio BETWEEN 0.9 AND 1.1 OR at_that_ratio >= 0.15) THEN 'positions_carried' ELSE 'not_proven' END) AS VARCHAR) AS "verdict",
+  CAST((CASE WHEN refusal IS NOT NULL THEN refusal WHEN managers_carried >= 20 AND price_ratio * share_ratio < 1 / 3.0 THEN 'value_left' WHEN same_issuer THEN 'same_issuer' WHEN was_pending AND price_ratio BETWEEN 0.9 AND 1.1 THEN 'pending_mark' WHEN managers_carried >= 5 AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1 AND (price_ratio BETWEEN 0.9 AND 1.1 OR at_that_ratio >= 0.15) THEN 'positions_carried' ELSE 'not_proven' END) AS VARCHAR) AS "verdict",
   CAST((verdict IN ('same_issuer', 'pending_mark', 'positions_carried')) AS BOOLEAN) AS "is_linked",
-  CAST((CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.9 AND 1.1 END) AS BOOLEAN) AS "shares_comparable",
+  CAST((CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.95 AND 1.05 AND price_ratio BETWEEN 2 / 3.0 AND 1.5 END) AS BOOLEAN) AS "shares_comparable",
   CAST((timezone('America/New_York', CAST(quarter_after + INTERVAL 48 DAY AS TIMESTAMP))) AS TIMESTAMP WITH TIME ZONE) AS "evidence_at",
   CAST((CASE WHEN verdict = 'positions_carried' THEN greatest(evidence_at, timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP))) WHEN verdict = 'pending_mark' THEN timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP)) ELSE timezone('America/New_York', CAST(published_on + INTERVAL 1 DAY AS TIMESTAMP)) END) AS TIMESTAMP WITH TIME ZONE) AS "available_at"
 from {{ ref('int_cusip_changes') }} AS src

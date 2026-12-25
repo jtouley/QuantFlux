@@ -270,13 +270,15 @@ most 40 days lie between them and one of these holds:
   old share times the change in price is within 10% of 1, and either the price stayed
   within 10% or 15% of them moved at exactly that ratio.
 
-They are never linked when the old CUSIP goes on under another ticker, the new one had
+They are never linked when 20 or more managers kept under a third of their value (a
+split-up that left the ticker with a small part), when the old CUSIP goes on under another ticker, the new one had
 another ticker over 45 days before, or the names give two share classes. Everything else
 is `not_proven` and stays apart: a buyer or a spin-off often takes a ticker the next day.
 A change of CUSIP that came with a new ticker is not looked for at all.
 
 Shares are compared across a change only when managers got one new share for an old one
-(`shares_comparable`); after a reverse split only holders and value are. A ticker last
+and the price did not jump (`shares_comparable`); after a reverse split only holders and
+value are. A ticker last
 listed over 180 days before the newest file is refused, since another company may have it.
 
 Rows become usable at midnight New York time after their filing date, since

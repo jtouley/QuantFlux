@@ -12,9 +12,11 @@ description:
     Join two CUSIPs only on rows with is_linked, from available_at on. Compare share counts across them only
     where shares_comparable is true and evidence_at has passed.
   limitations: >-
-    Only a change that kept the ticker is found: one that changed the ticker too is not here. A change that
-    nothing proves is not linked, though many are real, such as a merger that kept the ticker. A refusal rests
-    on every file so far.
+    Only a change that kept the ticker is found: one that changed the ticker too is not here. A change that nothing
+    proves is not linked, though many are real, such as a merger that kept the ticker. A refusal rests on every file
+    and report so far, later ones included; it can only undo a link. A company that cancelled its old shares in a
+    restructuring and kept its issuer number is still one company here, though its old holders kept almost nothing, and
+    a company whose stock became two classes is linked to the class that kept the ticker.
 customProperties:
 - {property: layer, value: marts}
 - {property: source, value: int_cusip_changes}
@@ -106,6 +108,7 @@ schema:
     - {value: new_is_older, label: 'not linked: the new CUSIP was listed under another ticker over 45 days before'}
     - {value: long_gap, label: 'not linked: more than 40 days lie between the two'}
     - {value: other_class, label: 'not linked: the names give two different share classes'}
+    - {value: value_left, label: 'not linked: 20 or more managers kept under a third of their value in the new CUSIP, so most of the company went elsewhere'}
     - {value: not_proven, label: 'not linked: nothing proves the ticker stayed with one company'}
     quality:
     - name: known_verdict
@@ -118,6 +121,7 @@ schema:
     - property: expression
       value: >-
         CASE WHEN refusal IS NOT NULL THEN refusal
+        WHEN managers_carried >= 20 AND price_ratio * share_ratio < 1 / 3.0 THEN 'value_left'
         WHEN same_issuer THEN 'same_issuer'
         WHEN was_pending AND price_ratio BETWEEN 0.9 AND 1.1 THEN 'pending_mark'
         WHEN managers_carried >= 5 AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1
@@ -137,12 +141,14 @@ schema:
     physicalType: BOOLEAN
     logicalType: boolean
     description: >-
-      True where one old share became one new share, within 10%, for the managers who carried theirs over;
-      false for a reverse split or a merger. Empty where fewer than 5 did.
+      True where one old share became one new share, within 5%, for the managers who carried theirs over, and the price
+      did not jump by half or more; false for a split, a consolidation or a merger. The price is asked too because
+      managers left with one share after a reverse split hide it. Empty where fewer than 5 carried theirs over, or no
+      price is known.
     customProperties:
     - property: expression
       value: >-
-        CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.9 AND 1.1 END
+        CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.95 AND 1.05 AND price_ratio BETWEEN 2 / 3.0 AND 1.5 END
   - name: evidence_at
     physicalType: TIMESTAMP WITH TIME ZONE
     logicalType: timestamp
