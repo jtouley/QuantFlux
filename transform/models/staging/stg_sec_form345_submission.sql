@@ -2,8 +2,8 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1000 AND 9999 AND NULLIF(trim("filing_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) END AS "filing_date",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1000 AND 9999 AND NULLIF(trim("period_of_report"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE) END AS "period_of_report",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("filing_date"), ''), '.+\-.+\-[0-9]{4}')) AND NULLIF(trim("filing_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("filing_date"), ''), '%d-%b-%Y') AS DATE) END AS "filing_date",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("period_of_report"), ''), '.+\-.+\-[0-9]{4}')) AND NULLIF(trim("period_of_report"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("period_of_report"), ''), '%d-%b-%Y') AS DATE) END AS "period_of_report",
   NULLIF(trim("document_type"), '') AS "document_type",
   NULLIF(trim("issuercik"), '') AS "issuercik",
   NULLIF(trim("issuername"), '') AS "issuername",

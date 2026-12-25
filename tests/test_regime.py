@@ -419,6 +419,17 @@ def test_the_refresh_covers_each_regime_source_every_day() -> None:
     assert {c.source_id for c in load_rule().components} <= daily
 
 
+def test_no_step_of_the_refresh_is_skipped_for_want_of_a_secret() -> None:
+    """A job that skips its work and ends green hides a lake that no longer grows."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/refresh.yml").read_text())
+    for name, job in flow["jobs"].items():
+        steps = job["steps"]
+        pulls = [i for i, step in enumerate(steps) if step.get("id") == "pull"]
+        assert len(pulls) == 1, name
+        assert not [step for step in steps[: pulls[0] + 1] if "if" in step], name
+        assert not [step for step in steps if "continue-on-error" in step], name
+
+
 def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
     load_fsi(tmp_path, fsi_csv(today()))
 

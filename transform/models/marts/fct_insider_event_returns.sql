@@ -6,13 +6,13 @@ select
   CAST(src."plan" AS VARCHAR) AS "plan",
   CAST((year(filing_date)) AS BIGINT) AS "filing_year",
   CAST((count(*)) AS BIGINT) AS "events",
-  CAST((sum(abn_5)) AS DOUBLE) AS "sum_abn_5",
-  CAST((sum(abn_5 * abn_5)) AS DOUBLE) AS "sumsq_abn_5",
-  CAST((sum(abn_21)) AS DOUBLE) AS "sum_abn_21",
-  CAST((sum(abn_21 * abn_21)) AS DOUBLE) AS "sumsq_abn_21",
-  CAST((sum(abn_63)) AS DOUBLE) AS "sum_abn_63",
-  CAST((sum(abn_63 * abn_63)) AS DOUBLE) AS "sumsq_abn_63",
-  CAST((max(outcome_available_at)) AS TIMESTAMP WITH TIME ZONE) AS "available_at"
+  CAST(CASE WHEN count(abn_5) >= 30 THEN sum(abn_5) END AS DOUBLE) AS "sum_abn_5",
+  CAST(CASE WHEN count(abn_5) >= 30 THEN sum(abn_5 * abn_5) END AS DOUBLE) AS "sumsq_abn_5",
+  CAST(CASE WHEN count(abn_21) >= 30 THEN sum(abn_21) END AS DOUBLE) AS "sum_abn_21",
+  CAST(CASE WHEN count(abn_21) >= 30 THEN sum(abn_21 * abn_21) END AS DOUBLE) AS "sumsq_abn_21",
+  CAST(CASE WHEN count(abn_63) >= 30 THEN sum(abn_63) END AS DOUBLE) AS "sum_abn_63",
+  CAST(CASE WHEN count(abn_63) >= 30 THEN sum(abn_63 * abn_63) END AS DOUBLE) AS "sumsq_abn_63",
+  CAST(CASE WHEN count(outcome_available_at) >= 30 THEN max(outcome_available_at) END AS TIMESTAMP WITH TIME ZONE) AS "available_at"
 from {{ ref('int_insider_event_outcomes') }} AS src
 where entry_day <= filing_date + INTERVAL 7 DAY AND abn_63 IS NOT NULL
 group by 1, 2, 3, 4, 5

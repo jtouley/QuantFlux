@@ -30,10 +30,14 @@ def unpaced(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run(
-    patch: pytest.MonkeyPatch, lake: Path, client: httpx.Client, *argv: str
+    patch: pytest.MonkeyPatch,
+    lake: Path,
+    client: httpx.Client,
+    *argv: str,
+    agent: str = AGENT,
 ) -> None:
     patch.setenv("QUANTFLUX_LAKE", str(lake))
-    patch.setenv("QUANTFLUX_SEC_USER_AGENT", AGENT)
+    patch.setenv("QUANTFLUX_SEC_USER_AGENT", agent)
     patch.setattr(sys, "argv", ["quantflux-ingest", *argv])
     # A client per run, as the command makes one; only ingest sees the stand-in.
     transport = client._transport
@@ -131,6 +135,25 @@ def test_a_missing_file_stops_only_itself_but_a_refused_key_stops_the_run(
     with pytest.raises(SystemExit):
         run(monkeypatch, tmp_path / "b", client, daily, *days, "2026-03-06")
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("source_id", ["massive-splits", "sec-form13f"])
+def test_a_run_without_its_secret_fails(
+    source_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub gives a job an empty text for a secret nobody has set."""
+
+    def publisher(request: httpx.Request) -> httpx.Response:
+        assert "authorization" not in request.headers
+        return httpx.Response(401)
+
+    monkeypatch.setenv("QUANTFLUX_MASSIVE_API_KEY", "")
+    client = httpx.Client(transport=httpx.MockTransport(publisher))
+    asked = ["--new"] if source_id.startswith("sec-") else []
+    with pytest.raises(SystemExit) as stopped:
+        run(monkeypatch, tmp_path, client, source_id, *asked, agent="")
+    assert stopped.value.code
+    assert not manifests(tmp_path, source(source_id))
 
 
 def test_the_command_sets_a_file_aside_and_takes_it_back(

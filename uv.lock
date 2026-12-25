@@ -964,7 +964,7 @@ wheels = [
 [[package]]
 name = "odcs-covenant"
 version = "0.1.0"
-source = { git = "https://github.com/jtouley/covenant#b7163da81c3453ab32aa1ba1e50ea66c64287d3d" }
+source = { git = "https://github.com/jtouley/covenant#d2dd0693d8bdbf77259062bcf38bf6c36a95ee04" }
 dependencies = [
     { name = "dbt-core" },
     { name = "dbt-duckdb" },

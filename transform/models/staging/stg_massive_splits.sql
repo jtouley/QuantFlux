@@ -3,7 +3,7 @@
 select
   NULLIF(trim("split_id"), '') AS "split_id",
   NULLIF(trim("symbol"), '') AS "symbol",
-  CASE WHEN year(CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE)) BETWEEN 1000 AND 9999 AND NULLIF(trim("execution_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE) END AS "execution_date",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE)) BETWEEN 1 AND 9999 AND (year(CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE)) >= 1000 OR regexp_full_match(NULLIF(trim("execution_date"), ''), '[0-9]{4}\-.+\-.+')) AND NULLIF(trim("execution_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("execution_date"), ''), '%Y-%m-%d') AS DATE) END AS "execution_date",
   TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("split_from"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("split_from"), '') END AS DOUBLE) AS "split_from",
   TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("split_to"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("split_to"), '') END AS DOUBLE) AS "split_to",
   "_snapshot_id",

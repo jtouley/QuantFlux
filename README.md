@@ -168,9 +168,8 @@ in the repository.
 Run `quantflux-backup push` once before the first of them. It makes the datasets, and a
 pull of one that is not there is refused.
 
-A job without its secrets says so and still ends green, so look at its log once after
-setting it up. This repository is public, so the
-jobs print counts and rule names only and keep no artifacts. They serve nothing:
+A job without one of its secrets fails, and GitHub mails you. This repository is public,
+so the jobs print counts and rule names only and keep no artifacts. They serve nothing:
 run `quantflux-backup pull` and `quantflux-build` where the research server runs.
 
 ## Load SEC company facts
