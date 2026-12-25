@@ -63,6 +63,9 @@ class FakeAlpaca(httpx.BaseTransport):
         self.fills_at_once = True
         # How much of a new buy fills at once when only a part of it does.
         self.part: str | None = None
+        self.no_shorts = False
+        # What becomes of a replacement: it is made, refused, or it loses to a fill.
+        self.on_replace = "replace"
         self.on_cancel = "cancel"
         self.account_changes: dict = {}
         self.position_changes: dict = {}
@@ -142,17 +145,23 @@ class FakeAlpaca(httpx.BaseTransport):
             if f["symbol"] == symbol
         ) + self.moved.get(symbol, Decimal(0))
 
+    def _closing_side(self, symbol: str) -> str:
+        return "buy" if self._held(symbol) < 0 else "sell"
+
     def _reserved(self, symbol: str) -> Decimal:
+        """Shares that open orders on the closing side have a claim on."""
+        side = self._closing_side(symbol)
         return sum(
             Decimal(o["qty"]) - Decimal(o["filled_qty"])
             for o in self.orders
             if o["symbol"] == symbol
-            and o["side"] == "sell"
+            and o["side"] == side
             and o["status"] in LIVE_STATES - {"held"} | {"pending_cancel"}
         )
 
     def _account(self) -> dict:
-        value = sum(self._held(name) * price for name, price in self.prices.items())
+        worth = [self._held(name) * price for name, price in self.prices.items()]
+        value = sum(worth)
         today = self.clock.now.astimezone(EXCHANGE_TIME).date().isoformat()
         yesterday = max(d["date"] for d in self._calendar() if d["date"] < today)
         return {
@@ -167,6 +176,9 @@ class FakeAlpaca(httpx.BaseTransport):
             "maintenance_margin": "0",
             "non_marginable_buying_power": str(self.cash),
             "buying_power": str(self.cash * 2),
+            "short_market_value": str(sum(min(Decimal(0), each) for each in worth)),
+            "shorting_enabled": True,
+            "multiplier": "2",
             "account_blocked": False,
             "trading_blocked": False,
             "trade_suspended_by_user": False,
@@ -186,9 +198,9 @@ class FakeAlpaca(httpx.BaseTransport):
                     "asset_id": str(UUID(int=7)),
                     "asset_class": "us_equity",
                     "symbol": symbol,
-                    "side": "long",
+                    "side": "long" if held > 0 else "short",
                     "qty": str(held),
-                    "qty_available": str(held - self._reserved(symbol)),
+                    "qty_available": str(abs(held) - self._reserved(symbol)),
                     "cost_basis": str(held * 100),
                     "current_price": str(price),
                 }
@@ -277,6 +289,8 @@ class FakeAlpaca(httpx.BaseTransport):
             return httpx.Response(404, json={"message": "order not found", "code": 1})
         if request.method == "DELETE":
             return self._delete(found[0])
+        if request.method == "PATCH":
+            return self._replace(found[0], json.loads(request.content))
         return httpx.Response(200, json=self.nested(found[0]))
 
     def nested(self, item: dict) -> dict:
@@ -311,19 +325,29 @@ class FakeAlpaca(httpx.BaseTransport):
         body = {"code": 40310000, "message": message, "account": ACCOUNT_NUMBER}
         return httpx.Response(status, json=body)
 
-    def _post(self, body: dict) -> httpx.Response:
+    def _refusal(self, body: dict) -> httpx.Response | None:
         if any(
             o["client_order_id"] == body["client_order_id"]
             and o["status"] in LIVE_STATES
             for o in self.orders
         ):
             return self._refuse(422, "client_order_id must be unique")
-        symbol, sells = body["symbol"], body["side"] == "sell"
-        free = self._held(symbol) - self._reserved(symbol)
-        if sells and Decimal(body["qty"]) > free:
+        symbol, buys = body["symbol"], body["side"] == "buy"
+        held, closes = self._held(symbol), body["position_intent"].endswith("close")
+        free = abs(held) - self._reserved(symbol)
+        if closes and (held * (1 if buys else -1) >= 0 or Decimal(body["qty"]) > free):
             return self._refuse(403, "insufficient qty available for order")
+        if not closes and not buys and self.no_shorts:
+            return self._refuse(403, "account is not allowed to short")
         if self._crosses(body):
             return self._refuse(403, "potential wash trade detected")
+        return None
+
+    def _post(self, body: dict) -> httpx.Response:
+        refused = self._refusal(body)
+        if refused is not None:
+            return refused
+        symbol, buys = body["symbol"], body["side"] == "buy"
         fields = {
             key: body[key]
             for key in ("client_order_id", "symbol", "side", "qty", "type")
@@ -342,7 +366,7 @@ class FakeAlpaca(httpx.BaseTransport):
             self.add(
                 status="held",
                 symbol=symbol,
-                side="sell",
+                side="sell" if buys else "buy",
                 qty=body["qty"],
                 type="stop",
                 stop_price=body["stop_loss"]["stop_price"],
@@ -352,7 +376,7 @@ class FakeAlpaca(httpx.BaseTransport):
             )
         answer = json.loads(json.dumps(self.nested(entry)))
         entry["status"] = "new" if self.is_open else "accepted"
-        if self.part is not None and not sells:
+        if self.part is not None and body["position_intent"].endswith("open"):
             self.fill(entry, self.part)
         elif self.fills_at_once and self.is_open and self._marketable(entry):
             self.fill(entry)
@@ -367,14 +391,15 @@ class FakeAlpaca(httpx.BaseTransport):
             and o["side"] != body["side"]
             and o["status"] in LIVE_STATES
         ]
-        if body["side"] == "buy":
-            guarded = any(o["stop_price"] for o in resting)
-            return guarded and body.get("order_class") != "oto"
-        return any(
-            body["type"] in ("market", "stop")
-            or Decimal(o["limit_price"]) >= Decimal(body["limit_price"])
-            for o in resting
-        )
+        if body.get("order_class") == "oto":
+            return False
+        if any(o["stop_price"] or o["type"] == "market" for o in resting):
+            return True
+        if body["type"] in ("market", "stop"):
+            return bool(resting)
+        sign = 1 if body["side"] == "buy" else -1
+        limit = Decimal(body["limit_price"])
+        return any((limit - Decimal(o["limit_price"])) * sign >= 0 for o in resting)
 
     def _marketable(self, item: dict) -> bool:
         price = self.prices[item["symbol"]]
@@ -384,6 +409,11 @@ class FakeAlpaca(httpx.BaseTransport):
             return False
         limit = Decimal(item["limit_price"])
         return limit >= price if item["side"] == "buy" else limit <= price
+
+    def _fill_side(self, item: dict) -> str:
+        """A fill that opens a short, or adds to one, has a side of its own."""
+        opens = item["side"] == "sell" and self._held(item["symbol"]) <= 0
+        return "sell_short" if opens else item["side"]
 
     def fill(self, item: dict, quantity: str | None = None, price: str | None = None):
         """Fill an order in part or in full. A full entry wakes its stop."""
@@ -397,7 +427,7 @@ class FakeAlpaca(httpx.BaseTransport):
                 "id": self._activity_id(),
                 "order_id": item["id"],
                 "symbol": item["symbol"],
-                "side": item["side"],
+                "side": self._fill_side(item),
                 "qty": str(size),
                 "price": str(paid),
                 "transaction_time": stamp(self.clock.now),
@@ -411,6 +441,33 @@ class FakeAlpaca(httpx.BaseTransport):
             for other in self.orders:
                 if other["parent"] == item["id"] and other["status"] == "held":
                     other["status"] = "new"
+
+    def _replace(self, item: dict, body: dict) -> httpx.Response:
+        """A new order in the place of an old one, which reads as replaced.
+
+        A 200 does not mean it was made: the old one can fill first.
+        """
+        if item["status"] not in {"new", "partially_filled", "held"}:
+            return self._refuse(422, "cannot replace order")
+        if self.on_replace == "refuse":
+            return self._refuse(422, "order replacement is not supported")
+        same = ("symbol", "side", "qty", "type", "parent", "group_id", "group_role")
+        kept = {key: item[key] for key in same if key in item}
+        new = self.add(
+            status="new",
+            **kept | body,
+            limit_price=item["limit_price"],
+            replaces=item["id"],
+        )
+        answer = json.loads(json.dumps(self.nested(new)))
+        if self.on_replace == "fill":
+            self.fill(item)
+            new["status"] = "rejected"
+        elif self.on_replace == "drop":
+            new["status"] = "rejected"
+        else:
+            item["status"] = "replaced"
+        return httpx.Response(200, json=answer)
 
     def _delete(self, item: dict) -> httpx.Response:
         if item["status"] in {"filled", "canceled", "expired", "rejected", "replaced"}:

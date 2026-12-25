@@ -98,7 +98,8 @@ def reconcile_paper(gateway: Gateway) -> tuple[bool, str]:
             "\nAlpaca does not show the last close yet. Run this again later today: "
             "without it that day does not count."
         )
-    return ok, text
+    notes = (gateway.loose_stops(), gateway.shorts_note())
+    return ok, "\n".join([text, *(note.strip() for note in notes if note)])
 
 
 def accept_position(
@@ -107,8 +108,10 @@ def accept_position(
     """Take what the broker shows of a position nobody could follow as reviewed."""
     if not args.reason.strip():
         raise ValueError("Accepting a position needs a reason")
-    if not re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", args.quantity):
-        raise ValueError("--quantity is the number of shares Alpaca shows, or 0")
+    if not re.fullmatch(r"-?[0-9]{1,12}(\.[0-9]{1,9})?", args.quantity):
+        raise ValueError(
+            "--quantity is the number of shares Alpaca shows, below 0 for a short, or 0"
+        )
     review = account.review(args.symbol, Decimal(args.quantity))
     payload = {"broker": account.name} | review.model_dump(mode="json")
     event_id = ledger.append("adjustment", payload | {"reason": args.reason}, now)
@@ -173,7 +176,9 @@ def _parser() -> argparse.ArgumentParser:
         help="Accept what Alpaca shows of a position its fills do not explain",
     )
     accept.add_argument("--symbol", required=True)
-    accept.add_argument("--quantity", required=True, help="Shares Alpaca shows, or 0")
+    accept.add_argument(
+        "--quantity", required=True, help="Shares Alpaca shows (-6 for 6 short), or 0"
+    )
     accept.add_argument("--reason", required=True)
     accept.set_defaults(run=None)
     for command in (compare, review):

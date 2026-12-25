@@ -257,6 +257,12 @@ class DayBroker:
             broker_order_id=sent.order_id, status="open", stop_order_id=stop
         )
 
+    def replace_stop(
+        self, broker_order_id: str, order: Order, client_order_id: str, today: date
+    ) -> BrokerOrder:
+        """No strategy here moves a stop, and the day book has no rule for one."""
+        raise OrderRefused("Refused: this account moves no stop. The old one stays.")
+
     def cancel(self, broker_order_id: str) -> bool:
         item = self.book_now.orders.get(broker_order_id)
         if item is not None and item.kind == "stop":

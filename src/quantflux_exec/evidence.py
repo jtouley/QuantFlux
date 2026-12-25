@@ -22,7 +22,7 @@ wrote.
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -261,7 +261,7 @@ class _Chain:
             return "no proposal"
         if order.strategy_id != self.strategy:
             return "a proposal of another strategy"
-        sent = self._sent(proposal_id)
+        sent = self.sent(proposal_id)
         if sent is None:
             return "no mark that the gateway sent it"
         answers = self._agreed(proposal_id, sent)
@@ -269,7 +269,7 @@ class _Chain:
             return "no person's confirmation before it was sent"
         return self._check_gap(proposal_id, answers[-1], sent, records)
 
-    def _sent(self, proposal_id: str) -> datetime | None:
+    def sent(self, proposal_id: str) -> datetime | None:
         intent = self.intents.get(proposal_id)
         if intent is None or intent["payload"].get("proposal_id") != proposal_id:
             return None
@@ -304,19 +304,27 @@ class _Chain:
         ]
 
     def follow_gap(
-        self, proposal_id: str, records: Iterable[dict[str, Any]], filled: Decimal
+        self,
+        proposal_id: str,
+        records: Iterable[dict[str, Any]],
+        filled: Decimal,
+        moves: Mapping[str, Decimal],
     ) -> str | None:
         """What is missing between a follow-up stop and the prompt that promised it.
 
-        The entry's own chain is judged apart. `filled` is what the entry bought.
+        The entry's own chain is judged apart. `filled` is what the entry bought, and
+        `moves` are the prices a person has moved its stop to. The follow-up names the
+        one it took, so that a move the broker turned down counts for nothing.
         """
         entry_id = self.follows(proposal_id)
         stop, entry = self.order(proposal_id), self.order(entry_id)
         if stop is None or entry is None or self.follows(entry_id) is not None:
             return "a stop that follows no entry"
-        if not _is_the_stop_of(stop, entry, filled):
+        sent, entered = self.sent(proposal_id), self.sent(entry_id)
+        source = self.proposals[proposal_id]["payload"].get("price_from")
+        price = entry.attached_stop if source is None else moves.get(source)
+        if not _is_the_stop_of(stop, entry, filled, price):
             return "a stop that is not the one its entry carried, for what filled"
-        sent, entered = self._sent(proposal_id), self._sent(entry_id)
         if sent is None or entered is None:
             return "no mark that the gateway sent it"
         promised = {a["id"]: a for a in self._agreed(entry_id, entered)}
@@ -370,7 +378,9 @@ class _Chain:
         return self._named_otherwise(ours | {"follows": None}, records)
 
 
-def _is_the_stop_of(stop: Order, entry: Order, filled: Decimal) -> bool:
+def _is_the_stop_of(
+    stop: Order, entry: Order, filled: Decimal, price: Decimal | None
+) -> bool:
     """Whether an order is the stop an entry carried, for the part that filled."""
     if entry.purpose != "entry" or entry.attached_stop is None or filled == 0:
         return False
@@ -381,7 +391,7 @@ def _is_the_stop_of(stop: Order, entry: Order, filled: Decimal) -> bool:
         "quantity": abs(filled),
         "order_type": "stop",
         "limit_price": None,
-        "stop_price": entry.attached_stop,
+        "stop_price": price,
         "purpose": "exit",
         "attached_stop": None,
     }
@@ -404,7 +414,7 @@ class _Orders:
         self.stops = {item.get("stop_order_id") for item in self.records} | {
             item.get("broker_order_id")
             for item in self.records
-            if chain.follows(item.get("proposal_id"))
+            if chain.follows(item.get("proposal_id")) or item.get("moves")
         }
         self.stops.discard(None)
         # Stops the gateway cancelled itself to send a flatten.
@@ -457,9 +467,25 @@ class _Orders:
             if entry_id is None:
                 return self.chain.gap(proposal_id, records)
             filled = self._filled(self.entry_ids.get(entry_id, ()))
-            return self.chain.follow_gap(proposal_id, records, filled)
+            moves = self._moves_of(entry_id)
+            return self.chain.follow_gap(proposal_id, records, filled, moves)
         except UNREADABLE:
             return "a record that cannot be read"
+
+    def _moves_of(self, entry_id: str) -> dict[str, Decimal]:
+        """Proposals that moved an entry's stop with a person's yes, and to what."""
+        ids, found = set(), {}
+        for record in self.records:
+            proposal_id = record.get("proposal_id")
+            if self.chain.follows(proposal_id) == entry_id:
+                ids.add(record.get("broker_order_id"))
+            elif record.get("moves") in ids - {None} and record.get("broker_order_id"):
+                order = self.chain.order(proposal_id)
+                own = [r for r in self.records if r.get("proposal_id") == proposal_id]
+                if order is not None and self.chain.gap(proposal_id, own) is None:
+                    ids.add(record.get("broker_order_id"))
+                    found[proposal_id] = order.stop_price
+        return found
 
     def _filled(self, order_ids: Iterable[str]) -> Decimal:
         wanted = set(order_ids)
@@ -556,9 +582,10 @@ class _Orders:
         if order is None or not parents:
             return False
         filled = self._filled(parents[:1])
-        confirmed = {order.underlying: f"{-order.quantity.normalize():f}"}
+        size = order.quantity if order.legs[0].side == "buy" else -order.quantity
+        confirmed = {order.underlying: f"{-size.normalize():f}"}
         whole = json.loads(item["at_broker"]) == confirmed
-        return whole and 0 < filled < order.quantity
+        return whole and filled * size > 0 and abs(filled) < order.quantity
 
     @staticmethod
     def _words(item: dict[str, str]) -> str:
@@ -752,6 +779,25 @@ def _open_questions(readings: tuple[Reading, ...]) -> list[str]:
     ]
 
 
+def _short_costs(orders: _Orders, readings: Iterable[Reading]) -> list[str]:
+    """What a paper account leaves out of a short's result, when there was one."""
+    names = {key for r in readings for key, size in r.held.items() if size < 0}
+    for proposal_id in orders.entry_ids:
+        order = orders.chain.order(proposal_id)
+        if order is not None and order.purpose == "entry":
+            sold = any(
+                leg.side == "sell" and leg.asset_class == "stock" for leg in order.legs
+            )
+            names |= {order.underlying} if sold else set()
+    if not names:
+        return []
+    return [
+        f"SHORTS WERE HELD OR SENT ({', '.join(sorted(names))}). The paper account "
+        "charges no borrowing fee and no dividend that went ex, so their profit here "
+        "is higher than a real account's would have been",
+    ]
+
+
 def _notes(
     orders: _Orders,
     readings: tuple[Reading, ...],
@@ -765,6 +811,7 @@ def _notes(
         if not any(at <= look and (after is None or look < after) for look in looks)
     ]
     found = [_told(change) for change in changes]
+    found += _short_costs(orders, readings)
     seen = _bare(readings, "gateway", set())
     found += [f"{text} (seen between two runs)" for text in seen]
     if blind:

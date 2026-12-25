@@ -29,9 +29,11 @@ from quantflux_exec.history import (
     LedgerAdjustment,
     LedgerFill,
     PlacedOrder,
+    moved_stops,
     placed_orders,
     recorded_adjustments,
     recorded_fills,
+    where_moved,
 )
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
@@ -76,6 +78,8 @@ class LedgerSide(Frozen):
     # Proposals sent to a broker, a call that failed or never returned included.
     sent: frozenset[str]
     changes: tuple[LedgerAdjustment, ...] = ()
+    # The stops that proposals sent to a broker were to move, by proposal.
+    moving: dict[str, str] = {}
 
 
 class BrokerSide(Frozen):
@@ -99,6 +103,10 @@ class _Step(NamedTuple):
 
     order_id: str | None
     quantity: Decimal
+    at: datetime
+    # What is held from here on, once the owner has accepted a position. It takes the
+    # place of a sum that nobody could follow.
+    holds: Decimal | None = None
     # New shares for each old one, on a split.
     ratio: Decimal = Decimal(1)
 
@@ -124,48 +132,85 @@ def _text(quantities: Mapping[str, Decimal]) -> str:
 
 
 def _stop_after(
-    stop: Decimal, entry_id: str, stop_id: str, steps: Sequence[_Step]
+    stop: Decimal,
+    entry_id: str,
+    stop_ids: Sequence[str],
+    steps: Sequence[_Step],
+    since: datetime | None = None,
 ) -> tuple[Decimal, bool | None]:
     """The size an entry's own stop must have, and whether it must still rest.
 
     It starts at the whole entry and shrinks to the position as exits fill, never
     back up. It is done when the position closes, at the size it had until then.
     Whether it rests is None once it has filled itself, in part or in full.
+
+    `since` is when the stop was last sent anew, at the size `stop`: what came before
+    is in that size already.
     """
     entered = [at for at, step in enumerate(steps) if step.order_id == entry_id]
     if not entered:
         return stop, False
     held = Decimal(0)
     for at, step in enumerate(steps):
-        if step.order_id == stop_id:
+        if step.order_id in stop_ids:
             return stop, None
-        held += step.quantity
+        held = held + step.quantity if step.holds is None else step.holds
         if at < entered[-1]:
             continue
         if held * stop >= 0:
             return stop, False
-        stop = max(stop, -held) if stop < 0 else min(stop, -held)
+        if since is None or step.at > since:
+            stop = min(stop, -held, key=abs)
     return stop, True
 
 
-def _steps(
-    key: str, fills: Iterable[LedgerFill], changes: Iterable[LedgerAdjustment]
-) -> list[_Step]:
-    """All that moved a position: its fills, and the splits and name changes between.
+class _Path:
+    """All that moved one position, whatever names it had."""
 
-    A position goes on under its new name.
+    def __init__(self) -> None:
+        self.steps: list[_Step] = []
+
+    def held(self) -> Decimal:
+        held = Decimal(0)
+        for step in self.steps:
+            held = held + step.quantity if step.holds is None else step.holds
+        return held
+
+
+def _go_on(paths: dict[str, _Path], change: LedgerAdjustment) -> None:
+    """Take a position over to the name a change gives it, with what is held there."""
+    path = paths.pop(change.from_instrument, None) or _Path()
+    other = paths.get(change.to_instrument)
+    if other is not None and other.held():
+        path.steps = sorted([*other.steps, *path.steps], key=lambda step: step.at)
+        other.steps = path.steps  # one position from here on, whoever asks
+    paths[change.to_instrument] = path
+    holds = change.added if change.kind == "review" else None
+    size = change.added - change.removed
+    ratio = change.added / change.removed if change.removed else Decimal(1)
+    path.steps.append(_Step(None, size, change.at, holds, ratio))
+
+
+def _steps(
+    entry_id: str, fills: Iterable[LedgerFill], changes: Iterable[LedgerAdjustment]
+) -> list[_Step]:
+    """All that moved the position an entry opened: fills, splits and name changes.
+
+    A position goes on under its new name, and shares already held there join it. The
+    old name can later belong to another company, whose trades are not its.
     """
-    steps, names = [], {key}
+    paths: dict[str, _Path] = {}
+    ours: _Path | None = None
     for item in timeline(fills, changes):
         if isinstance(item, LedgerFill):
-            if item.instrument in names:
-                steps.append(_Step(item.broker_order_id, item.quantity))
-        elif item.from_instrument in names:
-            names.add(item.to_instrument)
-            change = item.added - item.removed
-            ratio = item.added / item.removed if item.removed else Decimal(1)
-            steps.append(_Step(None, change, ratio))
-    return steps
+            path = paths.setdefault(item.instrument, _Path())
+            step = _Step(item.broker_order_id, item.quantity, item.filled_at)
+            path.steps.append(step)
+            if item.broker_order_id == entry_id:
+                ours = path
+        else:
+            _go_on(paths, item)
+    return [] if ours is None else ours.steps
 
 
 def _as_sent(steps: Sequence[_Step], split: Decimal) -> list[_Step]:
@@ -175,17 +220,20 @@ def _as_sent(steps: Sequence[_Step], split: Decimal) -> list[_Step]:
         if step.order_id is None:
             later *= step.ratio
         else:
-            found.append(_Step(step.order_id, step.quantity * later / split))
+            size = step.quantity * later / split
+            found.append(_Step(step.order_id, size, step.at))
     return found[::-1]
 
 
-def _until_done(steps: Sequence[_Step], entry_id: str, stop_id: str) -> list[_Step]:
+def _until_done(
+    steps: Sequence[_Step], entry_id: str, stop_ids: Sequence[str]
+) -> list[_Step]:
     """The steps while an entry's stop could rest. A split after that is not its own."""
     held, entered = Decimal(0), False
     for at, step in enumerate(steps, start=1):
         held += step.quantity
         entered = entered or step.order_id == entry_id
-        if step.order_id == stop_id or (entered and held == 0):
+        if step.order_id in stop_ids or (entered and held == 0):
             return list(steps[:at])
     return list(steps)
 
@@ -196,17 +244,42 @@ def _expected_stop(
     settled: bool,
     fills: Iterable[LedgerFill],
     changes: Iterable[LedgerAdjustment],
+    stop_ids: Sequence[str],
+    last: PlacedOrder | None,
 ) -> _Expected:
-    """An entry's own stop, after the exits the ledger recorded."""
+    """An entry's own stop, after the exits the ledger recorded.
+
+    `stop_ids` are the IDs it has had: a stop that is moved goes on under a new one.
+    `last` is the order that moved it last, for the shares that were left then.
+    """
     ((key, quantity),) = order_quantities(item.order).items()
-    steps = _steps(key, fills, changes)
+    size, since = -quantity, None
+    if last is not None:
+        ((key, size),) = order_quantities(last.order).items()
+        since = last.recorded_at
+    steps = _steps(item.broker_order_id, fills, changes)
     if split != 1:
-        lived = _until_done(steps, item.broker_order_id, item.stop_order_id)
+        lived = _until_done(steps, item.broker_order_id, stop_ids)
         steps = _as_sent(lived, split)
-    size, rests = _stop_after(
-        -quantity, item.broker_order_id, item.stop_order_id, steps
-    )
+    size, rests = _stop_after(size, item.broker_order_id, stop_ids, steps, since)
     return _Expected({key: size}, None, item.order.attached_stop, settled, rests)
+
+
+def _moved(
+    stop: _Expected, chain: Sequence[str], moved: Mapping[str, PlacedOrder]
+) -> dict[str, _Expected]:
+    """What an entry's stop must look like under each ID it has had.
+
+    Only the last may rest. Each of the others ended for the size the next one took.
+    """
+    found, price = {}, stop.stop_price
+    for order_id in chain[:-1]:
+        after = moved[order_id].order
+        found[order_id] = stop._replace(
+            quantities=order_quantities(after), stop_price=price, rests=False
+        )
+        price = after.stop_price
+    return found | {chain[-1]: stop._replace(stop_price=price)}
 
 
 def _expected(
@@ -225,9 +298,10 @@ def _expected(
     expected = {}
     placed = tuple(placed)
     followed = {item.follows for item in placed if item.broker_order_id is not None}
+    moved = moved_stops(placed, {key: item.status for key, item in records.items()})
     for item in placed:
         settled = item.recorded_at <= as_of
-        if item.broker_order_id is not None:
+        if item.broker_order_id is not None and item.broker_order_id not in expected:
             expected[item.broker_order_id] = _Expected(
                 order_quantities(item.order),
                 item.order.limit_price,
@@ -237,15 +311,19 @@ def _expected(
         if item.stop_order_id is not None:
             entry = records.get(item.broker_order_id)
             entered = entry is not None and entry.status == "filled"
+            chain = where_moved(item.stop_order_id, moved)
+            last = moved[chain[-2]] if len(chain) > 1 else None
             held = records.get(item.stop_order_id)
             split = Decimal(1) if held is None else held.split
-            stop = _expected_stop(item, split, settled and entered, fills, changes)
+            stop = _expected_stop(
+                item, split, settled and entered, fills, changes, chain, last
+            )
             if item.proposal_id in followed:
                 # Its entry filled in part. An order of its own guards that part.
                 sizes = order_quantities(item.order)
                 whole = {key: -quantity for key, quantity in sizes.items()}
                 stop = stop._replace(quantities=whole, must_exist=False, rests=False)
-            expected[item.stop_order_id] = stop
+            expected |= _moved(stop, chain, moved)
     return expected
 
 
@@ -319,7 +397,7 @@ def _unplaced(
 def _compare_orders(
     placed: Iterable[PlacedOrder],
     recorded: Iterable[LedgerFill],
-    sent: frozenset[str],
+    ledger: LedgerSide,
     broker: BrokerSide,
     as_of: datetime,
     changes: Sequence[LedgerAdjustment],
@@ -333,6 +411,11 @@ def _compare_orders(
         ours_by_id[fill.fill_id] for fill in broker.fills if fill.fill_id in ours_by_id
     ]
     expected = _expected(placed, records, fills, as_of, changes)
+    # A move whose record is missing explains why its old stop ended.
+    for order_id, record in records.items():
+        old = ledger.moving.get(record.client_order_id)
+        if order_id not in expected and old in expected:
+            expected[old] = expected[old]._replace(rests=None)
     differences: list[_Difference] = []
     for order_id, ours in expected.items():
         record = records.get(order_id)
@@ -342,7 +425,7 @@ def _compare_orders(
             filled = {key: total / record.split for key, total in filled.items()}
         differences += _placed_differences(order_id, ours, record, filled)
     differences += [
-        _unplaced(record, sent, filled_quantities(broker.fills, order_id))
+        _unplaced(record, ledger.sent, filled_quantities(broker.fills, order_id))
         for order_id, record in records.items()
         if order_id not in expected
     ]
@@ -400,9 +483,7 @@ def reconcile(
         placed = [order for order in ledger.orders if order.broker == name]
         recorded = [fill for fill in ledger.fills if fill.broker == name]
         changes = [change for change in ledger.changes if change.broker == name]
-        held, found = _compare_orders(
-            placed, recorded, ledger.sent, side, as_of, changes
-        )
+        held, found = _compare_orders(placed, recorded, ledger, side, as_of, changes)
         found += _compare_fills(recorded, side, as_of)
         differing = {difference.broker_order_id for difference in found}
         matched += [order_id for order_id in held if order_id not in differing]
@@ -504,8 +585,8 @@ def recover_orders(
                 "stop_order_id": result.stop_order_id,
                 "recovered": True,
             }
-            if "follows" in proposal:
-                payload["follows"] = proposal["follows"]
+            links = ("follows", "moves")
+            payload |= {key: proposal[key] for key in links if key in proposal}
             ledger.append("order", payload, clock())
             found += 1
     return found
@@ -568,6 +649,11 @@ def run_reconciliation(
             event["payload"]["proposal_id"] for event in ledger.events("intent")
         ),
         changes=recorded_adjustments(ledger),
+        moving={
+            event["id"]: event["payload"]["moves"]
+            for event in ledger.events("proposal")
+            if "moves" in event["payload"]
+        },
     )
     result = reconcile(ours, sides, as_of)
     event_id = ledger.append("reconciliation", result.model_dump(mode="json"), as_of)

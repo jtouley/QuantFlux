@@ -27,6 +27,8 @@ from exec_fixtures import (
     Clock,
     admin,
     environment,
+    leg,
+    order,
     place,
     result_file,
 )
@@ -50,11 +52,6 @@ from quantflux_exec.server import (
     PRICE_FREE_CHECKS,
     gateway_from_environment,
 )
-
-
-@pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
 
 
 @pytest.fixture
@@ -326,6 +323,18 @@ def test_the_owner_accepts_a_position_from_the_shell(
     assert admin(monkeypatch, *command, "40", "--reason", "x") == 1
 
 
+def test_the_owner_accepts_a_short_from_the_shell(account, monkeypatch, capsys) -> None:
+    fake, regime = account
+    gateway = gateway_from_environment()
+    place(gateway, regime, order(leg("sell"), attached_stop="105"))
+    fake.moved["ACME"] = Decimal(4)
+    unlock(gateway)
+    command = ("accept-position", "--symbol", "ACME", "--reason", "x", "--quantity")
+    assert admin(monkeypatch, *command, "6") == 1
+    assert admin(monkeypatch, *command, "-6") == 0
+    assert "Accepted -6 ACME" in capsys.readouterr().out
+
+
 def test_starting_finishes_an_entry_an_earlier_run_left(account, capsys) -> None:
     fake, regime = account
     fake.part = "4"
@@ -396,6 +405,7 @@ def test_every_check_that_shows_a_price_is_withheld(paper) -> None:
     assert names > PRICE_FREE_CHECKS
     assert names - PRICE_FREE_CHECKS == {
         "options_size",
+        "stop_move",
         "shorts",
         "margin",
         "crypto",

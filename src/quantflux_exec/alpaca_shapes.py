@@ -71,6 +71,10 @@ class Account(Shape):
     balance_asof: date | None = None
     maintenance_margin: AtLeastZero
     non_marginable_buying_power: Number
+    # Without these two a short is refused, and without the third any entry.
+    shorting_enabled: StrictBool | None = None
+    multiplier: Number | None = None
+    short_market_value: Number | None = None
     account_blocked: StrictBool
     trading_blocked: StrictBool
     trade_suspended_by_user: StrictBool

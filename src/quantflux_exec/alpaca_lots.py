@@ -1,5 +1,7 @@
 """What an account's activities say that Alpaca does not: lots, losses, day trades.
 
+A short position is lots of negative size, at the price they were sold for.
+
 Alpaca's account object no longer holds a day-trade count, and it never gave the
 day a position was opened or the sales made at a loss. All three follow from the
 complete list of fills, with the splits and name changes between them, which this
@@ -24,9 +26,10 @@ SHARE = Decimal("1e-9")
 
 
 class Lot(NamedTuple):
+    # Below zero for shares sold short.
     quantity: Decimal
     price: Decimal
-    bought_on: date
+    opened_on: date
 
 
 class Unread(NamedTuple):
@@ -40,10 +43,10 @@ class Unread(NamedTuple):
 
 
 class Walk(NamedTuple):
-    # What is left of each buy, oldest first, by symbol.
+    # What is left of each opening, oldest first, by symbol.
     lots: dict[str, list[Lot]]
     losses: tuple[LossSale, ...]
-    # One entry for each order that sold shares of a symbol bought earlier that day.
+    # One entry for each order that closed shares of a symbol opened earlier that day.
     day_trades: tuple[date, ...]
     # Splits and name changes that added up.
     applied: tuple[Adjustment, ...]
@@ -56,35 +59,39 @@ class Walk(NamedTuple):
     def last_bought(self, symbol: str) -> date | None:
         """The day shares were last added.
 
-        The day-trade check asks whether a sale today would close something bought
+        The day-trade check asks whether a close today would undo something opened
         today, and adding to an old position does that too.
         """
-        return max((lot.bought_on for lot in self.lots.get(symbol, [])), default=None)
+        return max((lot.opened_on for lot in self.lots.get(symbol, [])), default=None)
 
 
-def _sell(lots: list[Lot], quantity: Decimal, price: Decimal) -> tuple[list[Lot], bool]:
-    """The lots a sale leaves, first in first out, and whether it was at a loss.
+def _close(lots: list[Lot], shares: Decimal, price: Decimal) -> tuple[list[Lot], bool]:
+    """The lots a close leaves, first in first out, and whether it was at a loss.
 
-    A loss against the average cost counts as well as one against the lots sold:
-    Alpaca itself uses the average within a day and first in first out after it.
+    A loss against the average price counts as well as one against the lots closed:
+    Alpaca itself uses the average within a day and first in first out after it. A
+    short loses when it is bought back for more than it was sold for.
     """
     held = sum(lot.quantity for lot in lots)
+    side = 1 if held > 0 else -1
     average = sum(lot.quantity * lot.price for lot in lots) / held
-    loss, left = price < average, []
+    loss, left = (price - average) * side < 0, []
     for lot in lots:
-        used = min(lot.quantity, quantity)
-        quantity -= used
-        loss = loss or (used > 0 and price < lot.price)
-        if lot.quantity > used:
-            left.append(lot._replace(quantity=lot.quantity - used))
+        used = min(abs(lot.quantity), shares)
+        shares -= used
+        loss = loss or (used > 0 and (price - lot.price) * side < 0)
+        if abs(lot.quantity) > used:
+            left.append(lot._replace(quantity=lot.quantity - side * used))
     return left, loss
 
 
 class _Walker:
-    def __init__(self) -> None:
+    def __init__(self, short_sales: frozenset[str]) -> None:
+        # Fills Alpaca calls short sales. No other sale may open a short.
+        self.short_sales = short_sales
         self.lots: dict[str, list[Lot]] = {}
         self.losses: list[LossSale] = []
-        self.bought: set[tuple[str, date]] = set()
+        self.opened: set[tuple[str, date]] = set()
         self.round_trips: dict[tuple[str, date, str], None] = {}
         self.applied: list[Adjustment] = []
         self.gaps: dict[str, str] = {}
@@ -97,20 +104,22 @@ class _Walker:
 
     def fill(self, fill: Fill) -> None:
         symbol, day = fill.instrument, fill.filled_at.astimezone(EXCHANGE_TIME).date()
-        if fill.quantity > 0:
-            self.bought.add((symbol, day))
+        held, short_sale = self.held(symbol), fill.fill_id in self.short_sales
+        opens = held * fill.quantity >= 0
+        if opens and (fill.quantity > 0 or short_sale):
+            self.opened.add((symbol, day))
             self.lots.setdefault(symbol, []).append(Lot(fill.quantity, fill.price, day))
             return
-        if (symbol, day) in self.bought:
+        if (symbol, day) in self.opened:
             self.round_trips[(symbol, day, fill.broker_order_id)] = None
-        if -fill.quantity > self.held(symbol):
+        if opens or short_sale or abs(fill.quantity) > abs(held):
             self.gaps.setdefault(
-                symbol, "its fills sell more than they and the actions followed bought"
+                symbol, "its fills close more than they and the actions followed opened"
             )
             self.lots.pop(symbol, None)
             self._lose(symbol, day)  # not known, so counted as a loss
             return
-        left, loss = _sell(self.lots[symbol], -fill.quantity, fill.price)
+        left, loss = _close(self.lots[symbol], abs(fill.quantity), fill.price)
         self.lots[symbol] = left
         if loss:
             self._lose(symbol, day)
@@ -119,6 +128,7 @@ class _Walker:
         if change.kind == "review":
             self._review(change)
             return
+        change = self._for_a_short(change)
         source, target = change.from_instrument, change.to_instrument
         fits = self.held(source) == change.removed
         if not fits or (source != target and self.held(target)):
@@ -149,6 +159,29 @@ class _Walker:
             ]
         self.applied.append(change)
 
+    def _for_a_short(self, change: Adjustment) -> Adjustment:
+        """A change read the other way round, when a short is what it fits.
+
+        Which sign Alpaca gives the entries of a short is not documented. Either it
+        counts shares and not whose they are, and both signs turn. Or the entry that
+        adds shares settles the old debt, and the names of a name change turn.
+        """
+        old, new = change.to_instrument, change.from_instrument
+        if change.removed > 0 and self.held(new) == -change.removed:
+            return change.model_copy(
+                update={"removed": -change.removed, "added": -change.added}
+            )
+        if change.kind != "name_change" or self.held(old) != -change.added:
+            return change
+        return change.model_copy(
+            update={
+                "from_instrument": old,
+                "to_instrument": new,
+                "removed": -change.added,
+                "added": -change.removed,
+            }
+        )
+
     def _review(self, change: Adjustment) -> None:
         """The owner's reviewed position takes the place of all that came before."""
         symbol = change.to_instrument
@@ -169,8 +202,9 @@ def walk(
     fills: Iterable[Fill],
     adjustments: Sequence[Adjustment] = (),
     unread: Sequence[Unread] = (),
+    short_sales: frozenset[str] = frozenset(),
 ) -> Walk:
-    walker = _Walker()
+    walker = _Walker(short_sales)
     reviewed = {
         change.to_instrument for change in adjustments if change.kind == "review"
     }

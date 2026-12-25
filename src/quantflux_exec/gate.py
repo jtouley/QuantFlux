@@ -32,6 +32,7 @@ from quantflux_exec.models import (
     StopOut,
     Strategy,
     instrument_key,
+    order_quantities,
 )
 
 CLOCK_SKEW_SECONDS = 5
@@ -44,6 +45,18 @@ class Check(Frozen):
     name: str
     status: Literal["pass", "warn", "fail"]
     detail: str
+
+
+class RestingStop(Frozen):
+    """An open stop that an order would take the place of."""
+
+    broker_order_id: str
+    instrument: str
+    # What it would trade, signed: negative sells.
+    quantity: Decimal
+    stop_price: Decimal
+    # A part of it has filled: the broker replaces no such stop.
+    part_filled: bool = False
 
 
 class GateContext(Frozen):
@@ -68,6 +81,10 @@ class GateContext(Frozen):
     last_exits: dict[str, AwareDatetime] | None
     stop_outs: tuple[StopOut, ...] | None
     reconciliation: ReconciliationState | None
+    # The stop this order says it moves, and what the broker shows of it: None when it
+    # shows no such stop at rest.
+    moves: str | None = None
+    moved_stop: RestingStop | None = None
 
 
 def _pass(name: str, detail: str = "Within limits") -> Check:
@@ -506,7 +523,9 @@ def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
 
     Runs for exits too: selling the long leg of a spread or the shares under a
     covered call would leave a naked short. An order may leave a shortfall
-    only if it makes no shortfall worse.
+    only if it makes no shortfall worse. A closing order that does not
+    raise what short puts need is never refused for what it costs. Otherwise a short
+    put, whose loss has a ceiling, could lock in a short stock, whose loss has none.
     """
     name = "options_defined_risk"
     legs = [leg for leg in order.legs if leg.option]
@@ -529,12 +548,12 @@ def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
     def put_shortfall(holdings: list[Holding], cash: Decimal) -> Decimal:
         return max(Decimal(0), _put_obligation(holdings) - cash)
 
+    if order.purpose != "entry" and _put_obligation(after) <= _put_obligation(before):
+        return _pass(name, "Closes a position and asks no more of short puts")
     debit = order_debit(order, ctx)
     cash = ctx.portfolio.cash
     if debit is None:
-        if _put_obligation(after) > _put_obligation(before):
-            return _fail(name, "No price to measure the cash short puts need")
-        debit = Decimal(0)
+        return _fail(name, "No price to measure the cash short puts need")
     if put_shortfall(after, cash - debit) > put_shortfall(before, cash):
         return _fail(name, _cash_reason(after))
     return _pass(name, "Every short option stays covered after the order")
@@ -623,6 +642,35 @@ def check_options_size(order: Order, ctx: GateContext) -> Check:
             ),
         ],
     )
+
+
+def check_stop_move(order: Order, ctx: GateContext) -> Check:
+    """A stop moves only where it lowers risk, for the same shares.
+
+    Up under a long, down over a short, and not past the last price, where it would
+    trigger at once.
+    """
+    name = "stop_move"
+    if ctx.moves is None:
+        return _pass(name, "Moves no stop")
+    stop = ctx.moved_stop
+    if stop is None or stop.broker_order_id != ctx.moves:
+        return _fail(name, "The stop to move does not rest at the broker")
+    if order.purpose != "exit" or order.order_type != "stop":
+        return _fail(name, "Only a stop takes the place of a stop")
+    if stop.part_filled:
+        return _fail(name, "The stop is filling. Flatten what is left instead")
+    if order_quantities(order) != {stop.instrument: stop.quantity}:
+        return _fail(name, "The moved stop must be for the same shares")
+    sign = 1 if stop.quantity < 0 else -1
+    if (order.stop_price - stop.stop_price) * sign <= 0:
+        return _fail(name, "A stop only moves up under a long, or down over a short")
+    quote = leg_quote(order, order.legs[0], ctx)
+    if quote is None:
+        return _fail(name, "No quote to compare the new stop with")
+    if (quote.price - order.stop_price) * sign <= 0:
+        return _fail(name, "The new stop would trigger at once")
+    return _pass(name, f"Moves from {stop.stop_price:f} to {order.stop_price:f}")
 
 
 def check_shorts(order: Order, ctx: GateContext) -> Check:
@@ -738,17 +786,42 @@ def check_order_type(order: Order, ctx: GateContext) -> Check:
     return _fail(name, detail) if distance > limit else _pass(name, detail)
 
 
+def _covers_short_stock(order: Order) -> bool:
+    leg = order.legs[0]
+    return order.purpose != "entry" and leg.asset_class == "stock" and leg.side == "buy"
+
+
+def _close_first(order: Order, after: Decimal, parts: dict[str, Decimal]) -> str:
+    """What to close before a hedge, so that the rest does not stand bare."""
+    if order.purpose == "entry":
+        return ""
+    same_side = sorted(key for key, value in parts.items() if value * after > 0)
+    return f". This would close a hedge: first close some of {', '.join(same_side)}"
+
+
 def check_position_size(order: Order, ctx: GateContext) -> Check:
+    """Exposure to one underlying, also when a close would lay it bare.
+
+    Buying back short stock always passes: its loss has no ceiling. So does a flatten
+    nobody can measure, as in a halted stock: it is the way out.
+    """
     name = "position_size"
+    if _covers_short_stock(order):
+        return _pass(name, "Buys back short stock, whose loss has no ceiling")
     underlying = ctx.quotes.get(order.underlying)
     added = order_exposure(order, ctx)
     if underlying is None or added is None:
-        return _fail(name, "No underlying quote or option delta")
-    current = sum(
-        _position_exposure(position, underlying.price)
+        missing = "No underlying quote or option delta"
+        if order.purpose == "flatten":
+            detail = f"NOT MEASURED: {missing}. A flatten does not wait"
+            return Check(name=name, status="warn", detail=detail)
+        return _fail(name, missing)
+    parts = {
+        position.key: _position_exposure(position, underlying.price)
         for position in ctx.portfolio.positions
         if position.underlying == order.underlying
-    )
+    }
+    current = sum(parts.values(), Decimal(0))
     after = current + added
     if abs(after) <= abs(current):
         return _pass(name, "Reduces exposure to this underlying")
@@ -760,7 +833,10 @@ def check_position_size(order: Order, ctx: GateContext) -> Check:
     label = "Delta-adjusted exposure"
     if times > 1:
         label += f", counted {times:f} times for the fund's leverage,"
-    return _cap(name, abs(after) * times, limit, ctx, label)
+    found = _cap(name, abs(after) * times, limit, ctx, label)
+    if found.status != "fail":
+        return found
+    return _fail(name, found.detail + _close_first(order, after, parts))
 
 
 def _decline(
@@ -879,6 +955,8 @@ def check_day_trades(order: Order, ctx: GateContext) -> Check:
     name = "day_trades"
     if order.purpose == "flatten":
         return _pass(name, "Flattening is never blocked")
+    if ctx.moves is not None:
+        return _pass(name, "Moving a stop trades nothing")
     broker = route(order, ctx)
     limits = ctx.limits.day_trades
     if broker is None or broker in limits.exempt_brokers:
@@ -988,6 +1066,7 @@ CHECKS: tuple[Callable[[Order, GateContext], Check], ...] = (
     check_leverage,
     check_options_defined_risk,
     check_options_size,
+    check_stop_move,
     check_shorts,
     check_margin,
     check_crypto,

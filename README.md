@@ -587,26 +587,33 @@ Quotes keep the timestamps you give them, so the freshness check refuses old one
 | --- | --- |
 | `get_portfolio` | Positions, cash and margin use, keyed by account alias |
 | `propose_order` | Records a thesis, cited research result IDs, the order and an exit plan. Places nothing. |
+| `propose_stop_move` | Records a proposal to move a resting stop: up under a long, down over a short, for the same shares. Moves nothing. |
 | `check_order` | Runs the gate and returns each check, the max loss and the broker it routes to |
 | `place_order` | Re-checks, asks the person to confirm every field, re-checks again, then routes |
 | `cancel_order` | Cancels an open order this gateway placed |
 | `kill_switch` | Cancels open orders and blocks new risk |
 
-The gate runs 21 checks: kill switch, reconciliation, account, closing orders,
-instrument, option cover, option premium, shorts, margin, crypto, order type,
+The gate runs 23 checks: kill switch, reconciliation, account, closing orders,
+instrument, leverage, option cover, option premium, stop moves, shorts, margin, crypto, order type,
 position size, daily loss, drawdown, cooldown, stoploss guard, order budget, day
 trades, data freshness, wash sales and regime. A missing quote, delta, strategy or regime reading fails the check. An
 entry needs a cited `get_regime` result no older than the regime freshness limit.
 
 The option check runs on the book as it would be after the fill, for exits as
 well as entries, so closing the long leg of a spread or the shares under a
-covered call is refused while the short leg is open. The total premium cap counts
+covered call is refused while the short leg is open. A closing order is never refused
+for what it costs, unless it raises what short puts need, as selling the long put of a
+spread does. The total premium cap counts
 a held spread at the larger of what its long legs cost and its worst loss at
 expiry.
 
 An exit must fit in what resting exits leave of the position, so two full-size
 exits cannot both rest; the refusal names the orders to cancel first. An entry's
-attached stop does not count, so it can sit beside a target. A flatten cancels the
+attached stop does not count, so it can sit beside a target. Shares that have a stop
+take no second one: move the first with `propose_stop_move`. The old stop rests until
+the new one has taken its place, so there is no moment without one. A move is refused
+while the market is closed and once a part of the stop has filled. When Alpaca has not
+confirmed a move yet, the answer says `NOT CONFIRMED`. A flatten cancels the
 resting orders that would close the same position, hand-placed ones included,
 records each cancel and passes the gate again before it is sent. If a cancel is
 not confirmed, the flatten is refused. A single-leg order has ratio 1; its
@@ -664,15 +671,21 @@ the simulator or proven to be a paper one, and it checks again at each order.
 ## Trade an Alpaca paper account
 
 The same gate, confirmation and ledger, over an account that outlives a restart.
-Long US stocks and ETFs only: options, shorts, crypto and borrowed money are
-refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
+US stocks and ETFs, long, or short with a stop: options, crypto, borrowed money and
+anything that is not easy to borrow are refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
 real paper account can prove.
 
 1. Sign up at Alpaca. A paper-only account needs just an email address. Open a **new**
    paper account for QuantFlux, funded with about what you would trade live, and
    place nothing in it by hand. The adapter follows every fill from the first.
-2. In that account's settings, turn short selling off and set the margin multiplier
-   to 1. Check that the market data use you declare covers automated trading.
+2. Decide whether this account may sell short.
+   **No:** in its settings turn short selling off and set the margin multiplier to 1,
+   and leave both `shorts` limits at 0. Any one of the three refuses every short.
+   **Yes:** it needs $2,000 of equity or more, short selling on and a multiplier of 2
+   or more. In `config/risk.yaml` set both `shorts` limits above 0, and add `short`
+   (beside `stock`) to the strategy's `asset_classes`. A multiplier of 2 lends you
+   nothing here: every entry, a short too, must still fit in the account's own cash.
+   Either way, check that the market data use you declare covers automated trading.
 3. Generate the paper account's API keys. The key ID starts with `PK`.
 4. Set your own limits in `config/risk.yaml`. The template's zeros refuse every
    order. For long stock the ones that matter are `mode: paper`, the `alpaca` alias
@@ -717,7 +730,8 @@ What differs from the simulator:
 - The model sees verdicts, quantities and cash, but no price, equity or percentage
   worked out from one: Alpaca's data terms keep those from an MCP server. You see
   them in the confirmation. A verdict still says a little about the price, so the
-  model may propose six orders a day in one stock. Stops and market flattens do not
+  model may propose six orders a day in one stock, and
+  look at the verdict on each six times. Stops and market flattens do not
   count.
 - An entry without a stop lasts for the day. One with a stop, and any whole-share
   limit or stop exit, rests until cancelled.
@@ -739,6 +753,22 @@ What differs from the simulator:
   queue behind other tools: it blocks new entries at once and ends an entry's wait.
 - A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
   plain one as a possible wash trade.
+- **A short can lose more than it can earn, without limit.** Its confirmation says so
+  beside what the stop would lose at its price, and a price that jumps past the stop
+  loses more. It also says whether Alpaca lists the stock as easy to borrow. That is
+  asked again right before the order goes out, and a stock that no longer is stops it.
+- While you are short, a dividend that goes ex is owed by you. The lender can ask for
+  the shares back, and Alpaca can then buy them at any price without asking. If the
+  stock turns hard to borrow, `get_portfolio` and `reconcile` say
+  `BORROWING HAS CHANGED`; nothing is closed for you, and a cover is always allowed. A
+  purchase Alpaca makes itself shows up as an order nobody here sent. If the short's
+  stop is still there, the answers say `A STOP IS LARGER THAN WHAT IS HELD`: cancel it.
+- **A paper short's profit is not a real one's.** The paper account charges neither the
+  borrowing fee nor the dividend. The portfolio, `reconcile` and the scorecard say so
+  whenever a short is or was held. The backtester has no shorts at all, so the eight
+  weeks below cannot judge a strategy that sells short.
+- An entry never works against what you hold: no short of a stock you own, and no buy
+  of one you are short. Close that first. A cover never buys more than you owe.
 - After a lost answer the gateway looks for the order and never sends it twice. If it
   cannot be found, everything but a flatten waits: reconcile after two minutes. If it
   is found later, orders proposed before that must be proposed again.

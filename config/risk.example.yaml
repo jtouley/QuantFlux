@@ -11,7 +11,7 @@ options:
   max_premium_per_trade_pct: 0
   max_premium_total_pct: 0
   min_days_to_expiry: 7
-shorts:
+shorts:                     # 0 refuses every short, whatever the account allows
   max_per_name_pct: 0
   max_gross_pct: 0
 margin:

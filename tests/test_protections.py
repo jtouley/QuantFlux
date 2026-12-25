@@ -2,16 +2,13 @@
 
 from datetime import timedelta
 from decimal import Decimal
-from pathlib import Path
 
-import pytest
 from exec_fixtures import (
     LIMITS,
     NOW,
     TODAY,
     YES,
     arguments,
-    build_world,
     contract,
     leg,
     make_gateway,
@@ -40,11 +37,6 @@ SHORT = order(leg("sell"), limit_price=100, attached_stop=104)
 NO_WAIT = LIMITS.model_copy(
     update={"cooldown": LIMITS.cooldown.model_copy(update={"minutes_after_exit": 0})}
 )
-
-
-@pytest.fixture
-def world(tmp_path: Path):
-    return build_world(tmp_path)
 
 
 def history(ledger: Ledger):
