@@ -1,0 +1,131 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: fct_daily_bars
+name: 'Daily bars for backtests: total-return index and estimated half-spread'
+version: 1.3.0
+status: active
+description:
+  purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
+    return, and an estimate of what crossing the spread costs that day.
+  usage: Read close as a total-return index (its level is arbitrary; its ratios are returns). Read a
+    row only from available_at. Built from vendor data licensed for personal use, so results stay
+    private.
+  limitations: The index starts at 1 on a symbol's first bar in the lake. The spread is the Abdi-Ranaldo
+    estimate over the last 21 bars, floored at zero, and is noisy for thin names; a backtest adds its
+    own slippage on top. Splits and dividends are applied only on or after their own dates.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_daily_returns}
+schema:
+- name: fct_daily_bars
+  physicalName: fct_daily_bars
+  physicalType: table
+  description: One row per symbol and trading day.
+  dataGranularityDescription: One row per symbol and New York trading day.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
+  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - name: close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Total-return index, compounding every daily total return up to and including this day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
+        over (partition by symbol order by day rows between unbounded preceding and current row))
+  - name: raw_close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The last trade price as traded.
+    customProperties:
+    - {property: expression, value: src.close}
+  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar.'}
+  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - name: half_spread_bps
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: "Half the estimated bid-ask spread in basis points, from the last 21 bars' spread terms, floored at zero; null before a symbol's second bar."
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        5000 * sqrt((avg(src.chl_term) over (partition by symbol order by day rows between 20 preceding
+        and current row) + abs(avg(src.chl_term) over (partition by symbol order by day rows between
+        20 preceding and current row))) / 2)
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: When the bar is final, 4 pm New York time on its day.
+    customProperties:
+    - {property: expression, value: "timezone('America/New_York', CAST(day AS TIMESTAMP) + INTERVAL 16 HOUR)"}
+  quality:
+  - name: returns_present
+    description: Every bar but a symbol's first has a return (0 of 5,950,318 lacked one when calibrated). The rules on the size of returns pass when there are none. Counts the bars without one.
+    type: sql
+    query: select count(*) - count(distinct symbol) - count(total_return) from {object}
+    mustBe: 0
+    dimension: completeness
+    severity: error
+  - name: market_wide_move
+    description: No day's median return across all symbols reaches 15% (the largest was 2.8% when calibrated); a bigger one is a bad file or a missed split, not a market move.
+    type: sql
+    query: >-
+      select coalesce(max(abs(median_return)), 0) from
+      (select day, median(total_return) as median_return from {object} group by day)
+    mustBeLessThan: 0.15
+    dimension: accuracy
+    severity: error
+    businessImpact: Every signal and backtest that day would trade on a move that did not happen.
+  - name: extreme_returns
+    description: Under 1% of daily returns move more than 50% (0.13% when calibrated); more means splits or bad prints are leaking into returns.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5)
+      / nullif(count(*), 0), 0) from {object}
+    unit: percent
+    mustBeLessThan: 1
+    dimension: accuracy
+    severity: error
+  - name: extreme_returns_rising
+    description: At most 0.25% of daily returns move more than 50%; above that is worth a look before it becomes an error.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where abs(total_return) > 0.5)
+      / nullif(count(*), 0), 0) from {object}
+    unit: percent
+    mustBeLessOrEqualTo: 0.25
+    dimension: accuracy
+    severity: warning
+  - name: no_missing_trading_days
+    description: Every NYSE session between the first and last loaded day has bars, so a missed file shows. Counts the sessions with none.
+    type: sql
+    query: >-
+      select count(*) from (select day from {calendar}
+      where day between (select min(day) from {object}) and (select max(day) from {object})
+      except select day from {object})
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A missing day merges two days of returns into one and hides any trade signal on it.
+  - name: bars_only_on_sessions
+    description: No bar falls on a day the NYSE was closed. Counts the days that do. A day past the end of calendars/nyse.yaml counts too, so extend and review that file first.
+    type: sql
+    query: >-
+      select count(*) from (select day from {object} except select day from {calendar})
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: A bar on a closed day is a wrong date or a bad file, and shifts every return after it.
+  - name: fresh_bars
+    description: The newest bar is at most five days old; with no bars yet there is none to judge.
+    type: sql
+    query: select coalesce(date_diff('day', max(day), current_date), 0) from {object}
+    mustBeLessOrEqualTo: 5
+    dimension: timeliness
+    severity: warning

@@ -1,0 +1,561 @@
+"""The broker interface the gateway routes to, and a simulated broker.
+
+No live adapter exists yet. The simulator fills marketable orders at the quote
+so the gate, ledger and confirmation flow can be exercised without a broker.
+Resting limit and stop orders fill when `set_quote` moves the price through
+them. An entry's attached stop rests at the simulator as a protective order
+once the entry fills, shrinks with its position and is cancelled when that is
+closed. No closing order opens a position: one that no longer fits is cancelled.
+
+A broker also remembers every order it was sent, whoever sent it. The simulator
+keeps that memory in a file of its own, so that reconciliation, which runs in
+another process, compares our ledger with something we did not write into it.
+"""
+
+import json
+import os
+from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal, Protocol
+from uuid import uuid4
+
+from pydantic import AwareDatetime
+
+from quantflux_exec.models import (
+    EXCHANGE_TIME,
+    Borrow,
+    BrokerName,
+    Frozen,
+    LossSale,
+    OpenOrder,
+    OptionContract,
+    Order,
+    Position,
+    Quote,
+    instrument_key,
+    key_multiplier,
+    order_quantities,
+)
+
+SIM_SHORT_MAINTENANCE = Decimal("0.30")
+# Where simulator runs keep their order history, under the lake.
+SIM_HISTORY = "sim-broker"
+
+
+OrderStatus = Literal["open", "filled", "rejected", "cancelled"]
+
+
+class Fill(Frozen):
+    fill_id: str
+    broker_order_id: str
+    instrument: str
+    quantity: Decimal
+    price: Decimal
+    filled_at: AwareDatetime
+
+
+class BrokerOrder(Frozen):
+    broker_order_id: str
+    status: OrderStatus
+    fills: tuple[Fill, ...] = ()
+    stop_order_id: str | None = None
+
+
+class OrderRecord(Frozen):
+    """One order as the broker remembers it, whoever placed it."""
+
+    broker_order_id: str
+    # The ID the sender gave it: our proposal ID on every order we send.
+    client_order_id: str | None
+    status: OrderStatus
+    # Signed quantity ordered, by instrument key: positive buys, negative sells.
+    quantities: dict[str, Decimal]
+    limit_price: Decimal | None
+    stop_price: Decimal | None
+    submitted_at: AwareDatetime
+    # The entry this order protects, for the stop an entry carried.
+    attached_to: str | None = None
+
+
+def filled_quantities(fills: Sequence[Fill], order_id: str) -> dict[str, Decimal]:
+    """Signed quantity one order has filled, by instrument key."""
+    total: dict[str, Decimal] = {}
+    for fill in fills:
+        if fill.broker_order_id == order_id:
+            filled = total.get(fill.instrument, Decimal(0)) + fill.quantity
+            total[fill.instrument] = filled
+    return total
+
+
+def open_orders(
+    name: BrokerName, records: Iterable[OrderRecord], fills: Sequence[Fill]
+) -> tuple[OpenOrder, ...]:
+    """What rests at a broker, and how much of each order is left to fill."""
+    resting = []
+    for record in records:
+        if record.status != "open":
+            continue
+        filled = filled_quantities(fills, record.broker_order_id)
+        resting.append(
+            OpenOrder(
+                broker=name,
+                broker_order_id=record.broker_order_id,
+                remaining={
+                    key: quantity - filled.get(key, Decimal(0))
+                    for key, quantity in record.quantities.items()
+                },
+                attached=record.attached_to is not None,
+            )
+        )
+    return tuple(resting)
+
+
+class Book(Frozen):
+    """One broker's account state, keyed by our alias and never its number."""
+
+    equity: Decimal
+    cash: Decimal
+    day_start_equity: Decimal
+    maintenance_requirement: Decimal
+    positions: tuple[Position, ...]
+
+
+class OrderHistory(Protocol):
+    """The read-only part of a broker that reconciliation needs."""
+
+    name: BrokerName
+
+    def order_history(self) -> tuple[OrderRecord, ...]:
+        """Every order the account has held, orders we never placed included."""
+        ...
+
+    def executions(self) -> tuple[Fill, ...]:
+        """Every fill on the account, oldest first."""
+        ...
+
+
+class Broker(OrderHistory, Protocol):
+    def book(self, account_alias: str, today: date) -> Book: ...
+
+    def quotes(self, keys: set[str]) -> dict[str, Quote]: ...
+
+    def borrow(self, symbol: str) -> Borrow | None: ...
+
+    def day_trades_5d(self, today: date) -> int: ...
+
+    def loss_sales(self, since: date) -> tuple[LossSale, ...]: ...
+
+    def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
+        """Send an order.
+
+        A closing order must never open a position: the broker cancels one whose
+        position is gone, and keeps an entry's attached stop within what is held.
+        """
+        ...
+
+    def cancel(self, broker_order_id: str) -> bool:
+        """Cancel an open order. True only once the broker confirms it."""
+        ...
+
+    def cancel_all(self) -> int: ...
+
+
+class SimHistory(Frozen):
+    """What one simulator run remembers, as its file holds it. It cannot trade."""
+
+    name: BrokerName
+    run_id: str
+    started_at: AwareDatetime
+    orders: tuple[OrderRecord, ...]
+    fills: tuple[Fill, ...]
+
+    @classmethod
+    def read(cls, path: Path) -> "SimHistory":
+        return cls.model_validate_json(path.read_bytes())
+
+    def order_history(self) -> tuple[OrderRecord, ...]:
+        return self.orders
+
+    def executions(self) -> tuple[Fill, ...]:
+        return self.fills
+
+
+class _Holding:
+    def __init__(
+        self,
+        underlying: str,
+        asset_class: str,
+        option: OptionContract | None,
+        opened_on: date,
+    ) -> None:
+        self.underlying = underlying
+        self.asset_class = asset_class
+        self.option = option
+        self.opened_on = opened_on
+        self.quantity = Decimal(0)
+        self.cost_basis = Decimal(0)
+
+
+class SimBroker:
+    """An in-memory broker for tests and rehearsal.
+
+    Positions, cash and open orders are lost on exit. With a history directory,
+    the run's orders and fills stay in `sim-<run id>.json` there.
+    """
+
+    def __init__(
+        self,
+        cash: Decimal,
+        quotes: dict[str, Quote] | None = None,
+        borrow: dict[str, Borrow] | None = None,
+        name: BrokerName = "alpaca",
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        history_dir: Path | None = None,
+    ) -> None:
+        self.name: BrokerName = name
+        self.clock = clock
+        self.cash = cash
+        self.day_start_equity = cash
+        self.day = clock().astimezone(EXCHANGE_TIME).date()
+        self.market = dict(quotes or {})
+        self.borrowable = dict(borrow or {})
+        self.holdings: dict[str, _Holding] = {}
+        self.open_orders: dict[str, Order] = {}
+        self.protective: set[str] = set()
+        self.stops_for: dict[str, str] = {}
+        self.fills: list[Fill] = []
+        self.records: dict[str, OrderRecord] = {}
+        self.losses: list[LossSale] = []
+        self.day_trades: list[date] = []
+        # Order IDs are unique per simulator run, so a restart never reuses one.
+        self.run_id = uuid4().hex[:12]
+        self._next_id = 0
+        self.started_at = clock()
+        self._history_path: Path | None = None
+        if history_dir is not None:
+            history_dir.mkdir(parents=True, exist_ok=True)
+            self._history_path = history_dir / f"sim-{self.run_id}.json"
+        self._save()
+
+    @classmethod
+    def from_file(cls, path: Path, history_dir: Path | None = None) -> "SimBroker":
+        state = json.loads(path.read_bytes(), parse_float=Decimal)
+        return cls(
+            Decimal(state["cash"]),
+            {
+                key: Quote.model_validate(q)
+                for key, q in state.get("quotes", {}).items()
+            },
+            {
+                key: Borrow.model_validate(b)
+                for key, b in state.get("borrow", {}).items()
+            },
+            history_dir=history_dir,
+        )
+
+    def _save(self) -> None:
+        """Replace the history file, so a reader never meets a half-written one."""
+        if self._history_path is None:
+            return
+        history = SimHistory(
+            name=self.name,
+            run_id=self.run_id,
+            started_at=self.started_at,
+            orders=self.order_history(),
+            fills=self.executions(),
+        )
+        partial = self._history_path.with_suffix(".tmp")
+        partial.write_text(history.model_dump_json())
+        os.replace(partial, self._history_path)
+
+    def _remember(
+        self,
+        order_id: str,
+        order: Order,
+        status: OrderStatus,
+        client_order_id: str | None = None,
+        attached_to: str | None = None,
+    ) -> None:
+        self.records[order_id] = OrderRecord(
+            broker_order_id=order_id,
+            client_order_id=client_order_id,
+            status=status,
+            quantities=order_quantities(order),
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            submitted_at=self.clock(),
+            attached_to=attached_to,
+        )
+
+    def _mark(self, order_id: str, status: OrderStatus) -> None:
+        record = self.records[order_id]
+        self.records[order_id] = record.model_copy(update={"status": status})
+
+    def _start_day(self) -> None:
+        """At the first call of a New York day, start it from the last prices known.
+
+        Every call that moves money or a price comes here first, so the day's loss
+        is measured from where the day before ended.
+        """
+        day = self.clock().astimezone(EXCHANGE_TIME).date()
+        if day > self.day:
+            self.day = day
+            self.day_start_equity = self._equity()
+
+    def _equity(self) -> Decimal:
+        return self.cash + sum(
+            holding.quantity * key_multiplier(key) * self.market[key].price
+            for key, holding in self.holdings.items()
+        )
+
+    def book(self, account_alias: str, today: date) -> Book:
+        self._start_day()
+        positions = tuple(
+            Position(
+                account_alias=account_alias,
+                broker=self.name,
+                underlying=holding.underlying,
+                asset_class=holding.asset_class,
+                option=holding.option,
+                quantity=holding.quantity,
+                cost_basis=holding.cost_basis,
+                price=self.market[key].price,
+                delta=self.market[key].delta,
+                opened_on=holding.opened_on,
+            )
+            for key, holding in sorted(self.holdings.items())
+        )
+        short = sum(
+            -position.value
+            for position in positions
+            if position.asset_class == "stock" and position.quantity < 0
+        )
+        return Book(
+            equity=self._equity(),
+            cash=self.cash,
+            day_start_equity=self.day_start_equity,
+            maintenance_requirement=short * SIM_SHORT_MAINTENANCE,
+            positions=positions,
+        )
+
+    def quotes(self, keys: set[str]) -> dict[str, Quote]:
+        return {key: self.market[key] for key in keys if key in self.market}
+
+    def borrow(self, symbol: str) -> Borrow | None:
+        return self.borrowable.get(symbol)
+
+    def day_trades_5d(self, today: date) -> int:
+        return sum(0 <= (today - day).days <= 6 for day in self.day_trades)
+
+    def loss_sales(self, since: date) -> tuple[LossSale, ...]:
+        return tuple(sale for sale in self.losses if sale.sold_on >= since)
+
+    def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
+        self._start_day()
+        self._next_id += 1
+        order_id = f"sim-{self.run_id}-{self._next_id}"
+        keys = {instrument_key(order.underlying, leg.option) for leg in order.legs}
+        if not keys <= set(self.market):
+            self._remember(order_id, order, "rejected", client_order_id)
+            self._save()
+            return BrokerOrder(broker_order_id=order_id, status="rejected")
+        stop_id = None
+        if order.attached_stop is not None:
+            stop_id = f"{order_id}-stop"
+            self.stops_for[order_id] = stop_id
+        self.open_orders[order_id] = order
+        self._remember(order_id, order, "open", client_order_id)
+        self._fit_closing_orders()
+        before = len(self.fills)
+        self._work(today)
+        self._save()
+        fills = tuple(f for f in self.fills[before:] if f.broker_order_id == order_id)
+        return BrokerOrder(
+            broker_order_id=order_id,
+            status=self.records[order_id].status,
+            fills=fills,
+            stop_order_id=stop_id,
+        )
+
+    def set_quote(self, key: str, quote: Quote, today: date) -> None:
+        """Move a price and fill every resting order it reaches."""
+        self._start_day()
+        self.market[key] = quote
+        self._work(today)
+        self._save()
+
+    def executions(self) -> tuple[Fill, ...]:
+        return tuple(self.fills)
+
+    def order_history(self) -> tuple[OrderRecord, ...]:
+        return tuple(self.records.values())
+
+    def _work(self, today: date) -> None:
+        """Fill resting orders until none can fill at the current quotes."""
+        progress = True
+        while progress:
+            progress = False
+            for order_id in list(self.open_orders):
+                # An earlier fill can have cancelled this order, or shrunk it.
+                order = self.open_orders.get(order_id)
+                if order is not None and self._fill(order_id, order, today):
+                    progress = True
+
+    def _fill(self, order_id: str, order: Order, today: date) -> bool:
+        legs = []
+        for leg in order.legs:
+            quote = self.market.get(instrument_key(order.underlying, leg.option))
+            if quote is None:
+                return False
+            legs.append((leg, quote.price))
+        multi = len(order.legs) > 1
+        net = sum((leg.sign if multi else 1) * leg.ratio * price for leg, price in legs)
+        buying = multi or order.legs[0].side == "buy"
+        if order.stop_price is not None:
+            triggered = net >= order.stop_price if buying else net <= order.stop_price
+            if not triggered:
+                return False
+        if order.limit_price is not None:
+            if not (order.limit_price >= net if buying else order.limit_price <= net):
+                return False
+        del self.open_orders[order_id]
+        self.protective.discard(order_id)
+        self._mark(order_id, "filled")
+        filled_at = self.clock()
+        for leg, price in legs:
+            key = instrument_key(order.underlying, leg.option)
+            quantity = leg.sign * leg.ratio * order.quantity
+            self._apply(order.underlying, leg, key, quantity, price, today)
+            self.fills.append(
+                Fill(
+                    fill_id=f"{order_id}-{len(self.fills) + 1}",
+                    broker_order_id=order_id,
+                    instrument=key,
+                    quantity=quantity,
+                    price=price,
+                    filled_at=filled_at,
+                )
+            )
+        self._rest_stop(order_id, order)
+        self._fit_closing_orders()
+        return True
+
+    def _rest_stop(self, order_id: str, order: Order) -> None:
+        """Rest the stop a filled entry carried, for all the entry bought or sold."""
+        stop_id = self.stops_for.pop(order_id, None)
+        if stop_id is None:
+            return
+        leg = order.legs[0]
+        side = "sell" if leg.side == "buy" else "buy"
+        self.open_orders[stop_id] = Order(
+            strategy_id=order.strategy_id,
+            account_alias=order.account_alias,
+            underlying=order.underlying,
+            legs=(leg.model_copy(update={"side": side, "effect": "close"}),),
+            quantity=order.quantity,
+            order_type="stop",
+            stop_price=order.attached_stop,
+            purpose="exit",
+            source=order.source,
+        )
+        self.protective.add(stop_id)
+        self._remember(stop_id, self.open_orders[stop_id], "open", attached_to=order_id)
+
+    def _fit_closing_orders(self) -> None:
+        """Keep every resting closing order within the position it closes.
+
+        A protective stop shrinks to what is held. Any other closing order, larger
+        than what the ones before it leave, is cancelled. Both are cancelled when
+        nothing is left to close, so no closing order opens a position.
+        """
+        claimed: dict[str, Decimal] = {}
+        for order_id, order in list(self.open_orders.items()):
+            if order_id in self.protective:
+                self._fit_stop(order_id, order)
+            elif order.purpose != "entry":
+                self._fit_exit(order_id, order, claimed)
+
+    def _closable(self, key: str, quantity: Decimal) -> Decimal:
+        """How much of a signed closing quantity the held position covers."""
+        holding = self.holdings.get(key)
+        if holding is None or holding.quantity * quantity >= 0:
+            return Decimal(0)
+        return min(abs(holding.quantity), abs(quantity))
+
+    def _fit_stop(self, stop_id: str, stop: Order) -> None:
+        ((key, quantity),) = order_quantities(stop).items()
+        size = self._closable(key, quantity)
+        if size == 0:
+            self._retire(stop_id)
+        elif size < stop.quantity:
+            shrunk = stop.model_copy(update={"quantity": size})
+            self.open_orders[stop_id] = shrunk
+            record = self.records[stop_id]
+            self.records[stop_id] = record.model_copy(
+                update={"quantities": order_quantities(shrunk)}
+            )
+
+    def _fit_exit(
+        self, order_id: str, order: Order, claimed: dict[str, Decimal]
+    ) -> None:
+        """Cancel an exit that does not fit, else add it to what is claimed."""
+        wanted = {
+            key: claimed.get(key, Decimal(0)) + quantity
+            for key, quantity in order_quantities(order).items()
+        }
+        fits = all(
+            self._closable(key, wanted[key]) == abs(wanted[key]) for key in wanted
+        )
+        if fits:
+            claimed |= wanted
+        else:
+            self._retire(order_id)
+
+    def _retire(self, order_id: str) -> None:
+        del self.open_orders[order_id]
+        self.stops_for.pop(order_id, None)
+        self.protective.discard(order_id)
+        self._mark(order_id, "cancelled")
+
+    def _apply(self, underlying, leg, key, quantity, price, today) -> None:
+        """Add a fill to the book. Past flat, the rest opens at the fill price."""
+        value = leg.multiplier * price
+        self.cash -= quantity * value
+        holding = self.holdings.get(key)
+        if holding is None:
+            holding = _Holding(underlying, leg.asset_class, leg.option, today)
+            self.holdings[key] = holding
+        sign = 1 if quantity > 0 else -1
+        closed = self._closable(key, quantity)
+        opened = abs(quantity) - closed
+        if closed:
+            released = holding.cost_basis * closed / abs(holding.quantity)
+            if -sign * closed * value < released:
+                self.losses.append(LossSale(underlying=underlying, sold_on=today))
+            if holding.opened_on == today:
+                self.day_trades.append(today)
+            holding.cost_basis -= released
+            holding.opened_on = today if opened else holding.opened_on
+        holding.cost_basis += sign * opened * value
+        holding.quantity += quantity
+        if holding.quantity == 0:
+            del self.holdings[key]
+
+    def cancel(self, broker_order_id: str) -> bool:
+        if broker_order_id in self.protective:
+            raise ValueError("A protective stop is cancelled by closing its position")
+        if broker_order_id not in self.open_orders:
+            return False
+        self._retire(broker_order_id)
+        self._save()
+        return True
+
+    def cancel_all(self) -> int:
+        """Cancel every open order except protective stops, which guard positions."""
+        cancelled = [key for key in self.open_orders if key not in self.protective]
+        for key in cancelled:
+            self._retire(key)
+        self._save()
+        return len(cancelled)

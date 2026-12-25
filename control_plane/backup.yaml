@@ -1,0 +1,13 @@
+# Where quantflux-backup keeps the lake (backup.py): private Hugging Face datasets in the token owner's own account.
+# A source's files go to the one dataset that lists it. A source listed nowhere stays on this machine, and
+# quantflux-backup says so; add it here only once its terms allow a private copy.
+datasets:
+  quantflux-lake-sec:
+    sources: [sec-form13f, sec-insider-transactions]
+  quantflux-lake-massive:
+    # Massive's terms: private, never shared, deleted within 30 days of the licence ending.
+    sources: [massive-dividends, massive-splits, massive-stocks-daily]
+  quantflux-lake-records:
+    # What cannot be fetched or built again: the trials and looks counted against each test, the sealed scores, and
+    # which build was served when. Account records (the order ledger) are never backed up here.
+    files: ["eval/**/*", "builds/serving_log.jsonl"]

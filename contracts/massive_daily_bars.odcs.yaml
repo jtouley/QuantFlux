@@ -1,0 +1,156 @@
+# Reviewed from Massive's grouped daily docs and real responses (2026-12-09).
+apiVersion: v3.2.0
+kind: DataContract
+id: massive_daily_bars
+name: 'Massive grouped daily: one unadjusted bar per US stock per trading day'
+version: 1.2.0
+status: active
+description:
+  purpose: Give each US exchange-listed stock's traded open, high, low, close and volume for each
+    trading day, as the basis of returns and spread estimates.
+  usage: Key a bar by symbol and its New York trading day (bar_start_ms is midnight New York time).
+    Treat it as known from 4 pm New York time on that day.
+  limitations: Prices are as traded, not adjusted for splits or dividends. A renamed ticker appears as
+    a new symbol. Licensed for personal, non-commercial use only; never shared or used for training.
+customProperties:
+- property: catalogSource
+  value: massive-stocks-daily
+- property: member
+  value: results
+schema:
+- name: massive_daily_bars
+  physicalName: massive_daily_bars
+  physicalType: table
+  description: The results list of each day's grouped daily response.
+  dataGranularityDescription: One row per ticker per daily file.
+  properties:
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The exchange ticker as Massive sends it (class shares use a dot, as BRK.B).
+    customProperties:
+    - {property: sourceField, value: T}
+    quality:
+    - name: symbol_format
+      description: Every ticker is an upper-case letter then up to eleven letters, digits or dots.
+      metric: invalidValues
+      arguments: {pattern: '[A-Z][A-Za-z0-9.]{0,11}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+  - name: bar_start_ms
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Start of the bar's day in Unix milliseconds (midnight New York time).
+    customProperties:
+    - {property: sourceField, value: t}
+  - name: open
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: First trade price of the regular day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: o}
+  - name: high
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Highest trade price.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: h}
+  - name: low
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Lowest trade price.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: l}
+  - name: close
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Last trade price of the day.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: c}
+  - name: volume
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Shares traded; fractional because odd lots and fractional trades are counted.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: v}
+  - name: vwap
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: Volume-weighted average price.
+    customProperties:
+    - {property: sourceField, value: vw}
+  - name: trades
+    physicalType: BIGINT
+    logicalType: integer
+    required: false
+    description: Number of trades in the bar.
+    customProperties:
+    - {property: sourceField, value: n}
+  quality:
+  - name: ohlc_consistent
+    description: Every bar's high is at least its open, low and close, and its low at most its open and close.
+    type: sql
+    query: >-
+      select count(*) from {object}
+      where low > high or open > high or open < low or close > high or close < low
+    mustBe: 0
+    dimension: consistency
+    severity: error
+    businessImpact: A corrupt bar becomes a false return, a false spread estimate and a false signal.
+  - name: positive_prices
+    description: Open, low and close are above zero; a zero price is a missing value sent as a number.
+    type: sql
+    query: select count(*) from {object} where open <= 0 or low <= 0 or close <= 0
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+  - name: complete_daily_files
+    description: No daily file holds fewer than half the median number of bars per file, so a day fetched before it was complete never lands.
+    type: sql
+    query: >-
+      with files as (select _period, count(*) as bars from {object} group by _period)
+      select count(*) from files where bars < 0.5 * (select median(bars) from files)
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A partial day would show most symbols as missing and bias every return that day.
+  - name: no_missing_trading_days
+    description: Every NYSE session between the first and last loaded day has bars, so a missed file shows. Counts the sessions with none.
+    type: sql
+    query: >-
+      with loaded as (select distinct CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE) as day from {object})
+      select count(*) from (select day from {calendar}
+      where day between (select min(day) from loaded) and (select max(day) from loaded)
+      except select day from loaded)
+    mustBe: 0
+    dimension: completeness
+    severity: error
+    businessImpact: A missing day merges two days of returns into one and hides any trade signal on it.
+  - name: bars_only_on_sessions
+    description: No bar falls on a day the NYSE was closed. Counts the days that do. A day past the end of calendars/nyse.yaml counts too, so extend and review that file first.
+    type: sql
+    query: >-
+      select count(*) from (select CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE) as day from {object}
+      except select day from {calendar})
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: A bar on a closed day is a wrong date or a bad file, and shifts every return after it.

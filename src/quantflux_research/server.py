@@ -1,0 +1,401 @@
+"""Read-only stdio MCP server for market research."""
+
+import re
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
+
+from quantflux_research.backtest import (
+    Backtester,
+    BacktestReport,
+    load_bars,
+    load_strategy,
+    strategies_dir,
+)
+from quantflux_research.evaluate import EvaluationReport, Request
+from quantflux_research.evaluate import run as run_evaluation
+from quantflux_research.fundamentals import (
+    FundamentalsResult,
+    Revision,
+    query_fundamentals,
+)
+from quantflux_research.query import (
+    MetricResult,
+    ScreenCondition,
+    ScreenRank,
+    ScreenResult,
+    load_metrics,
+    run_metric,
+    run_screen,
+    screen_measures,
+)
+from quantflux_research.regime import RegimeResult, load_rule, query_regime
+from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.results import record_result
+from quantflux_research.status import source_status
+from quantflux_research.store import lake_root, manifest_by_version, manifests
+
+SCREEN_STOCKS = """Find or rank tickers by point-in-time measures.
+
+Each condition is a measure from the list below, an operator (=, !=, <, >, <=,
+>=) and a number, over the trailing `days` before as_of (default 90, at most
+730); a symbol passes when all hold. rank_by orders the symbols that passed by
+one measure, highest or lowest first; without it they come in symbol order.
+Give conditions, rank_by or both. limit is 50 unless given, at most 500.
+
+The answer counts the symbols considered, passed, failed and left out. One with
+a missing value is left out and counted, never passed. Read newest_row: data
+that stops well before as_of leaves most of the window empty. 13F crowding is
+not here: 13F files name CUSIPs, and no reviewed source maps them to tickers.
+A passing symbol is a place to look, not a signal. Recorded under result_id.
+
+Measures:
+"""
+
+
+class DatasetDescription(BaseModel):
+    source: Source
+    loaded: bool = False
+    retrieved_at: datetime | None = None
+    raw_sha256: str | None = None
+    dataset_version: str | None = None
+    snapshot_url: HttpUrl | None = None
+    cik: str | None = None
+    periods: list[str] | None = None
+    overdue: str | None = Field(
+        default=None,
+        description="Why this copy is older than the source's refresh allows. Say so "
+        "when you use it. It judges the copy, not the publisher.",
+    )
+    load_problems: list[str] = Field(
+        default_factory=list,
+        description="Loads that were refused or did not finish; none of them is used.",
+    )
+
+
+def _not_future(as_of: datetime | None) -> datetime:
+    now = datetime.now(UTC)
+    if as_of is not None and as_of > now:
+        raise ValueError("as_of cannot be in the future")
+    return now if as_of is None else as_of
+
+
+def _ticker(symbol: str) -> str:
+    """Upper case, unless the case is mixed: BACpK is a preferred share's ticker."""
+    symbol = symbol.strip()
+    return symbol.upper() if symbol.islower() else symbol
+
+
+def create_server(root: Path | None = None) -> FastMCP:
+    root = lake_root() if root is None else root
+    sources = load_catalog()
+    server = FastMCP("quantflux-research")
+    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+
+    @server.tool(annotations=read_only)
+    def list_sources() -> list[DatasetDescription]:
+        """List reviewed source declarations and their current load status."""
+        return [describe_dataset(source_id) for source_id in sources]
+
+    @server.tool(annotations=read_only)
+    def describe_dataset(source_id: str) -> DatasetDescription:
+        """Show a source's row grain, access rules, and provenance availability."""
+        source = sources.get(source_id)
+        if source is None:
+            raise ValueError("Unknown source ID. Call list_sources for available IDs.")
+        loads = list(manifests(root, source_id, adapter_type(source).manifest))
+        if not loads:
+            return DatasetDescription(source=source)
+        newest = loads[-1]
+        state = source_status(root, source, datetime.now(UTC))
+        periods = {load.period for load in loads if hasattr(load, "period")}
+        return DatasetDescription(
+            source=source,
+            loaded=True,
+            retrieved_at=newest.retrieved_at,
+            raw_sha256=newest.raw_sha256,
+            dataset_version=newest.dataset_version,
+            snapshot_url=newest.source_url,
+            cik=getattr(newest, "cik", None),
+            periods=sorted(periods) or None,
+            overdue=state.overdue,
+            load_problems=list(state.problems),
+        )
+
+    @server.tool(annotations=read_only)
+    def list_caveats(source_id: str) -> DatasetDescription:
+        """Show interpretation caveats with their source declaration and load status."""
+        return describe_dataset(source_id)
+
+    @server.tool(annotations=read_only)
+    def get_provenance(source_id: str, dataset_version: str) -> dict[str, Any]:
+        """Look up an immutable manifest by catalog source ID and dataset version."""
+        source = sources.get(source_id)
+        if source is None:
+            raise ValueError("Unknown source ID. Call list_sources for available IDs.")
+        # A manifest names URLs, times and hashes only, never the data.
+        model = adapter_type(source).manifest
+        manifest = manifest_by_version(root, source_id, dataset_version, model)
+        return manifest.model_dump(mode="json")
+
+    @server.tool(annotations=read_only)
+    def get_fundamentals(
+        cik: str,
+        taxonomy: str,
+        concept: str,
+        unit: str,
+        as_of: AwareDatetime,
+        period_start: date,
+        period_end: date,
+        revision: Revision = "first_filed",
+        companyfacts_version: str | None = None,
+        submissions_version: str | None = None,
+    ) -> FundamentalsResult:
+        """Read one XBRL concept with a filing acceptance cutoff.
+
+        The period window filters fiscal period end dates, inclusive. first_filed
+        selects the earliest covered filing. latest_as_of selects the latest
+        covered filing at or before as_of. Archive coverage can be incomplete.
+        Supply both dataset versions from an earlier result to replay it.
+        The result is recorded in the lake under result_id, which an order
+        proposal cites as evidence.
+        """
+        result = query_fundamentals(
+            root,
+            cik=cik,
+            taxonomy=taxonomy,
+            concept=concept,
+            unit=unit,
+            as_of=as_of,
+            period_start=period_start,
+            period_end=period_end,
+            revision=revision,
+            companyfacts_version=companyfacts_version,
+            submissions_version=submissions_version,
+        )
+        result_id = record_result(
+            root, "get_fundamentals", result.model_dump(mode="json")
+        )
+        return result.model_copy(update={"result_id": result_id})
+
+    @server.tool(annotations=read_only)
+    def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
+        """Calm or stressed as of a cutoff (default now), from FRED stress gauges.
+
+        Each component reports its value, percentile within its trailing
+        history and provenance. The result is recorded under result_id, which
+        an order proposal cites: the risk gate reads the regime from it.
+        """
+        now = datetime.now(UTC)
+        result = query_regime(root, now if as_of is None else as_of, now, load_rule())
+        result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
+        return result.model_copy(update={"result_id": result_id})
+
+    def metric_tool(
+        metric_id: str,
+        entity: str,
+        as_of: datetime | None,
+        window: int | None,
+        group_by: list[str] | None,
+    ) -> MetricResult:
+        result = run_metric(
+            root,
+            metric_id,
+            entity,
+            _not_future(as_of),
+            window,
+            tuple(group_by or ()),
+        )
+        metric = load_metrics()[metric_id]
+        result_id = record_result(root, metric.tool, result.model_dump(mode="json"))
+        return result.model_copy(update={"result_id": result_id})
+
+    @server.tool(annotations=read_only)
+    def get_insider_activity(
+        symbol: str,
+        as_of: AwareDatetime | None = None,
+        days: int | None = None,
+        group_by: list[str] | None = None,
+    ) -> MetricResult:
+        """Form 4 open-market insider buying and selling in one issuer.
+
+        Counts filings available in the `days` (default 90) before as_of
+        (default now). group_by takes owner_role, transaction_code and
+        is_10b5_1. The answer is CSV with the SQL that ran, the method, caveats
+        and each raw file's hash; it is recorded under result_id.
+        """
+        return metric_tool(
+            "insider_activity", symbol.strip().upper(), as_of, days, group_by
+        )
+
+    @server.tool(annotations=read_only)
+    def get_crowding(
+        cusip: str,
+        as_of: AwareDatetime | None = None,
+        periods: int | None = None,
+    ) -> MetricResult:
+        """13F holder count, shares and value in one CUSIP, per report quarter.
+
+        Covers the latest `periods` (default 4) quarters with filings available
+        by as_of (default now), with the change from the quarter before. The
+        answer is CSV with the SQL that ran, the method, caveats and each raw
+        file's hash; it is recorded under result_id.
+        """
+        return metric_tool("crowding", cusip.strip().upper(), as_of, periods, None)
+
+    @server.tool(annotations=read_only)
+    def get_insider_event_returns(
+        direction: Literal["buy", "sell"],
+        as_of: AwareDatetime | None = None,
+        days: int | None = None,
+        group_by: list[str] | None = None,
+    ) -> MetricResult:
+        """Abnormal returns after insider open-market buys or sells, pooled.
+
+        Mean and standard error over 5, 21 and 63 trading days, entered at the
+        next close after the filing was public, against the median stock.
+        Pools cells of 30 or more events whose outcomes were known in the
+        `days` (default 7300) before as_of (default now). group_by takes
+        owner_role, size_bucket, plan and filing_year. Gross of costs; events
+        cluster, so the error is understated. Recorded under result_id.
+        """
+        return metric_tool("insider_event_returns", direction, as_of, days, group_by)
+
+    @server.tool(annotations=read_only)
+    def get_prices(
+        symbol: str,
+        start_date: date,
+        end_date: date,
+        as_of: AwareDatetime | None = None,
+        limit: int | None = None,
+        build_id: str | None = None,
+    ) -> MetricResult:
+        """Daily unadjusted close and total-return index of one symbol.
+
+        Bars from start_date to end_date, both included, that were final by
+        as_of (default now). Take returns from total_return_index; its level
+        means nothing. At most `limit` rows (500 unless given, at most 2000):
+        when `next` is set the answer is cut, and it gives the call for the
+        rest, with the build_id that keeps every part on one version of the
+        data. provenance shows each source's newest file; the full answer is
+        recorded under result_id. Vendor data for the owner's private use.
+        """
+        result = run_metric(
+            root,
+            "price_history",
+            _ticker(symbol),
+            _not_future(as_of),
+            limit,
+            dates=(start_date, end_date),
+            build_id=build_id,
+        )
+        result_id = record_result(root, "get_prices", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={"result_id": result_id, "provenance": result.provenance.brief()}
+        )
+
+    @server.tool(
+        annotations=read_only,
+        description=SCREEN_STOCKS
+        + "\n".join(f"- {name}: {text}" for name, text in screen_measures().items()),
+    )
+    def screen_stocks(
+        conditions: list[ScreenCondition] | None = None,
+        rank_by: ScreenRank | None = None,
+        as_of: AwareDatetime | None = None,
+        limit: int | None = None,
+    ) -> ScreenResult:
+        result = run_screen(
+            root, tuple(conditions or ()), rank_by, _not_future(as_of), limit
+        )
+        result_id = record_result(root, "screen_stocks", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={
+                "result_id": result_id,
+                "provenance": [p.brief() for p in result.provenance],
+            }
+        )
+
+    @server.tool(annotations=read_only)
+    def backtest(
+        strategy_id: str, window: Literal["train", "validation"]
+    ) -> BacktestReport:
+        """Run a registered strategy over its train or validation window.
+
+        Net of half-spread plus slippage and taxes, against buy-and-hold of the
+        strategy's benchmark, with block-bootstrap intervals and a Sharpe ratio
+        deflated for every variant ever run. The sealed window is never run
+        here: the owner freezes the strategy and scores it once from the CLI.
+        """
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", strategy_id):
+            raise ValueError("Not a strategy id")
+        strategy, sha = load_strategy(strategies_dir() / f"{strategy_id}.yaml")
+        symbols = set(strategy.universe) | {strategy.research.benchmark}
+        tester = Backtester(root, strategy, sha, load_bars(root, symbols))
+        report = tester.train() if window == "train" else tester.validation()
+        record_result(root, "backtest", report.model_dump(mode="json"))
+        return report
+
+    @server.tool(annotations=read_only)
+    def evaluate_signal(
+        feature: str | None = None,
+        params: dict[str, Any] | None = None,
+        strategy_id: str | None = None,
+        start: date | None = None,
+        end: date | None = None,
+        universe_top: int | None = None,
+        min_price: float = 5.0,
+        symbols: list[str] | None = None,
+        rebalance: Literal["daily", "weekly", "monthly"] | None = None,
+        horizons: list[int] | None = None,
+        quantiles: int = 5,
+    ) -> EvaluationReport:
+        """Judge a feature's ranking before any portfolio is built.
+
+        On each rebalance close, ranks a point-in-time universe by the feature
+        and reports, per horizon in trading days (default 5, 21, 63): the mean
+        rank IC against forward returns entered at the next close, each
+        quantile's mean return less the universe's, the top-minus-bottom
+        spread, turnover and rank autocorrelation, with block-bootstrap
+        intervals. The universe is the universe_top symbols by trailing dollar
+        volume at min_price or more, recomputed each rebalance, or a fixed
+        list of symbols. Give a feature with start and end, or a strategy_id
+        to evaluate its variants (default its train window; its sealed period
+        is refused). Gross of costs. Every test run is counted, and each
+        verdict is Bonferroni adjusted for that count. Returns statistics
+        only, never prices; recorded under result_id.
+        """
+        report = run_evaluation(
+            root,
+            Request(
+                strategy_id=strategy_id,
+                feature=feature,
+                params=params,
+                start=start,
+                end=end,
+                universe_top=universe_top,
+                min_price=min_price,
+                symbols=symbols,
+                rebalance=rebalance,
+                horizons=horizons,
+                quantiles=quantiles,
+            ),
+        )
+        result_id = record_result(
+            root, "evaluate_signal", report.model_dump(mode="json")
+        )
+        return report.model_copy(update={"result_id": result_id})
+
+    return server
+
+
+def main() -> None:
+    create_server().run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

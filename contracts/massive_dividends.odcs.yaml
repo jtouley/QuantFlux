@@ -1,0 +1,101 @@
+# Reviewed from Massive's dividends docs and real responses (2026-12).
+apiVersion: v3.2.0
+kind: DataContract
+id: massive_dividends
+name: 'Massive cash dividends: one row per declared dividend'
+version: 1.3.0
+status: active
+description:
+  purpose: Add cash paid to holders into total returns, on the day the stock starts trading without
+    it.
+  usage: Count a dividend on its ex-dividend date. Use USD amounts only.
+  limitations: Lists what Massive has recorded as of the snapshot, including dividends declared but not
+    yet ex. Amounts are per share, before tax.
+customProperties:
+- property: catalogSource
+  value: massive-dividends
+- property: member
+  value: results
+schema:
+- name: massive_dividends
+  physicalName: massive_dividends
+  physicalType: table
+  description: The results list of every page of the dividends snapshot.
+  dataGranularityDescription: One row per Massive dividend id.
+  properties:
+  - name: dividend_id
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Massive's identifier for the dividend.
+    customProperties:
+    - {property: sourceField, value: id}
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The ticker paying the dividend.
+    customProperties:
+    - {property: sourceField, value: ticker}
+  - name: ex_dividend_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: The first day the stock trades without the dividend.
+    customProperties:
+    - {property: sourceField, value: ex_dividend_date}
+  - name: cash_amount
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: Cash paid per share, in the dividend's currency.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: sourceField, value: cash_amount}
+  - name: currency
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: ISO currency code of the amount.
+    customProperties:
+    - {property: sourceField, value: currency}
+    quality:
+    - name: currency_code
+      description: The currency is a three-letter upper-case code.
+      metric: invalidValues
+      arguments: {pattern: '[A-Z]{3}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+  - name: dividend_type
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: What kind of distribution it is, in the publisher's codes.
+    enum:
+    - {value: 'CD', label: Regular cash}
+    - {value: 'SC', label: Special cash}
+    - {value: 'LT', label: Long-term capital gain}
+    - {value: 'ST', label: Short-term capital gain}
+    customProperties:
+    - {property: sourceField, value: dividend_type}
+  quality:
+  - name: positive_cash
+    description: Every dividend pays more than zero.
+    type: sql
+    query: select count(*) from {object} where cash_amount <= 0
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+  - name: large_usd_dividends
+    description: Few US dollar dividends exceed 100 per share (0.15% when calibrated on 2024-2026); more points at a unit or decimal error.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where currency = 'USD' and cash_amount > 100)
+      / nullif(count(*), 0), 0) from {object}
+    unit: percent
+    mustBeLessOrEqualTo: 0.5
+    dimension: accuracy
+    severity: warning

@@ -1,0 +1,92 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.2.0
+kind: DataContract
+id: sec_13f_submission
+name: 'SEC Form 13F: one row per filing'
+version: 1.2.0
+status: active
+description:
+  purpose: 'Identify each 13F filing: the manager, the quarter it reports and when it was filed.'
+  usage: Join holdings and cover pages to it by accession number. Treat a row as known from midnight ET
+    after its filing date.
+  limitations: Carries the filing date, not the acceptance time.
+customProperties:
+- property: catalogSource
+  value: sec-form13f
+- property: member
+  value: SUBMISSION.tsv
+schema:
+- name: sec_13f_submission
+  physicalName: sec_13f_submission
+  physicalType: table
+  description: Submission table (SUBMISSION.tsv) of the 13F data set.
+  dataGranularityDescription: One row per EDGAR accession number.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+    quality:
+    - name: accession_format
+      description: Every accession number reads as ten digits, two digits and six digits.
+      metric: invalidValues
+      arguments: {pattern: '[0-9]{10}-[0-9]{2}-[0-9]{6}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Filing date with the Commission; sourced from EDGAR in (DD-MON-YYYY) format
+    customProperties:
+    - property: sourceField
+      value: FILING_DATE
+    - property: dateFormat
+      value: '%d-%b-%Y'
+  - name: submissiontype
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Submission type is either an initial quarterly form 13F holdings Report, notice Report
+      or the amendment
+    enum:
+    - {value: '13F-HR'}
+    - {value: '13F-HR/A'}
+    - {value: '13F-NT'}
+    - {value: '13F-NT/A'}
+    quality:
+    - name: known_submission_type
+      description: Every type is a holdings report, a notice or an amendment of one (0 were not, on 54 data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The mart keeps holdings reports by type; another value would drop a report's holdings without a word.
+    customProperties:
+    - property: sourceField
+      value: SUBMISSIONTYPE
+  - name: cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The filing manager's CIK, with leading zeros.
+    customProperties:
+    - property: sourceField
+      value: CIK
+  - name: periodofreport
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Period Of Report in (DD-MON-YYYY) format
+    customProperties:
+    - property: sourceField
+      value: PERIODOFREPORT
+    - property: dateFormat
+      value: '%d-%b-%Y'

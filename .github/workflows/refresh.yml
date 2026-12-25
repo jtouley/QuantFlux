@@ -1,0 +1,107 @@
+# Keeps the private lake up to date: prices every weekday evening (pull, fetch what is due, build with every rule,
+# push), and once a week any new SEC data set, which the SEC publishes about once a quarter.
+# Ported from health-data-registry's fill-private.yml. This repository is public, so its logs are too: the steps print
+# counts, hashes and rule names, never a row, and no artifact is kept. GitHub runs a schedule from the default branch
+# only, and the secrets are given to that branch only.
+name: Refresh the lake
+on:
+  schedule:
+    - cron: "43 1 * * 2-6" # past 20:00 in New York, the evening of each weekday, when a day's file is whole
+    - cron: "17 14 * * 0" # Sunday
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-lake # two rounds would each push half
+  cancel-in-progress: false
+
+jobs:
+  prices:
+    if: github.ref == 'refs/heads/main' && github.event.schedule != '17 14 * * 0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      QUANTFLUX_MASSIVE_API_KEY: ${{ secrets.QUANTFLUX_MASSIVE_API_KEY }}
+    steps:
+      - id: ready
+        name: Stop here unless the owner has added both secrets
+        run: |
+          if [ -n "$HF_TOKEN" ] && [ -n "$QUANTFLUX_MASSIVE_API_KEY" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing was fetched: add the HF_TOKEN and QUANTFLUX_MASSIVE_API_KEY secrets to turn this on"
+          fi
+      - if: steps.ready.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.ready.outputs.yes
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.12'
+      - if: steps.ready.outputs.yes
+        run: uv sync --locked --no-editable --no-dev --extra backup
+      - id: pull
+        if: steps.ready.outputs.yes
+        run: uv run --no-sync quantflux-backup pull quantflux-lake-massive
+      - name: Fetch what is due
+        if: steps.pull.outcome == 'success'
+        run: |
+          uv run --no-sync quantflux-ingest massive-splits
+          uv run --no-sync quantflux-ingest massive-dividends --since "$(date -u -d '-2 months' +%F)"
+          uv run --no-sync quantflux-ingest massive-stocks-daily --start "$(date -u -d '-30 days' +%F)" --end "$(date -u +%F)"
+      # What was fetched is kept even when a load was refused or the build fails: the raw bytes come first, and a
+      # refused load has no manifest.
+      - name: Keep what was fetched
+        if: always() && steps.pull.outcome == 'success'
+        run: uv run --no-sync quantflux-backup push quantflux-lake-massive
+      - name: Build and check
+        if: steps.pull.outcome == 'success'
+        run: |
+          uv run --no-sync quantflux-build
+          uv run --no-sync quantflux-status
+
+  # The SEC files are loaded and checked here, and built where the research server runs: the 13F warehouse is over
+  # 12 GB, more than this machine is promised.
+  sec:
+    if: github.ref == 'refs/heads/main' && github.event.schedule != '43 1 * * 2-6'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      QUANTFLUX_SEC_USER_AGENT: ${{ secrets.QUANTFLUX_SEC_USER_AGENT }}
+    steps:
+      - id: ready
+        name: Stop here unless the owner has added both secrets
+        run: |
+          if [ -n "$HF_TOKEN" ] && [ -n "$QUANTFLUX_SEC_USER_AGENT" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing was fetched: add the HF_TOKEN and QUANTFLUX_SEC_USER_AGENT secrets to turn this on"
+          fi
+      - if: steps.ready.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.ready.outputs.yes
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.12'
+      - if: steps.ready.outputs.yes
+        run: uv sync --locked --no-editable --no-dev --extra backup
+      - id: pull
+        if: steps.ready.outputs.yes
+        run: uv run --no-sync quantflux-backup pull quantflux-lake-sec
+      - name: Fetch the files the lake does not hold
+        if: steps.pull.outcome == 'success'
+        run: |
+          uv run --no-sync quantflux-ingest sec-form13f --new
+          uv run --no-sync quantflux-ingest sec-insider-transactions --new
+      - name: Keep what was fetched
+        if: always() && steps.pull.outcome == 'success'
+        run: uv run --no-sync quantflux-backup push quantflux-lake-sec

@@ -1,0 +1,185 @@
+# Reviewed from the SEC's CSVW metadata (scaffold_from_csvw) and real file headers.
+apiVersion: v3.2.0
+kind: DataContract
+id: sec_form345_nonderiv_trans
+name: 'SEC insider filings: non-derivative transactions'
+version: 1.2.0
+status: active
+description:
+  purpose: 'The insider transactions in shares (Table I of Forms 4 and 5): what was bought or sold, when,
+    how many and at what price.'
+  usage: Read open-market purchases (P) and sales (S) for insider sentiment. Sign shares by the acquired/disposed
+    code, never by the transaction code alone.
+  limitations: Transaction dates precede filing dates, sometimes by weeks for late filings. Derivative
+    transactions (Table II) are not read here.
+customProperties:
+- property: catalogSource
+  value: sec-insider-transactions
+- property: member
+  value: NONDERIV_TRANS.tsv
+schema:
+- name: sec_form345_nonderiv_trans
+  physicalName: sec_form345_nonderiv_trans
+  physicalType: table
+  description: Non-derivative transaction table (NONDERIV_TRANS.tsv).
+  dataGranularityDescription: One row per transaction line of a filing.
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: Unique identifier assigned by the SEC to each EDGAR submission
+    relationships:
+    - type: foreignKey
+      to: sec_form345_submission.accession_number
+    customProperties:
+    - property: sourceField
+      value: ACCESSION_NUMBER
+  - name: nonderiv_trans_sk
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: Nonderiv transaction surrogate key
+    customProperties:
+    - property: sourceField
+      value: NONDERIV_TRANS_SK
+  - name: security_title
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Title of Security
+    customProperties:
+    - property: sourceField
+      value: SECURITY_TITLE
+  - name: trans_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: Transaction date
+    customProperties:
+    - property: sourceField
+      value: TRANS_DATE
+    - property: dateFormat
+      value: '%d-%b-%Y'
+  - name: trans_form_type
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Transaction form type
+    customProperties:
+    - property: sourceField
+      value: TRANS_FORM_TYPE
+  - name: trans_code
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: The Form 4 transaction code. Labels are the SEC's own, from the Trans Code List in
+      section 6.2 of FORM_345_readme.htm, which every quarterly data set carries.
+    enum:
+    - {value: 'A', label: "Grant, award or other acquisition pursuant to Rule 16b-3(d)"}
+    - {value: 'C', label: Conversion of derivative security}
+    - {value: 'D', label: Disposition to the issuer of issuer equity securities pursuant to Rule 16b-3(e)}
+    - {value: 'E', label: Expiration of short derivative position}
+    - {value: 'F', label: "Payment of exercise price or tax liability by delivering or withholding securities incident to the receipt, exercise or vesting of a security issued in accordance with Rule 16b-3"}
+    - {value: 'G', label: Bona fide gift}
+    - {value: 'H', label: Expiration (or cancellation) of long derivative position with value received}
+    - {value: 'I', label: Discretionary transaction in accordance with Rule 16b-3(f) resulting in acquisition or disposition of issuer securities}
+    - {value: 'J', label: Other acquisition or disposition (describe transaction)}
+    - {value: 'L', label: Small acquisition under Rule 16a-6}
+    - {value: 'M', label: Exercise or conversion of derivative security exempted pursuant to Rule 16b-3}
+    - {value: 'O', label: Exercise of out-of-the-money derivative security}
+    - {value: 'P', label: Open market or private purchase of non-derivative or derivative security}
+    - {value: 'S', label: Open market or private sale of non-derivative or derivative security}
+    - {value: 'U', label: Disposition pursuant to a tender of shares in a change of control transaction}
+    - {value: 'W', label: Acquisition or disposition by will or the laws of descent and distribution}
+    - {value: 'X', label: Exercise of in-the-money or at-the-money derivative security}
+    - {value: 'Z', label: Deposit into or withdrawal from voting trust}
+    quality:
+    - name: known_trans_code
+      description: Every code is on the SEC's list. The marts keep open-market trades by code (0 of every row was off the list when calibrated on 83 quarterly data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: A code the list does not hold could be a purchase or sale that no signal counts.
+    customProperties:
+    - property: sourceField
+      value: TRANS_CODE
+  - name: trans_shares
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Transaction shares reported when Securities Acquired (A) or Disposed of (D)
+    customProperties:
+    - property: sourceField
+      value: TRANS_SHARES
+  - name: trans_pricepershare
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Price per share as reported. Empty or zero for grants and gifts.
+    customProperties:
+    - property: sourceField
+      value: TRANS_PRICEPERSHARE
+  - name: trans_acquired_disp_cd
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Whether the shares were acquired or disposed of.
+    enum:
+    - {value: 'A', label: Acquired}
+    - {value: 'D', label: Disposed of}
+    quality:
+    - name: known_direction
+      description: Every direction is A or D (0 were not, on 83 quarterly data sets).
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+      businessImpact: The marts sign shares by it; another value would leave a trade with no direction.
+    customProperties:
+    - property: sourceField
+      value: TRANS_ACQUIRED_DISP_CD
+  - name: shrs_ownd_folwng_trans
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: false
+    description: Securities owned at end of Fiscal Year
+    customProperties:
+    - property: sourceField
+      value: SHRS_OWND_FOLWNG_TRANS
+  - name: direct_indirect_ownership
+    physicalType: VARCHAR
+    logicalType: string
+    required: false
+    description: Direct or Indirect ownership
+    enum:
+    - {value: 'D', label: Direct}
+    - {value: 'I', label: Indirect}
+    customProperties:
+    - property: sourceField
+      value: DIRECT_INDIRECT_OWNERSHIP
+  quality:
+  - name: complete_quarter_files
+    description: No quarterly data set holds fewer than a third of the median transactions per data set (the smallest held 71% when calibrated on 2006-2026).
+    type: sql
+    query: >-
+      with files as (select _period, count(*) as row_count from {object} group by _period)
+      select count(*) from files where row_count < (select median(row_count) from files) / 3
+    mustBe: 0
+    dimension: completeness
+    severity: error
+  - name: implausible_prices
+    description: Few transactions report a price above 100,000 a share (0.03% when calibrated); more points at a misplaced decimal.
+    type: sql
+    query: >-
+      select coalesce(100.0 * count(*) filter (where trans_pricepershare > 100000)
+      / nullif(count(*), 0), 0) from {object}
+    unit: percent
+    mustBeLessOrEqualTo: 0.1
+    dimension: accuracy
+    severity: warning

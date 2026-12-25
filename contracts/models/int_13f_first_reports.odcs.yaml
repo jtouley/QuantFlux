@@ -1,0 +1,73 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_first_reports
+name: '13F positions in reports made of several filings'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Find the first filing to report each position, so a later one that repeats it is not added again.'
+  usage: 'Read through int_13f_compared_holdings. Only managers with more than one counted filing for the quarter are here.'
+  limitations: 'A position is the same when the security, its type and the exact share count are; the value is not compared, because a repeat may be filed in the other unit.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_holdings}
+- {property: filter, value: 'is_counted AND NOT is_whole_version'}
+- {property: grain, value: [filer_cik, period_of_report, report_version, cusip, position_type, sshprnamt]}
+schema:
+- name: int_13f_first_reports
+  physicalName: int_13f_first_reports
+  physicalType: table
+  description: 'The first filing to report each position.'
+  dataGranularityDescription: 'One row per manager, quarter, version, security, position type and amount.'
+  properties:
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: 'The filing manager''s CIK.'
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: 'The quarter end the holdings are as of.'
+  - name: report_version
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: 'How many restatements for the quarter there are up to the filing. A restatement repeats nothing: it replaces what came before.'
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 4
+    description: 'The security''s CUSIP.'
+  - name: position_type
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 5
+    description: 'Put, Call, SH or PRN.'
+  - name: sshprnamt
+    physicalType: DECIMAL(38, 6)
+    logicalType: number
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 6
+    description: 'Shares or principal amount.'
+  - name: first_filing_number
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'The filing_number of the first filing to report the position.'
+    customProperties:
+    - property: expression
+      value: >-
+        min(filing_number)

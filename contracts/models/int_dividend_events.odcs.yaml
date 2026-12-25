@@ -1,0 +1,47 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_dividend_events
+name: 'USD cash distributions by symbol and the bar they first show in'
+version: 1.2.0
+status: active
+description:
+  purpose: Give each symbol and day the cash per share that holders stop being entitled to that day.
+  usage: Join to daily bars on (symbol, day); a missing row means no distribution.
+  limitations: >-
+    USD only. Regular, special and fund capital-gain distributions all count, before tax. One with no later bar is
+    left out, and one from before the symbol's first bar lands on that bar, which has no return.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_massive_dividends}
+- {property: grain, value: [symbol, day]}
+- {property: filter, value: currency = 'USD'}
+- property: asofJoin
+  value: {model: int_daily_bars, equal: [symbol], on_or_after: ex_dividend_date, key: day}
+  description: >-
+    A dividend whose ex-date had no bar counts on the next one. Joined on the ex-date alone, 751 of 83,305
+    dividends (December 2024 to December 2026) were lost.
+schema:
+- name: int_dividend_events
+  physicalName: int_dividend_events
+  physicalType: table
+  description: Cash distributions rolled up to one row per symbol and the bar each first shows in.
+  dataGranularityDescription: One row per symbol and trading day with a bar.
+  properties:
+  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The paying ticker.}
+  - name: day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: The first day with a bar on or after the ex-dividend date.
+    customProperties:
+    - {property: from, value: int_daily_bars.day}
+  - name: dividend
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: USD paid per share, summed over the day's distributions.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: expression, value: sum(cash_amount)}

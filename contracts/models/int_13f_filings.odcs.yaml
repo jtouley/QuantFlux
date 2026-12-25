@@ -1,0 +1,150 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_filings
+name: '13F filings with their cover page'
+version: 1.0.0
+status: active
+description:
+  purpose: 'Say, for each 13F filing, who filed it, which quarter it reports, and how long it stood before a restatement replaced it.'
+  usage: 'Read through int_13f_holdings and int_13f_filing_checks.'
+  limitations: 'A notice, which lists no holdings, is not counted. A restatement is taken at its word: it replaces the whole report, however few lines it has.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_sec_13f_submission}
+schema:
+- name: int_13f_filings
+  physicalName: int_13f_filings
+  physicalType: table
+  description: 'Submissions joined to their cover page.'
+  dataGranularityDescription: 'One row per 13F filing.'
+  properties:
+  - name: accession_number
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: 'The filing''s EDGAR accession number.'
+    relationships:
+    - {type: foreignKey, to: sec_13f_submission.accession_number}
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: 'The filing manager''s CIK.'
+    customProperties:
+    - property: expression
+      value: >-
+        cik
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: 'The quarter end the holdings are as of.'
+    customProperties:
+    - property: expression
+      value: >-
+        periodofreport
+  - name: filing_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: 'The date the filing was made.'
+  - name: submission_type
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: '13F-HR, 13F-HR/A, 13F-NT or 13F-NT/A.'
+    customProperties:
+    - property: expression
+      value: >-
+        submissiontype
+  - name: is_amendment
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: 'Whether the filing amends an earlier one. Empty on some originals.'
+    customProperties: [{property: from, value: stg_sec_13f_coverpage.isamendment}]
+  - name: amendment_type
+    physicalType: VARCHAR
+    logicalType: string
+    description: 'RESTATEMENT or NEW HOLDINGS for an amendment.'
+    customProperties: [{property: from, value: stg_sec_13f_coverpage.amendmenttype}]
+  - name: form_multiplier
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'What turns the filed value into dollars if the manager followed the form. Form 13F asked for thousands until 3 January 2023, and for dollars from then on.'
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN filing_date < DATE '2023-01-03' THEN 1000 ELSE 1 END
+  - name: is_original
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True for a holdings report that is not an amendment.'
+    customProperties:
+    - property: expression
+      value: >-
+        submission_type = '13F-HR' AND NOT coalesce(is_amendment, false)
+  - name: is_restatement
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True where the filing replaces every earlier one the manager made for the quarter.'
+    customProperties:
+    - property: expression
+      value: >-
+        submission_type IN ('13F-HR', '13F-HR/A') AND coalesce(is_amendment, false)
+        AND coalesce(amendment_type, '') = 'RESTATEMENT'
+  - name: is_counted
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True for a holdings report, a restatement of one, or an amendment that adds new holdings.'
+    customProperties:
+    - property: expression
+      value: >-
+        submission_type IN ('13F-HR', '13F-HR/A')
+        AND (NOT coalesce(is_amendment, false)
+        OR coalesce(amendment_type, '') IN ('NEW HOLDINGS', 'RESTATEMENT'))
+  - name: filing_number
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'The filing''s place among the manager''s counted filings for the quarter, 1 for the first; a restatement comes after the day''s other filings.'
+    customProperties:
+    - property: expression
+      value: >-
+        rank() over (partition by cik, periodofreport, is_counted
+        order by filing_date, is_restatement, accession_number)
+  - name: report_version
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: 'How many restatements for the quarter there are up to this filing, itself included. Filings of one version add up; the next version replaces them all.'
+    customProperties:
+    - property: expression
+      value: >-
+        count(*) FILTER (WHERE is_restatement) over (partition by cik, periodofreport, is_counted
+        order by filing_date, is_restatement, accession_number rows between unbounded preceding and current row)
+  - name: replaced_on
+    physicalType: DATE
+    logicalType: date
+    description: 'The date a later restatement replaced the filing; empty while it stands.'
+    customProperties:
+    - property: expression
+      value: >-
+        min(filing_date) FILTER (WHERE is_restatement) over (partition by cik, periodofreport, is_counted
+        order by filing_date, is_restatement, accession_number rows between 1 following and unbounded following)
+  - name: is_whole_version
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: 'True where no other counted filing adds to the same version, so nothing in it can be a repeat.'
+    customProperties:
+    - property: expression
+      value: >-
+        (filing_number = 1 OR is_restatement)
+        AND coalesce(lead(is_restatement) over (partition by cik, periodofreport, is_counted
+        order by filing_date, is_restatement, accession_number), true)

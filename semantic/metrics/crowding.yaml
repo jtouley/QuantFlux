@@ -1,0 +1,50 @@
+# get_crowding: how many 13F managers hold a name, by report quarter, as known at as_of.
+id: crowding
+tool: get_crowding
+description: 13F holder count, shares and value in one CUSIP for the latest report quarters known at as_of.
+model: fct_13f_holdings
+time_column: available_at
+entity:
+  column: cusip
+  parameter: cusip
+  pattern: "^[0-9A-Z]{9}$"
+window:
+  kind: periods
+  column: period_of_report
+  default: 4
+  maximum: 12
+  spacing_days: 92
+filters:
+  - {column: is_common_long, op: "=", value: true}
+dimensions: []
+measures:
+  holders: {agg: count_distinct, column: filer_cik, description: Managers reporting a long common position.}
+  shares:
+    agg: sum
+    column: shares
+    non_additive: period_of_report
+    non_additive_reason: each quarter reports the whole position again, so adding quarters counts the same shares twice
+    description: Shares held across those managers.
+  value_usd:
+    agg: sum
+    column: value_usd
+    non_additive: period_of_report
+    non_additive_reason: each quarter reports the whole position again, so adding quarters counts the same holding twice
+    description: Reported market value in dollars at quarter end.
+compare_previous: [holders, shares]
+method: >-
+  Long common-share lines (no puts or calls, SH not PRN) from the 13F holdings reports, restatements and
+  new-holdings amendments that stood at as_of, summed per report quarter for the CUSIP, without repeats.
+  Values are in dollars, with each filing's unit checked against other managers' prices.
+  The change columns compare each quarter with the quarter before it, and are blank when that one is not in the data.
+caveats:
+  - Managers file values in dollars or in thousands whatever the form asks, so each filing's unit is decided from the prices other managers reported.
+  - A filing is left out where its numbers contradict each other, other managers' prices or the manager's own neighbouring reports, and a line where its price is over 10 times off its peers. Either its shares or its value is wrong, not always both, but neither is added. lines_without_shares and lines_without_value_usd count them, and their manager still counts as a holder.
+  - Those verdicts use every report made so far, later ones included, so an answer for a past date can leave out a line that nobody could have doubted that day. It touches few lines.
+  - A position the manager already reported for the quarter is counted once, even in an amendment that calls it new.
+  - A restatement replaces the manager's report from the day after it was filed, and is taken at its word. About 1 in 100 has under a tenth of the lines it replaces; some of those listed only what changed, and the rest of their positions are missing.
+  - A company that changes its CUSIP seems to lose its holders under the old one. Exxon Mobil went from 30231G102 to 30233Q108 in 2026, so 3,911 holders in June became 212 in September, with 4,329 under the new one. Before reading a fall in holders as selling, check for a new CUSIP.
+  - Managers have 45 days after quarter end to file, so the newest quarter is incomplete until mid-quarter.
+  - Late filings for old quarters arrive in later files; a quarter's count can rise long after its deadline.
+  - 13F covers managers with over $100 million in listed securities only, and long positions only.
+  - Holder horizon (short- vs long-horizon managers) and short interest are not included yet.

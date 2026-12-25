@@ -1,0 +1,93 @@
+"""Reproducible builds end to end, with dbt, on the synthetic SEC lake.
+
+Ported from coffee-data-tracker's tests/test_reproducible.py (the same inputs
+give the same tables) and health-data-registry's tests/test_build_manifest.py
+(a rebuild gives the same id). One lake serves every step, since each dbt run
+takes a while; every row is synthetic.
+"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from dataset_fixtures import form345, store, synthetic_lake
+
+from quantflux_research import build_manifest, release
+from quantflux_research.build import BuildFailed, build, build_diff, latest_build
+from quantflux_research.contract_check import git as read_git
+
+NOW = datetime(2026, 11, 2, tzinfo=UTC)
+
+
+def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The id includes the checkout's uncommitted changes; hold them, so that an edit
+    # made while this test runs does not give its later builds another id.
+    code = build_manifest.code_state(build_manifest.checkout(), git=read_git)
+    monkeypatch.setattr(build_manifest, "code_state", lambda root, git: code)
+    lake = tmp_path / "lake"
+    builds = lake / "builds"
+    synthetic_lake(lake)
+    first = build(lake, NOW)
+    assert first.build_id.startswith("build-") and len(first.build_id) == 70
+    assert first.pinned is not None and first.outputs is not None
+    assert first.pinned["contracts"].keys() == first.contracts.keys()
+    assert set(first.outputs["tables"]) >= {
+        "marts.fct_insider_transactions",
+        "staging.stg_sec_form345_submission",
+    }
+    assert [e["action"] for e in release.serving_log(builds)] == ["serve"]
+
+    # The same inputs later: the same id, reused after its digest is checked.
+    again = build(lake, NOW + timedelta(days=1))
+    assert again == first  # built_at too: dbt did not run again
+    assert len(release.serving_log(builds)) == 1
+
+    # Built again from scratch, the tables are the same, row for row.
+    assert build(lake, NOW + timedelta(days=2), rebuild=True) == first
+    assert [p.name for p in builds.iterdir() if p.is_dir()] == [first.build_id]
+
+    # Other inputs: another id. A broken key fails a test, so LATEST stays and
+    # the failed build leaves what it pinned and what failed.
+    duplicate = ["0000000001-26-000001", "0000000901", "Officer One", "Officer", "CEO"]
+    store(lake, "sec-insider-transactions", "2026q4_form345.zip", form345([duplicate]))
+    with pytest.raises(BuildFailed, match=r"rule\(s\) failed"):
+        build(lake, NOW)
+    found = latest_build(lake)
+    assert found is not None and found[0].build_id == first.build_id
+    (record,) = builds.glob("*/failure.json")
+    failure = json.loads(record.read_text())
+    assert failure["build_id"] == record.parent.name != first.build_id
+    assert failure["pinned"]["inputs"]["sec-insider-transactions"][-1]["period"] == (
+        "2026q4_form345.zip"
+    )
+    verdict = failure["verdict"]
+    assert verdict["status"] == "hold" and verdict["rule_failures"]
+    assert all("unique_key" in item["node"] for item in verdict["rule_failures"])
+    # what dbt skipped after the failed key is not read as failed models
+    assert verdict["skipped"] and not verdict["model_errors"]
+    assert not verdict["rule_errors"] and not verdict["incomplete"]
+    assert not (record.parent / "manifest.json").exists()
+    assert len(release.serving_log(builds)) == 1
+    with pytest.raises(ValueError, match="passed its tests"):
+        build_diff(lake, first.build_id, record.parent.name)
+
+    # The same failing inputs again: the same id, and the record is rewritten.
+    with pytest.raises(BuildFailed):
+        build(lake, NOW)
+    assert [p.parent.name for p in builds.glob("*/failure.json")] == [
+        record.parent.name
+    ]
+
+    # Back to the first inputs, with a warehouse that changed after it was
+    # built: it is never reused.
+    warehouse = found[1]
+    warehouse.chmod(0o644)
+    warehouse.write_bytes(warehouse.read_bytes() + b"\0")
+    for entry in (lake / "manifests" / "sec-insider-transactions").iterdir():
+        if "2026q4" in entry.read_text():
+            entry.unlink()
+    with pytest.raises(BuildFailed, match="no longer gives the digest"):
+        build(lake, NOW)
