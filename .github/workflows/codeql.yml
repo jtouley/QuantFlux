@@ -1,0 +1,49 @@
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 5 * * 3"
+
+permissions:
+  contents: read
+
+# A newer push to the same PR cancels the superseded run. Pushes to main share one group without
+# cancel-in-progress: a running analysis always finishes, and a newer push replaces only one still waiting to start;
+# each analysis reads main's whole tree, so the newest covers every commit it replaced. (ci.yml, unlike this, gives
+# each push to main a group of its own, so every merged commit gets its own CI run.) Scheduled runs each get a group
+# of their own (keyed by commit), so none is cancelled or dropped.
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Upload results to the code-scanning dashboard.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # actions: the workflows themselves (injection, excessive permissions, untrusted checkout).
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

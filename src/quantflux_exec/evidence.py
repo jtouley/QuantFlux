@@ -489,7 +489,9 @@ class _Orders:
             return abs(Decimal(item["at_broker"]) - carried) <= CENT
         if item["what"] in ("ordered", "filled"):
             ours, theirs = json.loads(item["ledger"]), json.loads(item["at_broker"])
-            carried = {name: Decimal(size) * ratio for size in ours.values()}
+            # One size: a stock's. An option order's sizes match nothing under `name`.
+            sizes = [Decimal(size) * ratio for size in ours.values()]
+            carried = dict.fromkeys([name], sizes[-1]) if sizes else {}
             return carried == {key: Decimal(size) for key, size in theirs.items()}
         return False
 

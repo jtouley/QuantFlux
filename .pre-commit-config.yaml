@@ -15,8 +15,21 @@ repos:
       - id: detect-private-key
       - id: check-yaml
       - id: check-toml
+      - id: check-json
+      - id: check-case-conflict
+      - id: check-symlinks
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: mixed-line-ending
+        args: [--fix=lf]
       - id: end-of-file-fixer
       - id: trailing-whitespace
+  # Workflows: script injection, permissions wider than needed, unpinned actions, kept credentials.
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+        args: [--offline]
   - repo: local
     hooks:
       - id: forbid-private-files

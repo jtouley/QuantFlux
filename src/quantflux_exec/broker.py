@@ -548,9 +548,10 @@ class SimBroker:
             triggered = net >= order.stop_price if buying else net <= order.stop_price
             if not triggered:
                 return False
-        if order.limit_price is not None:
-            if not (order.limit_price >= net if buying else order.limit_price <= net):
-                return False
+        if order.limit_price is not None and not (
+            order.limit_price >= net if buying else order.limit_price <= net
+        ):
+            return False
         del self.open_orders[order_id]
         self.protective.discard(order_id)
         self._mark(order_id, "filled")

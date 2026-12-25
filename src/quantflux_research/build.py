@@ -134,7 +134,7 @@ def _run_dbt(directory: Path, lake: Path, build_id: str) -> int:
     }
     # dbt runs in its own process so DuckDB has closed and checkpointed the
     # warehouse before it is hashed.
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603  (a fixed command)
         [
             sys.executable,
             "-c",

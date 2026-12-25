@@ -26,10 +26,6 @@ CENT = Decimal("0.01")
 CHANGE = 20
 
 
-def last_change(root: Path, kind: str, change) -> None:
-    edit(files(root, kind)[-1], change)
-
-
 # The stop for the part of an entry that filled --------------------------------------
 
 

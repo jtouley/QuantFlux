@@ -24,7 +24,6 @@ Only this subset of ODCS v3.2.0 is accepted, and unknown keys are refused, so a
 typo cannot silently drop a rule.
 """
 
-import json
 import re
 from collections.abc import Iterable, Mapping
 from functools import cache
@@ -590,7 +589,3 @@ def stale_contracts(built: Mapping[str, str], needed: Iterable[Contract]) -> lis
         for c in needed
         if built.get(c.id, "").split(".")[:2] != c.version.split(".")[:2]
     ]
-
-
-def dump_json(value: Any) -> str:
-    return json.dumps(value, indent=2, sort_keys=True)

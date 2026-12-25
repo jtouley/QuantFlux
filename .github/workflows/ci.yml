@@ -1,27 +1,150 @@
+# The checks every change passes, laid out as in jtouley's other repositories (health-data-registry, covenant): the
+# hooks and code gates, the whole suite in shards, and an audit of the locked dependencies, ending in one job named
+# "CI result". That name is the one to require in a ruleset on main; it passes only when every job it needs passed.
+# `make check` runs the same checks on one machine, but for the audit and the scan of the history.
 name: CI
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run. Every commit on main keeps a run of its own.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The test job's matrix lists the same shards, and fails when the two disagree.
+env:
+  SHARDS: "3"
+
 jobs:
-  check:
-    name: CI result
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # the complexity gate compares with the merge base
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+          fetch-depth: 0 # the gates compare with the merge base, and the scan reads the whole history
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.12'
-      # A pull request, or a push to another branch, is compared with its merge base with main. A push to main is its
-      # own merge base, so it is compared with the commit main was at before it; zeros mean there was none.
-      - env:
-          BEFORE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || '' }}
+          python-version: "3.12"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pre-commit
+            ~/.cache/covenant
+          key: checks-${{ hashFiles('.pre-commit-config.yaml', 'Makefile') }}
+      - run: make install
+      # A pull request is compared with its merge base with main. A push to main is its own merge base, so it is
+      # compared with the commit main was at before it; zeros mean there was none.
+      - name: Hooks and code gates
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           if [ -n "${BEFORE//0/}" ]; then export BASE="$BEFORE"; fi
-          make check
+          make lint
+      - run: make dead-fixtures
+      # This repository is public, and a key that reaches it stays in its history.
+      - name: No secret in any commit
+        env:
+          VERSION: "8.30.1"
+          SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          tarball="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -sSfL --retry 3 -o "$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose .
+
+  test:
+    name: Tests (${{ matrix.shard }} of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # a stop for a hung run, not a time budget
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: make install
+      - name: This shard's test files, with coverage
+        env:
+          SHARD: ${{ matrix.shard }}
+          JOBS: ${{ strategy.job-total }}
+        run: |
+          if [ "$JOBS" -ne "$SHARDS" ]; then
+            echo "There are $JOBS test jobs for $SHARDS shards, so some files would run nowhere"; exit 1
+          fi
+          make test TESTS="$(find tests -name 'test_*.py' | sort | awk -v k="$SHARD" -v n="$SHARDS" 'NR % n == k % n' | xargs)"
+          mv .coverage "coverage-$SHARD.db"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.db
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: No known vulnerability in what runs
+        run: |
+          uv export --locked --no-dev --extra backup --no-emit-project --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit@2.10.1 --strict --disable-pip --require-hashes --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
+
+  # always(), not !cancelled(): GitHub counts a skipped required check as passed, so a cancelled run has to end here
+  # as a failure.
+  result:
+    name: CI result
+    needs: [checks, test, audit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then echo "A job ended with '$result': $RESULTS"; exit 1; fi
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: make install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: coverage-data
+          merge-multiple: true
+      - name: Coverage of the whole suite
+        run: |
+          shopt -s nullglob
+          files=(coverage-data/coverage-*.db)
+          if [ "${#files[@]}" -ne "$SHARDS" ]; then echo "${#files[@]} of $SHARDS shards left coverage"; exit 1; fi
+          uv run --no-sync coverage combine "${files[@]}"
+          make coverage

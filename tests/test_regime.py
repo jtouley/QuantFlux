@@ -52,7 +52,9 @@ def fetch_series(root: Path, source_id: str, client: httpx.Client, env=ENV):
 
 def payload(last: date, values: list[str], step: int = 1) -> bytes:
     days = [last - timedelta(days=step * n) for n in range(len(values))][::-1]
-    rows = [{"date": d.isoformat(), "value": v} for d, v in zip(days, values)]
+    rows = [
+        {"date": d.isoformat(), "value": v} for d, v in zip(days, values, strict=True)
+    ]
     return json.dumps({"observations": rows}).encode()
 
 
@@ -100,9 +102,11 @@ def test_api_key_never_lands_in_the_lake(tmp_path: Path) -> None:
     ],
 )
 def test_fetch_failures_store_nothing_and_hide_the_key(tmp_path: Path, respond) -> None:
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        with pytest.raises(ValueError) as caught:
-            fetch_series(tmp_path, "fred-vixcls", client)
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as client,
+        pytest.raises(ValueError) as caught,
+    ):
+        fetch_series(tmp_path, "fred-vixcls", client)
     assert KEY not in str(caught.value)
     assert not (tmp_path / "raw").exists()
     stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
@@ -113,9 +117,11 @@ def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
     tmp_path: Path,
 ) -> None:
     respond = lambda request: httpx.Response(200, stream=httpx.ByteStream(b"[]"))  # noqa: E731
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        with pytest.raises(ingest.Refused, match="missing observations"):
-            fetch_series(tmp_path, "fred-vixcls", client)
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as client,
+        pytest.raises(ingest.Refused, match="missing observations"),
+    ):
+        fetch_series(tmp_path, "fred-vixcls", client)
     (doc,) = landing_docs(tmp_path, load_catalog()["fred-vixcls"])
     assert "missing observations" in doc["problem"] and doc["manifest"] is None
     assert KEY not in doc["fetches"][0]["url"]
@@ -123,9 +129,8 @@ def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
 
 
 def test_ingest_refuses_bad_keys(tmp_path: Path) -> None:
-    with httpx.Client() as client:
-        with pytest.raises(ValueError, match="FRED API key"):
-            fetch_series(tmp_path, "fred-vixcls", client, env={})
+    with httpx.Client() as client, pytest.raises(ValueError, match="FRED API key"):
+        fetch_series(tmp_path, "fred-vixcls", client, env={})
 
 
 @pytest.mark.parametrize(

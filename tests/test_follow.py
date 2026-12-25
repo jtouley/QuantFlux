@@ -183,7 +183,10 @@ DAYS = sessions(date(2026, 9, 8), date(2026, 9, 14))
 FREE = {"slippage_bps": 5, "default_half_spread_bps": 0}
 
 
-def returns(prices: dict[str, list[float]], wanted: dict, facts=Facts()):
+NO_FACTS = Facts()
+
+
+def returns(prices: dict[str, list[float]], wanted: dict, facts=NO_FACTS):
     bars = Bars(
         {
             n: [Bar(d, p) for d, p in zip(DAYS, ps, strict=True)]
