@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_abnormal_returns
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: symbol
     data_type: varchar
@@ -22,13 +22,13 @@ models:
     - not_null
   - name: abn_5
     data_type: double
-    description: 5-bar return less the day's median, clipped to [-1, 1].
+    description: 5-bar return less the day's median, clipped to [-1, 1]; null when ret_5 is.
   - name: abn_21
     data_type: double
-    description: 21-bar return less the day's median, clipped to [-1, 1].
+    description: 21-bar return less the day's median, clipped to [-1, 1]; null when ret_21 is.
   - name: abn_63
     data_type: double
-    description: 63-bar return less the day's median, clipped to [-1, 1].
+    description: 63-bar return less the day's median, clipped to [-1, 1]; null when ret_63 is.
   - name: outcome_available_at
     data_type: timestamp with time zone
     description: When the 63-bar outcome is known.
@@ -38,3 +38,23 @@ models:
         columns:
         - symbol
         - day
+  - odcs_check:
+      name: odcs__int_abnormal_returns__no_outcome_before_its_bars
+      description: 'No abnormal return without the later bars it is measured over: a symbol''s last 6,
+        22 and 64 bars have no 5, 21 and 63-bar value, and no 63-bar value lacks outcome_available_at.
+        Counts the rows that do (none on the 5,950,318 real rows; the unguarded clip, which made a null
+        return 1, left 995,409).'
+      arguments:
+        measure_sql: select count(*) from (select abn_5, abn_21, abn_63, outcome_available_at, row_number()
+          over (partition by symbol order by day desc) as from_end from {object}) as bars where (abn_5
+          is not null and from_end <= 6) or (abn_21 is not null and from_end <= 22) or (abn_63 is not
+          null and (from_end <= 64 or outcome_available_at is null))
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: error
+        meta:
+          contract: int_abnormal_returns
+          rule: no_outcome_before_its_bars
+          dimension: consistency
+          column: null
