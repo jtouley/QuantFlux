@@ -131,7 +131,7 @@ ignore = ["S608", "SIM905"]
 "src/quantflux_research/**" = ["S311"]
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.1.0" }
 
 [tool.uv]
 required-version = ">=0.11.32"
