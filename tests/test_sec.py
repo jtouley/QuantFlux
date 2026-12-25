@@ -59,10 +59,12 @@ def test_a_response_that_fails_its_check_is_kept_and_never_a_snapshot(
 
 
 def test_a_missing_contact_is_refused_before_any_request(tmp_path: Path) -> None:
-    with httpx.Client() as client:
-        with pytest.raises(ValueError, match="QUANTFLUX_SEC_USER_AGENT"):
-            source = load_catalog()[SOURCE_ID]
-            ingest.load(tmp_path, source, {"cik": "123"}, client, env={})
+    with (
+        httpx.Client() as client,
+        pytest.raises(ValueError, match="QUANTFLUX_SEC_USER_AGENT"),
+    ):
+        source = load_catalog()[SOURCE_ID]
+        ingest.load(tmp_path, source, {"cik": "123"}, client, env={})
     assert not tmp_path.exists() or not any(tmp_path.iterdir())
 
 

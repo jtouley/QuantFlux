@@ -1,13 +1,16 @@
 # QuantFlux
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/jtouley/QuantFlux/badge)](https://scorecard.dev/viewer/?uri=github.com/jtouley/QuantFlux)
+[![CI](https://github.com/jtouley/QuantFlux/actions/workflows/ci.yml/badge.svg)](https://github.com/jtouley/QuantFlux/actions/workflows/ci.yml)
+
 QuantFlux v2 has two MCP servers. `quantflux-research` answers research
 questions from primary sources with provenance. `quantflux-exec` is the gateway
 every order passes through, behind a risk gate and a person's confirmation.
 
 The research catalog declares SEC EDGAR Company Facts and Submissions, including
 the source URL, access rules, row grain, and point-in-time caveats. The exec
-gateway runs on a simulated broker only: no live or paper broker adapter exists
-yet, and live mode is refused.
+gateway runs on a simulated broker or an Alpaca paper account. No live broker
+adapter exists, and live mode is refused.
 
 ## Run the research server
 
@@ -20,6 +23,14 @@ uv run --locked --no-editable quantflux-research
 
 For a stdio MCP client, set the command to `uv` and the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
+
+`make check` runs what CI runs on a pull request: the hooks, the code gates and every
+test, with all branches of `gate.py` and a floor for the rest. Three gates come from
+[covenant](https://github.com/jtouley/covenant) at one commit: no new dead code, copied
+block or copied fixture. `make sprawl-update` takes a fixed one off their lists. CI adds
+an audit of the dependencies and a search of the whole history for secrets, and ends in
+one check, **CI result**. Both compare a change with `main`; `make check BASE=<ref>` names
+another base.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
 `get_provenance`, `get_fundamentals`, `get_regime`, `get_insider_activity`,

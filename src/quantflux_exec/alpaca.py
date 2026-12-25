@@ -22,6 +22,7 @@ time, a symbol, one of our own words or an ID Alpaca made for an order or a fill
 
 import re
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import wraps
@@ -1142,10 +1143,8 @@ class AlpacaPaperBroker:
 
     def _cancel(self, order_id: str) -> bool:
         """Ask for a cancel, then wait until the order reads as cancelled."""
-        try:
+        with suppress(NoAnswer):  # it may have arrived: the order itself says
             self._trading.send("DELETE", f"/v2/orders/{order_id}")
-        except NoAnswer:
-            pass  # it may have arrived: the order itself says
         for wait in SETTLE_WAITS:
             reply = self._trading.get(f"/v2/orders/{order_id}")
             if reply.status == 404:

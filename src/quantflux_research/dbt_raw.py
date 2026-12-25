@@ -180,12 +180,15 @@ def extract(
         return target
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         name = sec_datasets.member_name(archive.namelist(), member, config.one_table)
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(name) as src:
-        with target.open("wb") as out:
-            if config.rewrites:
-                out.write(sec_datasets.table_text(src.read(), config).encode())
-            else:
-                shutil.copyfileobj(src, out)
+    with (
+        zipfile.ZipFile(io.BytesIO(raw)) as archive,
+        archive.open(name) as src,
+        target.open("wb") as out,
+    ):
+        if config.rewrites:
+            out.write(sec_datasets.table_text(src.read(), config).encode())
+        else:
+            shutil.copyfileobj(src, out)
     return target
 
 
