@@ -1,5 +1,7 @@
 """Each gate check, on both sides of its limit. Synthetic inputs only."""
 
+import math
+import random
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -554,10 +556,124 @@ def test_a_short_put_does_not_lock_in_a_short_stock(asked) -> None:
     short, put = position(-100, price="400"), position(-1, PUT, delta="-0.5")
     ctx = context(short, put, cash="12000", quotes=QUOTES | {"ACME": quote("400")})
     assert failed(asked, ctx) == set()
+    # The put can be bought back too, and the person sees what that leaves.
     back = closing("buy", 1, PUT, purpose="flatten", order_type="market")
-    assert failed(back, ctx) == {"position_size"}
+    assert failed(back, ctx) == set()
+    found = gate.check_position_size(back, ctx)
+    assert found.status == "warn"
+    assert "Left: ACME. The most that can lose now: NO LIMIT" in found.detail
+    assert found.detail.endswith("Close next: ACME")
+
+
+def tight(*held, price="60", **quotes):
+    """Little equity, so that any unhedged step is over the cap."""
+    named = {key(option): seen for option, seen in quotes.pop("options", {}).items()}
+    book = {"ACME": quote(price)} | named
+    return context(*held, equity="1000", cash="0", quotes=book)
+
+
+def test_stock_and_its_put_do_not_hold_each_other_in() -> None:
+    held = position(100, price="60"), position(1, PUT, delta="-1")
+    held += (position(5, underlying="OTHER"),)  # no part of what is told
+    ctx = tight(*held, options={PUT: quote("40", "-1")})
+    for purpose in ("exit", "flatten"):
+        kind = {"order_type": "market"} if purpose == "flatten" else {"limit_price": 60}
+        sale = closing("sell", 100, purpose=purpose, **kind)
+        assert failed(sale, ctx) == set()
+        found = gate.check_position_size(sale, ctx)
+        assert found.status == "warn"
+        assert f"Left: {key(PUT)}. The most that can lose now: 4000." in found.detail
+        assert found.detail.endswith(f"Close next: {key(PUT)}")
+    # The put first would bare the stock: still measured, with the way out named.
+    first = closing("sell", 1, PUT, purpose="exit", limit_price=40)
+    assert "position_size" in failed(first, ctx)
+    assert "first close some of ACME" in gate.check_position_size(first, ctx).detail
+    # And no entry is let through for it.
+    assert "position_size" in failed(closing("sell", 200, limit_price=60), ctx)
+
+
+def test_a_covered_call_is_closed_call_first() -> None:
+    held = position(100, price="60"), position(-1, CALL, delta="0.9")
+    ctx = tight(*held, options={CALL: quote("5", "0.9")})
+    shares = closing("sell", 100, purpose="flatten", order_type="market")
+    assert failed(shares, ctx) == {"options_defined_risk"}
+    back = closing("buy", 1, CALL, purpose="exit", limit_price=5)
+    assert failed(back, ctx) == set()
     detail = gate.check_position_size(back, ctx).detail
-    assert detail.endswith("first close some of ACME")
+    assert "The most that can lose now: 6000. Close next: ACME" in detail
+
+
+def test_what_is_left_is_told_as_it_is() -> None:
+    call, far = position(-1, CALL, delta="0.5"), position(1, FAR_CALL, delta="0.2")
+    put, low = position(-1, PUT, delta="-0.5"), position(1, FAR_PUT, delta="-0.2")
+    seen = {FAR_CALL: quote("2", "0.2"), FAR_PUT: quote("1", "-0.2")}
+    stock = position(1000, price="60")
+    sale = closing("sell", 1000, purpose="flatten", order_type="market")
+
+    def told(*left, options):
+        ctx = tight(stock, *left, options=options)
+        ctx = ctx.model_copy(update={"quotes": ctx.quotes | {"ACME": quote("60")}})
+        return gate._over_the_cap(sale, Decimal(-1), gate._fail("x", "y"), ctx).detail
+
+    # Two spreads of 10 wide, and what their bought sides are worth.
+    assert "now: 2300." in told(call, far, put, low, options=seen)
+    assert "now: 10000." in told(put, options={})
+    assert f"NOT MEASURED: no quote for {key(FAR_CALL)}" in told(far, options={})
+    assert "now: nothing." in told(options={})
+
+
+def test_every_book_can_be_closed_in_some_order() -> None:
+    """A small run of the search that found the books which could not."""
+    rng = random.Random(7)
+    options = [CALL, FAR_CALL, PUT, FAR_PUT]
+    for _ in range(150):
+        price = rng.choice([60, 95, 105, 160])
+        seen = {"ACME": quote(str(price))}
+        for option in options:
+            worth = gate._intrinsic(option, Decimal(price)) + 2
+            deep = "0.95" if worth > 10 else "0.4"
+            side = "" if option.right == "call" else "-"
+            seen[key(option)] = quote(str(worth), f"{side}{deep}")
+        book = {None: rng.choice([0, 100, -100, 300, 37])}
+        book |= {option: rng.choice([-3, -1, 0, 1, 3]) for option in options}
+        equity = str(rng.choice([-1000, 1000, 20_000, 100_000]))
+        start = dict(book)
+        while any(book.values()):
+            step = next_close(book, seen, equity, str(price))
+            assert step, (start, book, price, equity)
+            for option, quantity in step.items():
+                book[option] += quantity
+
+
+def next_close(book, seen, equity, price) -> dict | None:
+    """The first close the gate lets through: one holding, in full or one of it, or
+    all options at once."""
+    held = [
+        position(size, option, price=price)
+        if option is None
+        else position(size, option, delta=str(seen[key(option)].delta))
+        for option, size in book.items()
+        if size
+    ]
+    ctx = context(*held, equity=equity, cash=equity, quotes=seen)
+    live = {option: abs(size) for option, size in book.items() if size}
+    asked = [({option: size}, 1) for option, size in live.items()]
+    asked += [({option: 1}, 1) for option in live]
+    together = {option: size for option, size in live.items() if option}
+    if len(together) > 1:
+        units = math.gcd(*together.values())
+        asked.append(({o: size // units for o, size in together.items()}, units))
+    for sizes, units in asked:
+        single = len(sizes) == 1
+        legs = [
+            leg("sell" if book[o] > 0 else "buy", option=o, ratio=1 if single else n)
+            for o, n in sizes.items()
+        ]
+        quantity = next(iter(sizes.values())) if single else units
+        close = order(*legs, quantity=quantity, purpose="flatten", order_type="market")
+        if not failed(close, ctx):
+            return {o: (-n if book[o] > 0 else n) * units for o, n in sizes.items()}
+    return None
 
 
 @pytest.mark.parametrize("quotes", [{}, {"ACME": quote("100")}])

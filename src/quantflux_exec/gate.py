@@ -778,6 +778,69 @@ def _covers_short_stock(order: Order) -> bool:
     return order.purpose != "entry" and leg.asset_class == "stock" and leg.side == "buy"
 
 
+def _always_closes(order: Order) -> bool:
+    """Whether a close may end over the cap, because what it leaves is bounded.
+
+    Buying back options that were sold: whatever the price does, that changes the result
+    by what they pay out, which is never below zero, less what is paid now. So the most
+    the book can lose grows by no more than the debit.
+
+    Selling held stock: the risk may rise. But no sold call is left bare, which
+    `check_options_defined_risk` sees to, and a bought option loses no more than it is
+    worth. And a book that nobody can close is worse: stock and a bought put can each
+    hold the other in.
+    """
+    if order.purpose == "entry":
+        return False
+    return order.legs[0].asset_class == "stock" or all(
+        leg.side == "buy" for leg in order.legs
+    )
+
+
+def _most_left(left: list[Holding], ctx: GateContext) -> str:
+    """The most the rest of a book in one underlying can lose from here, in words."""
+    if not left:
+        return "nothing"
+    if any(kind == "stock" and quantity < 0 for _, kind, _, quantity in left):
+        return "NO LIMIT: short stock is left"
+    total = _put_obligation(left)
+    for right in ("call", "put"):
+        for short, long, contracts in _capped(_net(left, left[0][0], right))[0]:
+            width = _intrinsic(short, long.strike)
+            total += width * contracts * HUNDRED
+    for name, _, option, quantity in left:
+        if quantity > 0:
+            quote = ctx.quotes.get(instrument_key(name, option))
+            if quote is None:
+                return f"NOT MEASURED: no quote for {instrument_key(name, option)}"
+            total += quantity * (HUNDRED if option else 1) * quote.price
+    return f"{total.normalize():f}"
+
+
+def _over_the_cap(
+    order: Order, after: Decimal, found: Check, ctx: GateContext
+) -> Check:
+    """A close that goes on although it ends over the cap, and what it leaves."""
+    sums: dict[tuple, Decimal] = {}
+    for name, kind, option, quantity in _projected(order, ctx):
+        if name == order.underlying:
+            place = (name, kind, option)
+            sums[place] = sums.get(place, Decimal(0)) + quantity
+    left = [(*place, quantity) for place, quantity in sums.items() if quantity]
+    same_side = sorted(
+        instrument_key(name, option)
+        for name, _, option, quantity in left
+        if quantity * (-1 if option and option.right == "put" else 1) * after > 0
+    )
+    kept = ", ".join(instrument_key(name, option) for name, _, option, _ in left)
+    detail = (
+        f"{found.detail}. It closes a position, so it goes on. Left: {kept}. The most "
+        f"that can lose now: {_most_left(left, ctx)}. "
+        f"Close next: {', '.join(same_side)}"
+    )
+    return Check(name=found.name, status="warn", detail=detail)
+
+
 def _close_first(order: Order, after: Decimal, parts: dict[str, Decimal]) -> str:
     """What to close before a hedge, so that the rest does not stand bare."""
     if order.purpose == "entry":
@@ -823,6 +886,8 @@ def check_position_size(order: Order, ctx: GateContext) -> Check:
     found = _cap(name, abs(after) * times, limit, ctx, label)
     if found.status != "fail":
         return found
+    if _always_closes(order):
+        return _over_the_cap(order, after, found, ctx)
     return _fail(name, found.detail + _close_first(order, after, parts))
 
 
