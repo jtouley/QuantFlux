@@ -8,7 +8,7 @@ from loop_fixtures import DAYS, START, Bar, House, market, ranked, shorts, thres
 from quantflux_exec.daybroker import book_of
 from quantflux_research.calendar import EXCHANGE
 
-RATIOS = (2.0, 3.0, 1.5, 0.1, 1 / 3, 7.0, 0.05)
+RATIOS = (2.0, 3.0, 1.5, 1.1, 0.1, 1 / 3, 1 / 7, 7.0, 0.05)
 
 
 def split(bars, on: int, ratio: float) -> None:

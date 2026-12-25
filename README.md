@@ -995,9 +995,12 @@ and start again.
 
 **What it cannot see.** A held stock that opens 40% lower or 70% higher with no split
 listed halts its strategy for up to three sessions, and is then taken as a real move; one
-not held is not bought for as long. A listed split that the price does not show halts it
-until the list is right. A smaller split listed late, one of under 6-for-5 that is wrong, or
-a single stock's price that comes a day late is settled as it stood, and stays so. A stock
+not held is not bought for as long. A listed split that does not fit the price halts it
+until the list is right. If you have looked it up and the list is right, say so in
+`settings.yaml`, under `account:`, with `looked_up: {ACME: 2026-08-03}`. A split of under
+6-for-5 that is wrong or late, or a single stock's price that comes a day late, is settled
+as it stood, and stays so. A loss limit crossed on an evening nobody ran acts on the next
+evening after it is settled. A stock
 that stops trading is sold at its last close, which flatters an account when it would have
 reopened lower. While a strategy is halted its value
 stands still, and nobody is judged on days it lacks. Each new ID starts with fresh cash, so

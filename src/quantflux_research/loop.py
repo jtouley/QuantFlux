@@ -58,8 +58,10 @@ from quantflux_research.results import record_result
 from quantflux_research.store import publish
 
 EVENT_DIGITS = 20
-# A split of at least this much, either way, must show in the price it is listed for.
+# A split of at least this much, either way, must show in the price it is listed for:
+# with it the stock opens near its last close, and nearer than without it.
 SHOWS = Decimal("1.2")
+NEAR = (Decimal("0.75"), Decimal("1.35"))
 
 
 class Settings(Strict):
@@ -68,6 +70,9 @@ class Settings(Strict):
     cash: Decimal = Field(gt=0)
     # Paid on each side on top of the declared half-spread (`trading_costs`).
     slippage_bps: Decimal = Field(default=Decimal(5), ge=5, le=1000)
+    # Stocks whose move and listed split on a session the owner has looked up and found
+    # right, though they look wrong. The way out of a halt that says so.
+    looked_up: dict[str, date] = {}
 
 
 class Halt(ValueError):
@@ -122,11 +127,9 @@ def _refuse_an_ended(book: DayBook) -> None:
         raise Halt("its account is worth nothing, and ended")
 
 
-def _contradicted(move: Decimal, split: Decimal) -> bool:
-    """Whether an overnight move is likelier without the listed split than with it."""
-    if 1 / SHOWS < split < SHOWS:
-        return False
-    return abs((move * split).ln()) > abs(move.ln())
+def _shown(raw: Decimal, worth: Decimal) -> bool:
+    """Whether an overnight move fits a listed split: `worth` counts it, `raw` not."""
+    return NEAR[0] < worth < NEAR[1] and abs(worth.ln()) <= abs(raw.ln())
 
 
 class Account:
@@ -206,18 +209,30 @@ class Account:
         )
 
     def _refuse_a_jump(self, book: DayBook, day: date, prices: DayPrices) -> None:
-        """Halt on a split that the prices contradict: once settled it is settled."""
-        waited = len(sessions(day, prices.newest)) > WAIT_FOR_A_SPLIT
-        for name in book.held:
+        """Halt where prices and listed splits disagree: once settled it is settled."""
+        before = {item.symbol: item.price for item in book.open("entry")}
+        before |= {name: book.closes[name] for name in book.held}
+        for name, last in before.items():
             bar = prices.bars.get(day, {}).get(name)
-            if bar is None or bar.new_series:
+            if (
+                bar is None
+                or bar.new_series
+                or self.settings.looked_up.get(name) == day
+            ):
                 continue
-            raw = bar.open / book.closes[name]
-            if _contradicted(raw, bar.split):
-                raise Halt("a split is listed that the price does not show")
-            worth = raw * bar.split + bar.dividend / book.closes[name]
-            if not waited and not JUMP[0] < worth < JUMP[1]:
-                raise Halt("a stock it holds jumped overnight, and no split is listed")
+            worth = (bar.open * bar.split + bar.dividend) / last
+            if not 1 / SHOWS < bar.split < SHOWS:
+                if not _shown(bar.open / last, worth):
+                    raise Halt(f"the split of {name} on {day} does not fit its price")
+            elif name in book.held and not JUMP[0] < worth < JUMP[1]:
+                self._wait_for_a_split(name, day, prices)
+
+    def _wait_for_a_split(self, name: str, day: date, prices: DayPrices) -> None:
+        """Until nobody has listed one for some sessions: then the price did that."""
+        since = {on: bars[name] for on, bars in prices.bars.items() if name in bars}
+        late = any(on > day and bar.split != 1 for on, bar in since.items())
+        if late or len(sessions(day, prices.newest)) <= WAIT_FOR_A_SPLIT:
+            raise Halt(f"{name} jumped on {day}, and no split is listed for it")
 
     # Deciding -----------------------------------------------------------------
 

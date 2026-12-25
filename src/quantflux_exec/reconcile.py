@@ -213,14 +213,14 @@ def _steps(
     return [] if ours is None else ours.steps
 
 
-def _as_sent(steps: Sequence[_Step], split: Decimal) -> list[_Step]:
-    """The same steps in the shares an order was sent for, `split` new ones ago."""
+def _in_last_shares(steps: Sequence[_Step]) -> list[_Step]:
+    """The same steps in the shares after the last split: multiplied, so exact."""
     found, later = [], Decimal(1)
     for step in reversed(steps):
         if step.order_id is None:
             later *= step.ratio
         else:
-            size = step.quantity * later / split
+            size = step.quantity * later
             found.append(_Step(step.order_id, size, step.at))
     return found[::-1]
 
@@ -260,9 +260,13 @@ def _expected_stop(
     steps = _steps(item.broker_order_id, fills, changes)
     if split != 1:
         lived = _until_done(steps, item.broker_order_id, stop_ids)
-        steps = _as_sent(lived, split)
-    size, rests = _stop_after(size, item.broker_order_id, stop_ids, steps, since)
-    return _Expected({key: size}, None, item.order.attached_stop, settled, rests)
+        steps = _in_last_shares(lived)
+    size, rests = _stop_after(
+        size * split, item.broker_order_id, stop_ids, steps, since
+    )
+    return _Expected(
+        {key: size / split}, None, item.order.attached_stop, settled, rests
+    )
 
 
 def _moved(

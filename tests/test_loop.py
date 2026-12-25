@@ -462,15 +462,23 @@ def test_a_split_listed_late_is_waited_for(house) -> None:
     assert abs(book_of(home.ledger("swing")).equity / before - 1) < Decimal("0.2")
 
 
+ONE = {"kind": "hold", "symbols": ["ACME"]}
+
+
+def halts(home: House) -> None:
+    """On the third evening, and on every one after it."""
+    found = few(home, START, 8)
+    assert [item.state for item in found[2:]] == ["halted"] * 6
+
+
 @pytest.mark.parametrize("ratio", [2.0, 1.5, 0.1])
 def test_a_split_the_price_does_not_show_is_never_settled(house, ratio) -> None:
     """It is wrong, or listed a day early. Applied, it would make money of nothing."""
     prices, on = market(), DAYS[START + 2]
     prices["ACME"][on] = prices["ACME"][on]._replace(split=ratio)
-    home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
-    found = few(home, START, 8)
-    assert [item.state for item in found[2:]] == ["halted"] * 6
-    assert "does not show" in home.why()[0]
+    home = house(prices, swing=ONE)
+    halts(home)
+    assert "does not fit its price" in home.why()[0]
     prices["ACME"][on] = prices["ACME"][on]._replace(split=1.0)
     (again,) = home.evening(DAYS[START + 8])
     assert again.settled == 7
@@ -497,6 +505,38 @@ def test_the_cost_on_a_splits_morning_is_of_the_new_price(tmp_path) -> None:
     write_market(tmp_path, prices)
     bars = daybars.DayPrices(tmp_path, NAMES, on, on, Decimal(5)).bars
     assert bars[on]["ACME"].cost_bps == bars[on]["ACME"].next_cost_bps < 20
+
+
+def split_market(true: float, listed: float, move: float = 1.0, late: int = 0):
+    """ACME splits and moves on the third day. The list may be wrong, or late."""
+    prices = market(move=0.002)
+    for number, day in enumerate(DAYS):
+        price = 50.0 if number < START + 2 else 50.0 * move / true
+        ratio = listed if number == START + 2 + late else 1.0
+        prices["ACME"][day] = Bar(*[round(price, 2)] * 4, split=ratio)
+    return prices
+
+
+@pytest.mark.parametrize(
+    ("true", "listed", "late"),
+    [(2, 3, 0), (2, 4, 0), (10, 3, 0), (1, 1.25, 0), (10, 10, 1)],
+)
+def test_a_split_listed_wrong_or_late_is_not_settled(house, true, listed, late) -> None:
+    halts(house(split_market(true, listed, late=late), swing=ONE))
+
+
+def test_the_owner_can_say_that_an_odd_split_is_right(house) -> None:
+    home = house(
+        split_market(1.25, 1.25, 1.13), swing={"kind": "hold", "symbols": ["ACME"]}
+    )
+    assert few(home, START, 6)[-1].state == "halted"
+    path = home.folder.owner / "settings.yaml"
+    settings = yaml.safe_load(path.read_text())
+    settings["account"]["looked_up"] = {"ACME": DAYS[START + 2]}
+    path.write_text(yaml.safe_dump(settings))
+    (found,) = home.evening(DAYS[START + 6])
+    assert (found.state, found.settled) == ("idle", 5)
+    assert 1.11 < book_of(home.ledger("swing")).equity / 100_000 < 1.14
 
 
 def test_a_real_crash_is_taken_once_nobody_lists_a_split(house) -> None:

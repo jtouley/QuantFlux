@@ -206,6 +206,7 @@ class Ranked:
             if name in wanted and item.short != (wanted[name] < 0)
         }
         gone, buy = rotate(wanted, view.held)
+        buy = tuple(item for item in buy if not _jumped(view, item[0]))
         sell = tuple(sorted({*gone, *wrong}))
         return Plan(sell, buy, (on, *(f"{n}={part!r}" for n, part in wanted.items())))
 
