@@ -18,6 +18,7 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.evaluate import EvaluationReport, Request
 from quantflux_research.evaluate import run as run_evaluation
+from quantflux_research.features import feature_list
 from quantflux_research.fundamentals import (
     FundamentalsResult,
     Revision,
@@ -59,6 +60,25 @@ not here: it is counted per report quarter, so ask get_crowding, one ticker at a
 A passing symbol is a place to look, not a signal. Recorded under result_id.
 
 Measures:
+"""
+
+
+EVALUATE_SIGNAL = """Judge a feature's ranking before any portfolio is built.
+
+On each rebalance close, ranks a point-in-time universe by the feature
+and reports, per horizon in trading days (default 5, 21, 63): the mean
+rank IC against forward returns entered at the next close, each
+quantile's mean return less the universe's, the top-minus-bottom
+spread, turnover and rank autocorrelation, with block-bootstrap
+intervals. The universe is the universe_top symbols by trailing dollar
+volume at min_price or more, recomputed each rebalance, or a fixed
+list of symbols. Give a feature with start and end, or a strategy_id
+to evaluate its variants (default its train window; its sealed period
+is refused). Gross of costs. Every test run is counted, and each
+verdict is Bonferroni adjusted for that count. Returns statistics
+only, never prices; recorded under result_id.
+
+Features, with their params:
 """
 
 
@@ -382,7 +402,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         record_result(root, "backtest", report.model_dump(mode="json"))
         return report
 
-    @server.tool(annotations=read_only)
+    @server.tool(annotations=read_only, description=EVALUATE_SIGNAL + feature_list())
     def evaluate_signal(
         feature: str | None = None,
         params: dict[str, Any] | None = None,
@@ -396,21 +416,6 @@ def create_server(root: Path | None = None) -> FastMCP:
         horizons: list[int] | None = None,
         quantiles: int = 5,
     ) -> EvaluationReport:
-        """Judge a feature's ranking before any portfolio is built.
-
-        On each rebalance close, ranks a point-in-time universe by the feature
-        and reports, per horizon in trading days (default 5, 21, 63): the mean
-        rank IC against forward returns entered at the next close, each
-        quantile's mean return less the universe's, the top-minus-bottom
-        spread, turnover and rank autocorrelation, with block-bootstrap
-        intervals. The universe is the universe_top symbols by trailing dollar
-        volume at min_price or more, recomputed each rebalance, or a fixed
-        list of symbols. Give a feature with start and end, or a strategy_id
-        to evaluate its variants (default its train window; its sealed period
-        is refused). Gross of costs. Every test run is counted, and each
-        verdict is Bonferroni adjusted for that count. Returns statistics
-        only, never prices; recorded under result_id.
-        """
         report = run_evaluation(
             root,
             Request(

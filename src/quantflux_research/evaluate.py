@@ -64,7 +64,14 @@ from quantflux_research.backtest import (
 )
 from quantflux_research.build import latest_build
 from quantflux_research.contracts import load_contracts
-from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext, close_of
+from quantflux_research.features import (
+    FEATURES,
+    Bar,
+    Bars,
+    FeatureContext,
+    check_known,
+    close_of,
+)
 from quantflux_research.query import _check_warehouse, upstream_sources
 from quantflux_research.store import lake_root, publish
 
@@ -154,8 +161,7 @@ class Spec(Strict):
         if not all(0 < h <= 252 for h in self.horizons):
             raise ValueError("A horizon is 1 to 252 trading days")
         for variant in self.variants:
-            if variant.feature not in FEATURES:
-                raise ValueError(f"Unknown feature {variant.feature}")
+            check_known(variant.feature)
         return self
 
 

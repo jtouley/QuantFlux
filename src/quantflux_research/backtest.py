@@ -40,7 +40,13 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext
+from quantflux_research.features import (
+    FEATURES,
+    Bar,
+    Bars,
+    FeatureContext,
+    check_known,
+)
 from quantflux_research.store import lake_root, publish
 
 TRADING_DAYS = 252
@@ -120,8 +126,7 @@ class Research(Strict):
 
     @model_validator(mode="after")
     def known_feature(self) -> "Research":
-        if self.signal.feature not in FEATURES:
-            raise ValueError(f"Unknown feature {self.signal.feature}")
+        check_known(self.signal.feature)
         for change in self.grid:
             self.variant(change)
         return self
@@ -153,6 +158,12 @@ class StrategyFile(BaseModel):
 
 def load_strategy(path: Path) -> tuple[StrategyFile, str]:
     """The strategy and the SHA-256 of its file's bytes."""
+    if not path.is_file():
+        others = sorted(file.stem for file in path.parent.glob("*.yaml"))
+        raise ValueError(
+            f"No strategy {path.stem} is registered. The owner adds one as a file; "
+            f"there are: {', '.join(others) or 'none'}"
+        )
     raw = path.read_bytes()
     strategy = StrategyFile.model_validate(yaml.safe_load(raw))
     if path.stem != strategy.id:
