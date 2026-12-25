@@ -1,0 +1,111 @@
+# Reviewed from the record layout on the SEC's page and the real files from January 2013 to November 2026.
+apiVersion: v3.2.0
+kind: DataContract
+id: sec_fails_to_deliver
+name: 'SEC fails to deliver: one row per settlement date and security'
+version: 1.0.0
+status: active
+description:
+  purpose: Say which ticker each CUSIP was listed under, and at what price, on each settlement date.
+  usage: >-
+    Read through fct_security_tickers and fct_cusip_changes. The number of shares that failed is a running total, not
+    the day's own, and nothing is built on it.
+  limitations: >-
+    A security is here only on a day some of its shares had failed to be delivered, so a gap says nothing about it.
+    The name is cut at 30 characters. Odd letters in a few names are misread, since the files name no encoding.
+customProperties:
+- {property: catalogSource, value: sec-fails-to-deliver}
+- property: member
+  value: cnsfails.txt
+  description: The archive's only file. The SEC names it after the half month, with or without .txt.
+schema:
+- name: sec_fails_to_deliver
+  physicalName: sec_fails_to_deliver
+  physicalType: table
+  description: The rows of the SEC's half-monthly fails-to-deliver files.
+  dataGranularityDescription: One row per settlement date and CUSIP.
+  properties:
+  - name: settlement_date
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: The settlement date.
+    customProperties:
+    - {property: sourceField, value: SETTLEMENT DATE}
+    - {property: dateFormat, value: '%Y%m%d'}
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The security's CUSIP.
+    quality:
+    - name: cusip_format
+      description: Every CUSIP has nine characters, with its leading zeros (0 of 18.5 million do not).
+      metric: invalidValues
+      arguments: {pattern: '[0-9A-Z*@#]{9}'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+    customProperties: [{property: sourceField, value: CUSIP}]
+  - name: symbol
+    physicalType: VARCHAR
+    logicalType: string
+    description: The ticker, without punctuation, with ZZZZ or XXXX added around a change of CUSIP. Empty on 18 rows.
+    customProperties: [{property: sourceField, value: SYMBOL}]
+  - name: fails_shares
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: All shares not delivered as of the date, old and new fails together.
+    customProperties: [{property: sourceField, value: QUANTITY (FAILS)}]
+  - name: issuer_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: The company's name, often with the share class, cut at 30 characters.
+    customProperties: [{property: sourceField, value: DESCRIPTION}]
+  - name: price
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The previous day's closing price as text, or a full stop where there is none.
+    quality:
+    - name: price_format
+      description: Every price is a number or the full stop the SEC documents for a missing one (0 of 18.5 million are not).
+      metric: invalidValues
+      arguments: {pattern: '[0-9]*[.]?[0-9]*'}
+      mustBe: 0
+      dimension: conformity
+      severity: error
+    customProperties: [{property: sourceField, value: PRICE}]
+  - name: file_last_modified
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    description: When the SEC's server says it last changed the file, from the answer that carried it.
+    customProperties: [{property: sourceField, value: 'file:last_modified'}]
+  quality:
+  - name: one_row_per_day
+    description: No CUSIP is listed twice on one settlement date (0 of 18.5 million rows are repeats).
+    metric: duplicateValues
+    arguments: {properties: [settlement_date, cusip]}
+    mustBe: 0
+    dimension: uniqueness
+    severity: error
+  - name: days_in_the_files_half
+    description: Every row's date is in the half month its file is named after (0 of 18.5 million rows are not).
+    type: sql
+    query: >-
+      select count(*) from {object} where strftime(settlement_date, '%Y%m')
+      || CASE WHEN day(settlement_date) < 15 THEN 'a' ELSE 'b' END <> substring(_period, 9, 7)
+    mustBe: 0
+    dimension: consistency
+    severity: error
+    businessImpact: The day a file was published is worked out from its dates, so a wrong one could be used too early.
+  - name: complete_files
+    description: No file has under 40% of the median file's rows (62% at least since 2013). The row count the SEC writes in each file is checked when it is loaded.
+    type: sql
+    query: >-
+      select coalesce(min(n) / nullif(median(n), 0), 1) from (select _period, count(*) as n from {object} group by 1)
+    mustBeGreaterThan: 0.4
+    dimension: completeness
+    severity: error
+    businessImpact: Tickers missing from a cut file would keep the CUSIP they had before.

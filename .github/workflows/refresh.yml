@@ -102,6 +102,7 @@ jobs:
         run: |
           uv run --no-sync quantflux-ingest sec-form13f --new
           uv run --no-sync quantflux-ingest sec-insider-transactions --new
+          uv run --no-sync quantflux-ingest sec-fails-to-deliver --new
       - name: Keep what was fetched
         if: always() && steps.pull.outcome == 'success'
         run: uv run --no-sync quantflux-backup push quantflux-lake-sec

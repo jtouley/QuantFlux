@@ -39,12 +39,14 @@ class Snapshot(RawPayload):
 
 @dataclass(frozen=True)
 class RawFetch:
-    """One response, as fetched. `url` never holds a credential (fetch.redact_url)."""
+    """One response, as fetched. `url` never holds a credential (fetch.redact_url).
+    `last_modified` is when the publisher says it last changed the file, if it does."""
 
     url: str
     content: bytes
     sha256: str
     retrieved_at: datetime
+    last_modified: datetime | None = None
 
 
 class RawObjectCorrupt(ValueError):

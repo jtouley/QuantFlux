@@ -33,7 +33,7 @@ from pathlib import Path
 import httpx
 
 from quantflux_research import fetch, store
-from quantflux_research.checkpoint import Crawl, TimeUp, fingerprint
+from quantflux_research.checkpoint import Crawl, TimeUp, fingerprint, saved_time
 from quantflux_research.landing import Crawling, Landing, ingestion
 from quantflux_research.registry import Scope, Source, adapter_type, load_catalog
 from quantflux_research.store import (
@@ -137,6 +137,7 @@ def reparse(
             content=(lake / "raw" / f["sha256"]).read_bytes(),
             sha256=f["sha256"],
             retrieved_at=datetime.fromisoformat(f["retrieved_at"]),
+            last_modified=saved_time(f.get("last_modified")),
         )
         for f in doc["fetches"]
     ]

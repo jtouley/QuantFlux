@@ -21,6 +21,7 @@ import csv
 import io
 import re
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cache
@@ -38,6 +39,8 @@ from quantflux_research.contracts import Contract, load_contracts, stale_contrac
 from quantflux_research.quality import QualityResult
 from quantflux_research.registry import load_catalog
 from quantflux_research.sec_datasets import DatasetFile
+from quantflux_research.securities import MODELS as SECURITY_MODELS
+from quantflux_research.securities import SecurityUsed, resolve
 from quantflux_research.vendor_json import JsonFile
 
 NUMERIC = re.compile(r"^(BIGINT|DOUBLE|DECIMAL\([0-9, ]+\))$")
@@ -87,6 +90,9 @@ class Measure(Strict):
     # A measure that adds rows up must say one or the other.
     non_additive: Annotated[str, Field(min_length=1)] | Literal[False] | None = None
     non_additive_reason: str | None = None
+    # True for a count of shares: blank across a change of CUSIP that changed what one
+    # share is, such as a reverse split. Only a metric with linked_cusips says it.
+    per_share_basis: bool = False
     description: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -115,6 +121,9 @@ class Entity(Strict):
     column: str
     parameter: str = Field(pattern=r"^[a-z][a-z_]*$")
     pattern: str
+    # True when the entity is a CUSIP: the question covers every CUSIP proven to be the
+    # same security (securities.py), and may be asked by ticker.
+    linked_cusips: bool = False
 
 
 class Window(Strict):
@@ -164,6 +173,18 @@ class Metric(Strict):
         self._check_columns(contract)
         self._check_additive()
         self._check_grain(contract)
+        shares = any(m.per_share_basis for m in self.measures.values())
+        if (shares or self.entity.linked_cusips) and not (
+            shares
+            and _counted(self)
+            and self.entity.linked_cusips
+            and self.window.kind == "periods"
+            and not self.dimensions
+        ):
+            raise ValueError(
+                f"{self.id}: linked_cusips needs a periods window, no dimensions, a "
+                "count_distinct measure and one that says per_share_basis"
+            )
         if self.single_value_of is not None and self.window.kind != "days":
             raise ValueError(f"{self.id}: single_value_of needs a days window")
         if self.screen and (self.window.kind, self.entity.parameter) != (
@@ -338,6 +359,8 @@ def _measure(measure: Measure, args: list[Any], time_column: str = "") -> str:
 
 
 REPLACED = "replaced_at"
+FILED = "filed_cusips"  # the CUSIPs behind one answer row
+BASIS = "share_basis"  # which of the security's share bases a row's shares count in
 
 
 def _known(metric: Metric, as_of: datetime) -> tuple[list[str], list[Any]]:
@@ -420,6 +443,32 @@ def _unvalued(metric: Metric) -> dict[str, str]:
     }
 
 
+def _counted(metric: Metric) -> str | None:
+    """The column whose distinct values are the holders of a security."""
+    aggs = [m for m in metric.measures.values() if m.agg == "count_distinct"]
+    return aggs[0].column if aggs else None
+
+
+def _by_basis(metric: Metric, linked: Mapping[str, int], args: list[Any]) -> list[str]:
+    """Which CUSIPs each period was filed under and, where their shares are not alike,
+    each share basis's own holders, lines and total (_one_basis reads them)."""
+    column = _q(metric.entity.column)
+    select = [f"string_agg(DISTINCT {column}, ' ' ORDER BY {column}) AS {_q(FILED)}"]
+    numbers = sorted(set(linked.values()))
+    for number in numbers if len(numbers) > 1 else ():
+        cusips = [cusip for cusip, basis in linked.items() if basis == number]
+        only = f"FILTER (WHERE {column} IN ({', '.join('?' for _ in cusips)}))"
+        wanted = {"holders": f"count(DISTINCT {_q(_counted(metric) or '')})"}
+        for name, measure in metric.measures.items():
+            if measure.per_share_basis:
+                wanted[name] = f"sum({_q(measure.column or '')})"
+                wanted[f"lines_{name}"] = f"count({_q(measure.column or '')})"
+        for name, value in wanted.items():
+            select.append(f"{value} {only} AS {_q(f'basis{number}_{name}')}")
+            args += cusips
+    return select
+
+
 def compile_metric(
     metric: Metric,
     schema: str,
@@ -428,23 +477,28 @@ def compile_metric(
     window: int,
     group_by: tuple[str, ...],
     dates: tuple[date, date] | None = None,
+    linked: Mapping[str, int] | None = None,
 ) -> tuple[str, list[Any]]:
-    """The SQL and its bound values for one question."""
+    """The SQL and its bound values for one question. `linked` is every CUSIP the
+    entity stands for, itself included, where the metric follows changes of CUSIP, and
+    the number of the share basis each one counts in."""
     _check_question(metric, entity, window, group_by)
     if dates is not None and metric.window.kind != "dates":
         raise ValueError(f"{metric.id} takes no dates")
     table = f"{_q(schema)}.{_q(metric.model)}"
-    about = f"{_q(metric.entity.column)} = ?"
+    asked = list(linked or [entity])
+    marks = ", ".join("?" for _ in asked)
+    about = f"{_q(metric.entity.column)} " + (f"IN ({marks})" if linked else "= ?")
     keys = list(group_by)
     if metric.window.kind == "days":
         source, where, args = _windowed(metric, table, as_of, window)
         where.append(about)
-        args.append(entity)
+        args += asked
     else:
         source = table
         where, args = _known(metric, as_of)
         where.append(about)
-        args.append(entity)
+        args += asked
         if metric.window.kind == "dates":
             return _compile_dates(metric, table, where, args, dates)
         period = _q(metric.window.column or "")
@@ -460,6 +514,8 @@ def compile_metric(
         for name, m in metric.measures.items()
     ]
     measures += [f"{sql} AS {_q(name)}" for name, sql in _unvalued(metric).items()]
+    if linked:
+        measures += _by_basis(metric, linked, measure_args)
     select = [*(_q(k) for k in keys), *measures]
     sql = f"SELECT {', '.join(select)} FROM {source} WHERE {' AND '.join(where)}"  # noqa: S608
     if keys:
@@ -519,6 +575,10 @@ class MetricResult(Strict):
     not_covered: list[str] = Field(
         description="What was asked about and the data does not hold. Say it with "
         "the answer: a zero or a low count there is missing data, not no activity."
+    )
+    security: SecurityUsed | None = Field(
+        default=None,
+        description="Which CUSIPs the answer combines and why, and which it does not.",
     )
     columns: list[str]
     csv: str
@@ -642,16 +702,77 @@ def _with_changes(
     index = [columns.index(name) for name in metric.compare_previous]
     apart = timedelta(days=metric.window.spacing_days or 0)
     out = []
+    basis = columns.index(BASIS) if BASIS in columns else None
+    alike = {
+        columns.index(name): not metric.measures[name].per_share_basis
+        for name in metric.compare_previous
+    }
     for i, row in enumerate(rows):
         previous = rows[i - 1] if i and row[0] - rows[i - 1][0] <= apart else None
+        same = basis is None or not i or row[basis] == rows[i - 1][basis]
         changes = tuple(
             None
-            if previous is None or row[j] is None or previous[j] is None
+            if previous is None
+            or row[j] is None
+            or previous[j] is None
+            or not (same or alike[j])
             else row[j] - previous[j]
             for j in index
         )
         out.append((*row, *changes))
     return [*columns, *(f"{n}_change" for n in metric.compare_previous)], out
+
+
+# A quarter's shares are left blank when more than this part of its holders count them
+# in another way than the rest: stray late reports are few, a change half made is not.
+STRAY_HOLDERS = 0.1
+
+
+def _row_in_one_basis(
+    metric: Metric, cell: dict[str, Any], numbers: set[int]
+) -> tuple[int, str | None]:
+    """Put one quarter's shares in the basis most of its holders used, or none. Gives
+    that basis and what to say about the other holders."""
+    held = {n: cell[f"basis{n}_holders"] for n in sorted(numbers)}
+    main = max(held, key=lambda n: held[n])
+    strays = sum(held.values()) - held[main]
+    mixed = strays > STRAY_HOLDERS * sum(held.values())
+    shares = {n: m for n, m in metric.measures.items() if m.per_share_basis}
+    for name, measure in shares.items():
+        others = sum(cell[f"basis{n}_lines_{name}"] for n in numbers if n != main)
+        cell[f"lines_without_{measure.column}"] += others
+        cell[name] = None if mixed else cell[f"basis{main}_{name}"]
+    if mixed:
+        return main, "no shares, since its holders report two kinds"
+    return main, f"shares leave out {strays} holder(s) of the other" if strays else None
+
+
+def _one_basis(
+    metric: Metric, columns: list[str], rows: list[tuple[Any, ...]], numbers: set[int]
+) -> tuple[list[str], list[tuple[Any, ...]], list[str]]:
+    """Each quarter's shares in one share basis only, with no change across two.
+
+    After a one-for-ten reverse split under a new CUSIP, adding or comparing the two
+    CUSIPs' shares would read as every holder selling nine tenths. A quarter counts the
+    basis most of its holders used, and the others' lines as lines without shares.
+    """
+    if len(numbers) < 2:
+        return columns, rows, []
+    shown = [name for name in columns if not name.startswith("basis")]
+    out, notes, before = [], [], None
+    for row in rows:
+        cell = dict(zip(columns, row, strict=True))
+        main, said = _row_in_one_basis(metric, cell, numbers)
+        if said:
+            notes.append(f"{row[0]}: {said}")
+        if before not in (None, main):
+            notes.append(f"{row[0]}: shares are not compared with the quarter before")
+        before = main
+        out.append((*(cell[name] for name in shown), main))
+    if notes:
+        why = "One old share is not shown to be one new share across a CUSIP change. "
+        notes = [why + "; ".join(notes) + ". Holders and value count everyone."]
+    return [*shown, BASIS], out, notes
 
 
 _verified: dict[tuple[str, int, int], str] = {}
@@ -724,16 +845,22 @@ def check_licence(model: str) -> None:
         )
 
 
+def _models(metric: Metric) -> list[str]:
+    """Every mart a metric's answer reads."""
+    return [metric.model, *(SECURITY_MODELS if metric.entity.linked_cusips else ())]
+
+
 def _open(root: Path, metrics: list[Metric]) -> tuple[BuildManifest, Path]:
     """The current build, once every metric's sources allow a model to read it and
     its rows are what the contracts now say they are."""
-    for metric in metrics:
-        check_licence(metric.model)
+    models = [model for metric in metrics for model in _models(metric)]
+    for model in models:
+        check_licence(model)
     found = latest_build(root)
     if found is None:
         raise ValueError("No warehouse has been built; run quantflux-build")
     _check_warehouse(*found)
-    needed = [c for metric in metrics for c in upstream_contracts(metric.model)]
+    needed = [c for model in models for c in upstream_contracts(model)]
     stale = stale_contracts(found[0].contracts, needed)
     if stale:
         raise ValueError(
@@ -743,16 +870,22 @@ def _open(root: Path, metrics: list[Metric]) -> tuple[BuildManifest, Path]:
     return found
 
 
-def _provenance(manifest: BuildManifest, model: str) -> BuildProvenance:
+def _provenance(
+    manifest: BuildManifest, model: str, more: tuple[str, ...] = ()
+) -> BuildProvenance:
+    read = [model, *more]
     return BuildProvenance(
         build_id=manifest.build_id,
         built_at=manifest.built_at,
         warehouse_sha256=manifest.warehouse_sha256,
         model=model,
         model_contract_version=manifest.contracts[model],
-        sources={s: manifest.inputs.get(s, []) for s in upstream_sources(model)},
+        sources={
+            s: manifest.inputs.get(s, [])
+            for s in sorted({s for name in read for s in upstream_sources(name)})
+        },
         quality_warnings=manifest.quality_for(
-            {c.id for c in upstream_contracts(model)}
+            {c.id for name in read for c in upstream_contracts(name)}
         ),
     )
 
@@ -775,6 +908,23 @@ def _next_dates(
     )
 
 
+def _security(
+    connection: duckdb.DuckDBPyConnection,
+    metric: Metric,
+    entity: str,
+    as_of: datetime,
+    by_ticker: bool,
+) -> SecurityUsed | None:
+    """The CUSIPs a question covers, where the metric is about CUSIPs."""
+    if not metric.entity.linked_cusips:
+        if by_ticker:
+            raise ValueError(f"{metric.id} is not asked by ticker")
+        return None
+    if by_ticker:
+        return resolve(connection, as_of, ticker=entity)
+    return resolve(connection, as_of, cusip=entity)
+
+
 def run_metric(
     root: Path,
     metric_id: str,
@@ -784,9 +934,11 @@ def run_metric(
     group_by: tuple[str, ...] = (),
     dates: tuple[date, date] | None = None,
     build_id: str | None = None,
+    by_ticker: bool = False,
 ) -> MetricResult:
     """Answer one question. build_id refuses any build but the one named, so
-    the parts of a long answer never mix two versions of the data."""
+    the parts of a long answer never mix two versions of the data. by_ticker says the
+    entity is a ticker where the metric is about CUSIPs."""
     metric = load_metrics()[metric_id]
     manifest, path = _open(root, [metric])
     if build_id not in (None, manifest.build_id):
@@ -795,15 +947,27 @@ def run_metric(
             "date without build_id, and set aside the rows you have"
         )
     size = metric.window.default if window is None else window
-    sql, args = compile_metric(metric, "marts", entity, as_of, size, group_by, dates)
+    if not by_ticker:
+        _check_question(metric, entity, size, group_by)
     with duckdb.connect(str(path), read_only=True) as connection:
+        security = _security(connection, metric, entity, as_of, by_ticker)
+        about = security.combined[-1].cusip if security else entity
+        linked = security.bases() if security else None
+        sql, args = compile_metric(
+            metric, "marts", about, as_of, size, group_by, dates, linked
+        )
         _check_single(connection, metric, entity, as_of, size)
         coverage = _coverage(connection, metric, as_of)
         cursor = connection.execute(sql, args)
         columns = [d[0] for d in cursor.description]
         rows = cursor.fetchall()
+    if security and linked:
+        columns, rows, blank = _one_basis(metric, columns, rows, set(linked.values()))
+        security = security.model_copy(update={"notes": [*security.notes, *blank]})
     columns, rows = _with_changes(metric, columns, rows)
-    parameters: dict[str, Any] = {metric.entity.parameter: entity}
+    parameters: dict[str, Any] = {
+        "ticker" if by_ticker else metric.entity.parameter: entity
+    }
     total, following = len(rows), None
     if dates is None:
         parameters |= {metric.window.kind: size, "group_by": list(group_by)}
@@ -823,6 +987,7 @@ def run_metric(
         data_from=coverage.oldest,
         data_through=coverage.newest,
         not_covered=coverage.missing(*_asked_span(metric, as_of, size, dates)),
+        security=security,
         columns=columns,
         csv=_csv(columns, rows),
         row_count=len(rows),
@@ -831,7 +996,9 @@ def run_metric(
         sql=sql,
         method=metric.method,
         caveats=list(metric.caveats),
-        provenance=_provenance(manifest, metric.model),
+        provenance=_provenance(
+            manifest, metric.model, SECURITY_MODELS if security else ()
+        ),
     )
 
 

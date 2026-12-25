@@ -1,13 +1,15 @@
 # get_crowding: how many 13F managers hold a name, by report quarter, as known at as_of.
 id: crowding
 tool: get_crowding
-description: 13F holder count, shares and value in one CUSIP for the latest report quarters known at as_of.
+description: 13F holder count, shares and value in one security for the latest report quarters known at as_of.
 model: fct_13f_holdings
 time_column: available_at
 entity:
   column: cusip
   parameter: cusip
   pattern: "^[0-9A-Z]{9}$"
+  # Every CUSIP proven to be the same security counts, and the question may name a ticker (securities.py).
+  linked_cusips: true
 window:
   kind: periods
   column: period_of_report
@@ -24,7 +26,8 @@ measures:
     column: shares
     non_additive: period_of_report
     non_additive_reason: each quarter reports the whole position again, so adding quarters counts the same shares twice
-    description: Shares held across those managers.
+    per_share_basis: true
+    description: Shares held across those managers. Blank where CUSIPs whose shares are not alike would be added.
   value_usd:
     agg: sum
     column: value_usd
@@ -34,8 +37,10 @@ measures:
 compare_previous: [holders, shares]
 method: >-
   Long common-share lines (no puts or calls, SH not PRN) from the 13F holdings reports, restatements and
-  new-holdings amendments that stood at as_of, summed per report quarter for the CUSIP, without repeats.
+  new-holdings amendments that stood at as_of, summed per report quarter for the security, without repeats.
   Values are in dollars, with each filing's unit checked against other managers' prices.
+  The security is every CUSIP the SEC's files prove to be the same one, before and after a change of CUSIP; a ticker
+  is read as the CUSIP last listed under it in the SEC's fails-to-deliver files known at as_of.
   The change columns compare each quarter with the quarter before it, and are blank when that one is not in the data.
 caveats:
   - Managers file values in dollars or in thousands whatever the form asks, so each filing's unit is decided from the prices other managers reported.
@@ -43,7 +48,10 @@ caveats:
   - Those verdicts use every report made so far, later ones included, so an answer for a past date can leave out a line that nobody could have doubted that day. It touches few lines.
   - A position the manager already reported for the quarter is counted once, even in an amendment that calls it new.
   - A restatement replaces the manager's report from the day after it was filed, and is taken at its word. About 1 in 100 has under a tenth of the lines it replaces; some of those listed only what changed, and the rest of their positions are missing.
-  - A company that changes its CUSIP seems to lose its holders under the old one. Exxon Mobil went from 30231G102 to 30233Q108 in 2026, so 3,911 holders in June became 212 in September, with 4,329 under the new one. Before reading a fall in holders as selling, check for a new CUSIP.
+  - A company's CUSIP changes when it moves its legal home, renames itself or splits its shares in reverse. The answer joins the two CUSIPs only when they carry the same issuer number, or the ticker passed from one to the other with the price unchanged and the SEC's file marking the change, or managers carried their positions over at the price's ratio. Anything else that had the ticker is under not_combined, and is not in the counts.
+  - A change that is real but not proven stays apart, such as a merger that kept the ticker or a new CUSIP that came with a new ticker. Holders that fall to almost nothing in one quarter are more likely that than selling. Say so.
+  - The ticker comes from files published two to six weeks after the days they cover, so a ticker that changed hands since is read as its old owner's.
+  - A split that kept the CUSIP multiplies the shares without anyone buying; holders do not change.
   - Managers have 45 days after quarter end to file, so the newest quarter is incomplete until mid-quarter.
   - Late filings for old quarters arrive in later files; a quarter's count can rise long after its deadline.
   - 13F covers managers with over $100 million in listed securities only, and long positions only.

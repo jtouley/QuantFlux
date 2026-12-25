@@ -244,6 +244,41 @@ steps, each one contract:
 `value_status` says which it was (`confirmed`, `corrected`, `unchecked`, or
 `disputed`, which leaves `shares` and `value_usd` empty).
 
+### From a ticker to its CUSIPs, and across a change of CUSIP
+
+13F files name a CUSIP and no ticker, and a company's CUSIP changes: Exxon Mobil went
+from one to another in July 2026, so its old one lost nearly all its holders in a
+quarter in which few sold. `get_crowding` therefore takes a `ticker` or a `cusip` and
+answers for every CUSIP proven to be the same security. Its `security` field says which
+it combined and why, and which others had the ticker and are left out.
+
+```sh
+uv run --locked --no-editable quantflux-ingest sec-fails-to-deliver --new
+```
+
+The proof comes from two SEC sources. The fails-to-deliver files, one per half month,
+list each security that had a failed delivery with its CUSIP, ticker, name and price;
+`fct_security_tickers` holds them, usable from the day after each file was published.
+`fct_cusip_changes` judges every ticker that passed from one CUSIP to another, using
+those files and what 13F managers held before and after. Two CUSIPs are linked when at
+most 40 days lie between them and one of these holds:
+
+- `same_issuer`: the first six characters, the issuer's number, are the same;
+- `pending_mark`: the file listed the new CUSIP under the ticker with `ZZZZ` added just
+  before, and the price stayed within 10%;
+- `positions_carried`: 5 or more managers held both, the middle of their new shares per
+  old share times the change in price is within 10% of 1, and either the price stayed
+  within 10% or 15% of them moved at exactly that ratio.
+
+They are never linked when the old CUSIP goes on under another ticker, the new one had
+another ticker over 45 days before, or the names give two share classes. Everything else
+is `not_proven` and stays apart: a buyer or a spin-off often takes a ticker the next day.
+A change of CUSIP that came with a new ticker is not looked for at all.
+
+Shares are compared across a change only when managers got one new share for an old one
+(`shares_comparable`); after a reverse split only holders and value are. A ticker last
+listed over 180 days before the newest file is refused, since another company may have it.
+
 Rows become usable at midnight New York time after their filing date, since
 the data sets carry no acceptance time. A 13F quarter keeps filling in after
 its 45-day deadline, so `get_crowding` counts only filings available by
@@ -364,8 +399,8 @@ mart or any contract upstream of it that did not pass in that build.
 Contracts and data products are checked against the official Bitol JSON
 schemas in `standards/` (ODCS v3.2.0, ODPS v1.0.0, Apache 2.0) before
 QuantFlux's own checks. `products/*.odps.yaml` group contracts into data
-products (insider activity, institutional holdings, daily prices, insider
-event returns). Each port's version must match its contract's, every mart is
+products (insider activity, institutional holdings, security identifiers, daily
+prices, insider event returns). Each port's version must match its contract's, every mart is
 the output of exactly one product, and each output may read only the
 product's inputs.
 

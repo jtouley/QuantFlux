@@ -1,0 +1,155 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_fails_sightings
+name: 'Securities seen in each fails-to-deliver file'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Say, for each half-month file, which ticker each CUSIP was listed under, on which days and at what price.
+  usage: >-
+    Read through fct_security_tickers and int_ticker_spells.
+  limitations: >-
+    A first price of 1.00 or 0.01 is taken as missing, since the files use both for a security with no price
+    yet; a security that really trades at either has none that day. Tickers with a digit are placeholders for
+    rights and payments and are left out.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_sec_fails_to_deliver}
+- property: filter
+  value: >-
+    symbol IS NOT NULL AND regexp_full_match(upper(symbol), '[A-Z]+')
+- {property: grain, value: [cusip, listed_symbol, file, ticker, change_mark]}
+schema:
+- name: int_fails_sightings
+  physicalName: int_fails_sightings
+  physicalType: table
+  description: Fails-to-deliver rows rolled up per file.
+  dataGranularityDescription: One row per CUSIP, ticker as listed and file.
+  properties:
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The security's CUSIP.
+  - name: listed_symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The ticker as the file lists it, ZZZZ or XXXX included.
+    customProperties:
+    - property: expression
+      value: >-
+        upper(symbol)
+  - name: file
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 3
+    description: >-
+      The SEC's name for the file.
+    customProperties:
+    - property: expression
+      value: >-
+        _period
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: >-
+      The ticker without the ZZZZ or XXXX that marks a security changing its CUSIP.
+    customProperties:
+    - property: expression
+      value: >-
+        regexp_replace(upper(symbol), '^([A-Z]+)(XXXX|ZZZZ)$', '\1')
+  - name: change_mark
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      ZZZZ or XXXX where the file adds one; empty for a plain listing. ZZZZ is nearly always the CUSIP about
+      to take the ticker, and XXXX the one that lost it.
+    customProperties:
+    - property: expression
+      value: >-
+        nullif(regexp_extract(upper(symbol), '^[A-Z]+(XXXX|ZZZZ)$', 1), '')
+  - name: first_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first settlement date it is listed on in the file.
+    customProperties:
+    - property: expression
+      value: >-
+        min(settlement_date)
+  - name: last_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last settlement date it is listed on in the file.
+    customProperties:
+    - property: expression
+      value: >-
+        max(settlement_date)
+  - name: days_seen
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: >-
+      Settlement dates it is listed on in the file.
+    customProperties:
+    - property: expression
+      value: >-
+        count(*)
+  - name: first_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The first day with a price and that price, as YYYYMMDD and the price.
+    customProperties:
+    - property: expression
+      value: >-
+        min(CASE WHEN TRY_CAST(price AS DOUBLE) NOT IN (0, 0.01, 1)
+        THEN strftime(settlement_date, '%Y%m%d') || ' ' || price END)
+  - name: last_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last day with a price and that price, as YYYYMMDD and the price.
+    customProperties:
+    - property: expression
+      value: >-
+        max(CASE WHEN TRY_CAST(price AS DOUBLE) NOT IN (0, 0.01, 1)
+        THEN strftime(settlement_date, '%Y%m%d') || ' ' || price END)
+  - name: last_named
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last day and the company name listed that day, as YYYYMMDD and the name.
+    customProperties:
+    - property: expression
+      value: >-
+        max(strftime(settlement_date, '%Y%m%d') || ' ' || issuer_name)
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The day the file was published. It is the day the SEC's server dates the file, where that is within 5
+      days before and 75 after the scheduled day (the month's end, or the 15th of the next month); else four
+      days after the scheduled day, the latest a file came in the usual run of those with a date.
+    customProperties:
+    - property: expression
+      value: >-
+        max(CASE WHEN CAST(timezone('America/New_York', file_last_modified) AS DATE)
+        - (last_day(settlement_date) + CASE WHEN day(settlement_date) < 15 THEN 0 ELSE 15 END) BETWEEN -5 AND 75
+        THEN CAST(timezone('America/New_York', file_last_modified) AS DATE)
+        ELSE last_day(settlement_date) + CASE WHEN day(settlement_date) < 15 THEN 4 ELSE 19 END END)

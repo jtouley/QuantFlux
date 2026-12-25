@@ -509,7 +509,7 @@ def test_conditions_are_typed(bad: dict) -> None:
         "net_value",
         "insider_activity.signed_value",
         'insider_activity.net_value" OR 1=1',
-        "crowding.holders",  # 13F names CUSIPs, not tickers
+        "crowding.holders",  # counted per report quarter, not per trailing window
         "price_history.unadjusted_close",
     ],
 )

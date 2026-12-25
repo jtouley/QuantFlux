@@ -3,7 +3,7 @@
 # quantflux-backup says so; add it here only once its terms allow a private copy.
 datasets:
   quantflux-lake-sec:
-    sources: [sec-form13f, sec-insider-transactions]
+    sources: [sec-fails-to-deliver, sec-form13f, sec-insider-transactions]
   quantflux-lake-massive:
     # Massive's terms: private, never shared, deleted within 30 days of the licence ending.
     sources: [massive-dividends, massive-splits, massive-stocks-daily]

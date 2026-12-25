@@ -61,6 +61,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "massive-splits",
                     "massive-stocks-daily",
                     SOURCE_ID,
+                    "sec-fails-to-deliver",
                     "sec-form13f",
                     "sec-insider-transactions",
                     SUBMISSIONS_ID,

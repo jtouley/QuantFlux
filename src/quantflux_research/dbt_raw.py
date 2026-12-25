@@ -35,7 +35,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,11 +46,12 @@ from dbt.adapters.duckdb.utils import SourceConfig
 
 from quantflux_research import sec_datasets, store
 from quantflux_research.registry import adapter_type, load_catalog
-from quantflux_research.sec_datasets import DatasetFile
+from quantflux_research.sec_datasets import DatasetFile, SecDatasetConfig
 from quantflux_research.vendor_json import JsonFile
 
 PinnedFile = DatasetFile | JsonFile
 
+FILES_AT_ONCE = 16
 PROVENANCE = ("_snapshot_id", "_raw_sha256", "_period")
 
 
@@ -154,15 +155,24 @@ def json_rows(
     return columns
 
 
-def extract(lake: Path, entry: DatasetFile, member: str, into: Path) -> Path:
+def extract(
+    lake: Path,
+    entry: DatasetFile,
+    member: str,
+    into: Path,
+    config: SecDatasetConfig = sec_datasets.TABS,
+) -> Path:
     """Write one member of a stored file to `into`, from hash-checked bytes."""
     raw = _checked(lake, entry.raw_sha256, entry.period)
     target = into / f"{entry.raw_sha256}.{member}"
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        name = sec_datasets.member_name(archive.namelist(), member)
+        name = sec_datasets.member_name(archive.namelist(), member, config.one_table)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(name) as src:
         with target.open("wb") as out:
-            shutil.copyfileobj(src, out)
+            if config.rewrites:
+                out.write(sec_datasets.table_text(src.read(), config).encode())
+            else:
+                shutil.copyfileobj(src, out)
     return target
 
 
@@ -171,17 +181,24 @@ def read_sql(
     entry: DatasetFile,
     fields: dict[str, str],
     may_be_absent: Sequence[str] = (),
+    delimiter: str = "\t",
 ) -> str:
     """Every contracted field of one member as text, with the file's provenance.
+
+    A field of sec_datasets.FILE_FIELDS is a fact the manifest holds about the file.
 
     A field the file's header lacks reads as NULL if its column may be absent
     (the publisher added it later); any other missing field fails the build.
     """
     with path.open("rb") as handle:
-        header = handle.readline().decode("utf-8").rstrip("\r\n").split("\t")
+        header = handle.readline().decode("utf-8").rstrip("\r\n").split(delimiter)
     columns = []
     for name, field in fields.items():
-        if field in header:
+        if field in sec_datasets.FILE_FIELDS:
+            fact = getattr(entry, sec_datasets.FILE_FIELDS[field])
+            text = "NULL" if fact is None else _lit(fact.isoformat())
+            columns.append(f"CAST({text} AS VARCHAR) AS {_q(name)}")
+        elif field in header:
             columns.append(f"{_q(field)} AS {_q(name)}")
         elif name in may_be_absent:
             columns.append(f"CAST(NULL AS VARCHAR) AS {_q(name)}")
@@ -196,7 +213,8 @@ def read_sql(
         ]
     )
     return (
-        f"SELECT {select} FROM read_csv({_lit(str(path))}, delim='\\t', header=true, "  # noqa: S608
+        f"SELECT {select} FROM read_csv({_lit(str(path))}, "  # noqa: S608
+        f"delim={_lit(delimiter)}, header=true, "
         "all_varchar=true, quote='', escape='', auto_detect=true)"
     )
 
@@ -249,13 +267,34 @@ class Plugin(BasePlugin):
             return self._read(empty_sql(fields))
         if isinstance(entries[0], JsonFile):
             return self._json(entries, member, fields)
+        config = load_catalog()[source].source
         parts = [
             read_sql(
-                extract(self.lake, entry, member, self.copies), entry, fields, absent
+                extract(self.lake, entry, member, self.copies, config),
+                entry,
+                fields,
+                absent,
+                config.delimiter,
             )
             for entry in entries
         ]
-        return self._read(" UNION ALL ".join(parts))
+        return self._in_groups(parts)
+
+    def _in_groups(self, parts: list[str]) -> pyarrow.RecordBatchReader:
+        """Each file's rows, a few files at a time: DuckDB holds 32 MB for every file a
+        query names from the start, 11 GB for the 334 of the fails-to-deliver data."""
+        queries = [
+            " UNION ALL ".join(parts[at : at + FILES_AT_ONCE])
+            for at in range(0, len(parts), FILES_AT_ONCE)
+        ]
+        first = self._read(queries[0])
+
+        def batches() -> Iterator[pyarrow.RecordBatch]:
+            yield from first
+            for query in queries[1:]:
+                yield from self._read(query)
+
+        return pyarrow.RecordBatchReader.from_batches(first.schema, batches())
 
     def _json(
         self, entries: Sequence[PinnedFile], member: str, fields: dict[str, str]

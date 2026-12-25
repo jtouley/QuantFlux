@@ -1,0 +1,78 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_change_evidence
+name: 'What 13F holdings show about a possible CUSIP change'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Say how many managers went from the old CUSIP to the new, and at how many new shares for an old one.
+  usage: >-
+    Joined into fct_cusip_changes.
+  limitations: >-
+    Large stocks share holders by chance, so the number that held both proves nothing; the ratio does.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_change_positions}
+- {property: grain, value: [old_cusip, new_cusip]}
+schema:
+- name: int_13f_change_evidence
+  physicalName: int_13f_change_evidence
+  physicalType: table
+  description: Managers' positions rolled up per possible change.
+  dataGranularityDescription: One row per possible change.
+  properties:
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The old CUSIP.
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The new CUSIP.
+  - name: managers_before
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: >-
+      Managers holding the old CUSIP at the quarter end before.
+    customProperties:
+    - property: expression
+      value: >-
+        count(*)
+  - name: managers_carried
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: >-
+      Of those, managers holding the new CUSIP at the quarter end after.
+    customProperties:
+    - property: expression
+      value: >-
+        count(ratio)
+  - name: share_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The middle of their new shares per old share.
+    customProperties:
+    - property: expression
+      value: >-
+        median(ratio)
+  - name: at_that_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The part of them within 2% of that middle ratio.
+    customProperties:
+    - property: expression
+      value: >-
+        avg(CASE WHEN ratio / usual_ratio BETWEEN 0.98 AND 1.02 THEN 1.0 WHEN ratio IS NOT NULL THEN 0.0 END)
