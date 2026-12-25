@@ -20,6 +20,7 @@ import fcntl
 import hashlib
 import time
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -127,9 +128,9 @@ def get(
         for _ in range(RETRIES_ON_429 + 1):
             started = time.monotonic()
             try:
-                raw = _send(source, url, client, request, started)
+                raw, changed = _send(source, url, client, request, started)
                 digest = hashlib.sha256(raw).hexdigest()
-                return RawFetch(url, raw, digest, datetime.now(UTC))
+                return RawFetch(url, raw, digest, datetime.now(UTC), changed)
             except _RateLimited as limited:
                 wait = limited.wait
             except httpx.HTTPError as exc:
@@ -150,10 +151,19 @@ def get(
     )
 
 
+def _last_modified(header: str | None) -> datetime | None:
+    """The publisher's Last-Modified time, or None where it sent none we can read."""
+    try:
+        moment = parsedate_to_datetime(header or "")
+    except ValueError:
+        return None
+    return moment.astimezone(UTC) if moment.tzinfo else None
+
+
 def _send(
     source: Source, url: str, client: httpx.Client, request: Request, started: float
-) -> bytes:
-    """The body of a 200."""
+) -> tuple[bytes, datetime | None]:
+    """The body of a 200, and when the publisher says it last changed it."""
     # Passing params= to httpx would replace the catalog's query string.
     target = httpx.URL(url)
     for name, value in request.secret.items():
@@ -178,4 +188,4 @@ def _send(
                 raise FetchRefused("Response exceeded the size limit")
             if time.monotonic() - started > source.max_seconds:
                 raise FetchRefused("Response exceeded the download deadline")
-        return bytes(raw)
+        return bytes(raw), _last_modified(res.headers.get("Last-Modified"))

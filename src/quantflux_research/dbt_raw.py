@@ -48,7 +48,7 @@ from quantflux_research import sec_datasets, store
 from quantflux_research.contracts import Contract
 from quantflux_research.csv_file import CsvFile
 from quantflux_research.registry import adapter_type, load_catalog
-from quantflux_research.sec_datasets import DatasetFile
+from quantflux_research.sec_datasets import DatasetFile, SecDatasetConfig
 from quantflux_research.vendor_json import JsonFile
 
 PinnedFile = DatasetFile | JsonFile | CsvFile
@@ -165,11 +165,13 @@ def contract_fields(contract: Contract) -> tuple[dict[str, str], list[str]]:
     )
 
 
-def _delimiter(entry: PinnedFile) -> str:
-    return "," if isinstance(entry, CsvFile) else "\t"
-
-
-def extract(lake: Path, entry: DatasetFile | CsvFile, member: str, into: Path) -> Path:
+def extract(
+    lake: Path,
+    entry: DatasetFile | CsvFile,
+    member: str,
+    into: Path,
+    config: SecDatasetConfig = sec_datasets.TABS,
+) -> Path:
     """Write one member of a stored file to `into`, from hash-checked bytes."""
     raw = _checked(lake, entry.raw_sha256, entry.period)
     target = into / f"{entry.raw_sha256}.{member}"
@@ -177,10 +179,13 @@ def extract(lake: Path, entry: DatasetFile | CsvFile, member: str, into: Path) -
         target.write_bytes(raw)
         return target
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        name = sec_datasets.member_name(archive.namelist(), member)
+        name = sec_datasets.member_name(archive.namelist(), member, config.one_table)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(name) as src:
         with target.open("wb") as out:
-            shutil.copyfileobj(src, out)
+            if config.rewrites:
+                out.write(sec_datasets.table_text(src.read(), config).encode())
+            else:
+                shutil.copyfileobj(src, out)
     return target
 
 
@@ -193,6 +198,8 @@ def read_sql(
 ) -> str:
     """Every contracted field of one member as text, with the file's provenance.
 
+    A field of sec_datasets.FILE_FIELDS is a fact the manifest holds about the file.
+
     A field the file's header lacks reads as NULL if its column may be absent
     (the publisher added it later); any other missing field fails the build.
     """
@@ -200,7 +207,11 @@ def read_sql(
         header = handle.readline().decode("utf-8").rstrip("\r\n").split(delimiter)
     columns = []
     for name, field in fields.items():
-        if field in header:
+        if field in sec_datasets.FILE_FIELDS:
+            fact = getattr(entry, sec_datasets.FILE_FIELDS[field])
+            text = "NULL" if fact is None else _lit(fact.isoformat())
+            columns.append(f"CAST({text} AS VARCHAR) AS {_q(name)}")
+        elif field in header:
             columns.append(f"{_q(field)} AS {_q(name)}")
         elif name in may_be_absent:
             columns.append(f"CAST(NULL AS VARCHAR) AS {_q(name)}")
@@ -269,7 +280,8 @@ class Plugin(BasePlugin):
             return self._read(empty_sql(fields))
         if isinstance(entries[0], JsonFile):
             return self._json(entries, member, fields)
-        return self._datasets(entries, member, fields, absent)
+        config = load_catalog()[source].source
+        return self._datasets(entries, member, fields, absent, config)
 
     def _datasets(
         self,
@@ -277,15 +289,20 @@ class Plugin(BasePlugin):
         member: str,
         fields: dict[str, str],
         absent: Sequence[str],
+        config: Any,
     ) -> pyarrow.RecordBatchReader:
         """The member's rows, file after file. Each copy is removed once it is read:
-        with every 13F file at once they took 14 GB."""
+        with every 13F file at once they took 14 GB. DuckDB also holds 32 MB for every
+        file a query names, 11 GB for the 334 of the fails-to-deliver data."""
+        zipped = isinstance(config, SecDatasetConfig)
+        shape = config if zipped else sec_datasets.TABS
+        delimiter = config.delimiter if zipped else ","
 
         def batches() -> Iterator[pyarrow.RecordBatch]:
             for entry in entries:
-                copy = extract(self.lake, entry, member, self.copies)
+                copy = extract(self.lake, entry, member, self.copies, shape)
                 try:
-                    rows = read_sql(copy, entry, fields, absent, _delimiter(entry))
+                    rows = read_sql(copy, entry, fields, absent, delimiter)
                     yield from self._read(rows)
                 finally:
                     copy.unlink()

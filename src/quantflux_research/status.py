@@ -28,7 +28,8 @@ from quantflux_research.landing import landings
 from quantflux_research.registry import Source, adapter_type, barred, load_catalog
 from quantflux_research.store import lake_root, manifests
 
-QUARTER = timedelta(days=92)
+# How long after a load the next is due, for the sources not judged by session.
+CADENCE = {"quarterly": timedelta(days=92), "twice-monthly": timedelta(days=31)}
 DAILY = timedelta(hours=36)  # a day, and half of one for a late run
 
 
@@ -82,12 +83,13 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
     if newest is None:
         return None
     loaded = f"last loaded {newest.retrieved_at:%Y-%m-%d %H:%M} UTC"
-    if source.refresh == "quarterly":
-        # Loaded today says nothing about which quarters were loaded.
+    if source.refresh in CADENCE:
+        # Loaded today says nothing about which periods were loaded.
         missing = kind.missing(source, lake, now.astimezone(calendar.EXCHANGE).date())
         if missing:
             return f"no file covers {', '.join(missing)}"
-        return loaded if now - newest.retrieved_at > QUARTER else None
+        late = now - newest.retrieved_at > CADENCE[source.refresh]
+        return loaded if late else None
     if source.refresh == "daily":
         return loaded if now - newest.retrieved_at > DAILY else None
     try:

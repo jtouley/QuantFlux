@@ -54,6 +54,7 @@ def test_every_contract_and_product_conforms() -> None:
         "institutional-holdings",
         "daily-prices",
         "insider-event-returns",
+        "security-identifiers",
     }
 
 

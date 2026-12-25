@@ -77,7 +77,9 @@ def test_a_quarterly_source_is_overdue_after_a_quarter(tmp_path: Path) -> None:
 
     store(tmp_path, INSIDER.id, "2026q1_form345.zip", form345())
     # A quarter's file may be out up to 137 days after the last one held ends.
-    in_time = datetime(2026, 3, 31, tzinfo=UTC) + sec_datasets.PUBLISHED_WITHIN
+    in_time = datetime(2026, 3, 31, tzinfo=UTC) + timedelta(
+        days=INSIDER.source.published_within_days
+    )
     assert status.overdue(tmp_path, INSIDER, in_time) is None
     late = status.overdue(tmp_path, INSIDER, in_time + timedelta(days=2))
     assert late == "no file covers after 2026-03-31"

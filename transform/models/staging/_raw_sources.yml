@@ -119,6 +119,22 @@ sources:
         periodofreport: PERIODOFREPORT
       may_be_absent: []
       contract_version: 1.2.0
+  - name: sec_fails_to_deliver
+    description: cnsfails.txt of sec-fails-to-deliver, every field as text.
+    meta:
+      plugin: qf_raw
+      catalog_source: sec-fails-to-deliver
+      member: cnsfails.txt
+      columns:
+        settlement_date: SETTLEMENT DATE
+        cusip: CUSIP
+        symbol: SYMBOL
+        fails_shares: QUANTITY (FAILS)
+        issuer_name: DESCRIPTION
+        price: PRICE
+        file_last_modified: file:last_modified
+      may_be_absent: []
+      contract_version: 1.0.0
   - name: sec_form345_nonderiv_trans
     description: NONDERIV_TRANS.tsv of sec-insider-transactions, every field as text.
     meta:

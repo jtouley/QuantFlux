@@ -1,0 +1,64 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_change_lines
+name: '13F lines in CUSIPs about to change or just changed'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Pick out the positions that can show whether managers kept a security through a change of CUSIP.
+  usage: >-
+    Read through int_13f_change_before and int_13f_change_after.
+  limitations: >-
+    Only reports filed within 47 days of the quarter end count, as they stood on the 48th, so the evidence never
+    changes with a late report.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: fct_13f_holdings}
+- property: filter
+  value: >-
+    is_common_long AND shares > 0 AND filing_date <= period_of_report + 47
+    AND (replaced_at IS NULL OR CAST(timezone('America/New_York', replaced_at) AS DATE) > period_of_report + 48)
+schema:
+- name: int_13f_change_lines
+  physicalName: int_13f_change_lines
+  physicalType: table
+  description: Common-share lines with the possible change they belong to.
+  dataGranularityDescription: One row per holding line.
+  properties:
+  - name: filer_cik
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The filing manager's CIK.
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The line's CUSIP.
+  - name: period_of_report
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The quarter end.
+  - name: shares
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      Shares held.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(shares AS DOUBLE)
+  - name: changing_to
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The new CUSIP, where the line is in the old one at the quarter end before the change.
+    customProperties: [{property: from, value: int_cusip_changes_before.new_cusip}]
+  - name: changed_from
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The old CUSIP, where the line is in the new one at the quarter end after the change.
+    customProperties: [{property: from, value: int_cusip_changes_after.old_cusip}]

@@ -55,7 +55,7 @@ Give conditions, rank_by or both. limit is 50 unless given, at most 500.
 The answer counts the symbols considered, passed, failed and left out. One with
 a missing value is left out and counted, never passed. Read newest_row: data
 that stops well before as_of leaves most of the window empty. 13F crowding is
-not here: 13F files name CUSIPs, and no reviewed source maps them to tickers.
+not here: it is counted per report quarter, so ask get_crowding, one ticker at a time.
 A passing symbol is a place to look, not a signal. Recorded under result_id.
 
 Measures:
@@ -107,6 +107,15 @@ def _read_regime(
     name = "get_regime" if as_of is None else "get_regime_history"
     result_id = record_result(root, name, result.model_dump(mode="json"))
     return result.model_copy(update={"result_id": result_id})
+
+
+def _one_security(cusip: str | None, ticker: str | None) -> tuple[str, bool]:
+    """What was asked about, and whether it is a ticker."""
+    if cusip is not None and ticker is None:
+        return cusip.strip().upper(), False
+    if ticker is not None and cusip is None:
+        return ticker, True
+    raise ValueError("Give a ticker or a CUSIP, one of the two")
 
 
 def create_server(root: Path | None = None) -> FastMCP:
@@ -253,18 +262,32 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def get_crowding(
-        cusip: str,
+        cusip: str | None = None,
         as_of: AwareDatetime | None = None,
         periods: int | None = None,
+        ticker: str | None = None,
     ) -> MetricResult:
-        """13F holder count, shares and value in one CUSIP, per report quarter.
+        """13F holder count, shares and value in one security, per report quarter.
+
+        Ask by ticker or by CUSIP, one of the two. A company's CUSIP can change, and
+        its holders then vanish from the old one without selling, so the answer combines
+        every CUSIP proven to be the same security. `security` says which and why, and
+        which others had the ticker and are left out: name both when you use the answer.
+        Shares are blank where two CUSIPs' share counts cannot be compared.
 
         Covers the latest `periods` (default 4) quarters with filings available
         by as_of (default now), with the change from the quarter before. The
-        answer is CSV with the SQL that ran, the method, caveats and each raw
-        file's hash; it is recorded under result_id.
+        answer is CSV with the SQL that ran, the method and caveats. provenance
+        shows each source's newest file; the full answer is recorded under
+        result_id.
         """
-        return metric_tool("crowding", cusip.strip().upper(), as_of, periods, None)
+        asked, by_ticker = _one_security(cusip, ticker)
+        now = _not_future(as_of)
+        result = run_metric(root, "crowding", asked, now, periods, by_ticker=by_ticker)
+        result_id = record_result(root, "get_crowding", result.model_dump(mode="json"))
+        return result.model_copy(
+            update={"result_id": result_id, "provenance": result.provenance.brief()}
+        )
 
     @server.tool(annotations=read_only)
     def get_insider_event_returns(

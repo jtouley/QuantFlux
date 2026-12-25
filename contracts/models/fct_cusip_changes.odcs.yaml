@@ -1,0 +1,186 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: fct_cusip_changes
+name: 'CUSIPs of one security over time, point in time'
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Say which CUSIPs that had one ticker are the same security before and after a change, which are not, and
+    why.
+  usage: >-
+    Join two CUSIPs only on rows with is_linked, from available_at on. Compare share counts across them only
+    where shares_comparable is true and evidence_at has passed.
+  limitations: >-
+    Only a change that kept the ticker is found: one that changed the ticker too is not here. A change that nothing
+    proves is not linked, though many are real, such as a merger that kept the ticker. A refusal rests on every file
+    and report so far, later ones included; it can only undo a link. A company that cancelled its old shares in a
+    restructuring and kept its issuer number is still one company here, though its old holders kept almost nothing, and
+    a company whose stock became two classes is linked to the class that kept the ticker.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_cusip_changes}
+schema:
+- name: fct_cusip_changes
+  physicalName: fct_cusip_changes
+  physicalType: table
+  description: Every handover of a ticker from one CUSIP to another, with the verdict.
+  dataGranularityDescription: One row per ticker and new CUSIP.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker both had.
+  - name: new_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The CUSIP that took the ticker.
+  - name: old_cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: >-
+      The CUSIP that had it before.
+  - name: changed_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The first day the new CUSIP is listed under the ticker.
+  - name: old_last_day
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: >-
+      The last day the old CUSIP is listed under the ticker.
+  - name: old_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The old CUSIP's last listed name.
+  - name: new_name
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The new CUSIP's first listed name.
+  - name: price_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The new CUSIP's first price over the old one's last.
+  - name: managers_carried
+    physicalType: BIGINT
+    logicalType: integer
+    description: >-
+      Managers who held the old CUSIP at the quarter end before and the new one at the quarter end after.
+    customProperties: [{property: from, value: int_13f_change_evidence.managers_carried}]
+  - name: share_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The middle of their new shares per old share.
+    customProperties: [{property: from, value: int_13f_change_evidence.share_ratio}]
+  - name: at_that_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    description: >-
+      The part of them within 2% of that ratio.
+    customProperties: [{property: from, value: int_13f_change_evidence.at_that_ratio}]
+  - name: verdict
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: >-
+      Why the two are one security, or why they are not taken to be.
+    enum:
+    - {value: same_issuer, label: 'one security: the CUSIPs carry the same issuer number'}
+    - {value: pending_mark, label: 'one security: the file marked the new CUSIP as about to take the ticker and the price stayed within 10%'}
+    - {value: positions_carried, label: 'one security: 5 or more managers carried their positions over at the price''s ratio'}
+    - {value: old_lives_on, label: 'not linked: the old CUSIP is listed under another ticker after the change'}
+    - {value: new_is_older, label: 'not linked: the new CUSIP was listed under another ticker over 45 days before'}
+    - {value: long_gap, label: 'not linked: more than 40 days lie between the two'}
+    - {value: other_class, label: 'not linked: the names give two different share classes'}
+    - {value: value_left, label: 'not linked: 20 or more managers kept under a third of their value in the new CUSIP, so most of the company went elsewhere'}
+    - {value: not_proven, label: 'not linked: nothing proves the ticker stayed with one company'}
+    quality:
+    - name: known_verdict
+      description: Every verdict is on the list. The tool reads its meaning there.
+      metric: invalidValues
+      mustBe: 0
+      dimension: conformity
+      severity: error
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN refusal IS NOT NULL THEN refusal
+        WHEN managers_carried >= 20 AND price_ratio * share_ratio < 1 / 3.0 THEN 'value_left'
+        WHEN same_issuer THEN 'same_issuer'
+        WHEN was_pending AND price_ratio BETWEEN 0.9 AND 1.1 THEN 'pending_mark'
+        WHEN managers_carried >= 5 AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1
+        AND (price_ratio BETWEEN 0.9 AND 1.1 OR at_that_ratio >= 0.15) THEN 'positions_carried'
+        ELSE 'not_proven' END
+  - name: is_linked
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: >-
+      True where the two CUSIPs are one security.
+    customProperties:
+    - property: expression
+      value: >-
+        verdict IN ('same_issuer', 'pending_mark', 'positions_carried')
+  - name: shares_comparable
+    physicalType: BOOLEAN
+    logicalType: boolean
+    description: >-
+      True where one old share became one new share, within 5%, for the managers who carried theirs over, and the price
+      did not jump by half or more; false for a split, a consolidation or a merger. The price is asked too because
+      managers left with one share after a reverse split hide it. Empty where fewer than 5 carried theirs over, or no
+      price is known.
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.95 AND 1.05 AND price_ratio BETWEEN 2 / 3.0 AND 1.5 END
+  - name: evidence_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: >-
+      When the 13F reports the share ratio rests on were public, the 48th day after the quarter end.
+    customProperties:
+    - property: expression
+      value: >-
+        timezone('America/New_York', CAST(quarter_after + INTERVAL 48 DAY AS TIMESTAMP))
+  - name: available_at
+    physicalType: TIMESTAMP WITH TIME ZONE
+    logicalType: timestamp
+    required: true
+    description: >-
+      When the row may be used, midnight New York time after the file it rests on was published, or
+      evidence_at where the holdings decided.
+    customProperties:
+    - property: expression
+      value: >-
+        CASE WHEN verdict = 'positions_carried' THEN greatest(evidence_at,
+        timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP)))
+        WHEN verdict = 'pending_mark' THEN timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP))
+        ELSE timezone('America/New_York', CAST(published_on + INTERVAL 1 DAY AS TIMESTAMP)) END
+  quality:
+  - name: one_successor_per_cusip
+    description: No CUSIP is linked to two later ones, or to two earlier ones. Counts those that are (none on the real files).
+    type: sql
+    query: >-
+      select count(*) from (select old_cusip as cusip from {object} where is_linked group by 1 having count(*) > 1
+      union all select new_cusip from {object} where is_linked group by 1 having count(*) > 1)
+    mustBe: 0
+    dimension: uniqueness
+    severity: error
+    businessImpact: One company's holders would be added to another's.
