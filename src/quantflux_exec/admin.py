@@ -7,13 +7,16 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from quantflux_exec.broker import SIM_HISTORY, SimHistory
+from quantflux_exec.broker import SIM_HISTORY, BrokerError, OrderHistory, SimHistory
 from quantflux_exec.ledger import Ledger
+from quantflux_exec.models import load_limits
 from quantflux_exec.reconcile import (
     acknowledge,
     reconciliation_state,
+    recover_orders,
     run_reconciliation,
 )
+from quantflux_exec.server import ALPACA_PAPER, BROKER_VAR, paper_account
 
 
 def clear_kill_switch(ledger: Ledger, reason: str, now: datetime) -> str:
@@ -39,7 +42,11 @@ def sim_run(lake: Path, run_id: str | None) -> tuple[Ledger, SimHistory]:
 
 
 def reconcile_run(
-    ledger: Ledger, history: SimHistory, as_of: datetime, clock: Callable[[], datetime]
+    ledger: Ledger,
+    history: OrderHistory,
+    as_of: datetime,
+    clock: Callable[[], datetime],
+    of: str | None = None,
 ) -> tuple[bool, str]:
     """Reconcile one run and record it. Returns whether entries may go on, and a report.
 
@@ -51,7 +58,7 @@ def reconcile_run(
     brokers = {history.name: history}
     event_id, result = run_reconciliation(ledger, brokers, as_of, clock)
     lines = [
-        f"Reconciliation {event_id} of simulator run {history.run_id}",
+        f"Reconciliation {event_id} of {of or f'simulator run {history.run_id}'}",
         f"matched: {len(result.matched)}, findings: {len(result.findings)}",
     ]
     lines += [json.dumps(finding.model_dump()) for finding in result.findings]
@@ -71,9 +78,24 @@ def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
     if args.command == "clear-kill-switch":
         event_id = clear_kill_switch(Ledger(lake), args.reason, now)
         return True, f"Kill switch cleared: {event_id}"
-    ledger, history = sim_run(lake, args.run)
+    of = None
+    if os.environ.get(BROKER_VAR) == ALPACA_PAPER:
+        if args.run is not None:
+            raise ValueError(
+                "--run names a simulator run; the paper account has one ledger"
+            )
+        limits, _ = load_limits(
+            Path(os.environ.get("QUANTFLUX_RISK_CONFIG", "config/risk.yaml"))
+        )
+        ledger, history = paper_account(lake, limits)
+        of = f"paper account {limits.accounts['alpaca']}"
+    else:
+        ledger, history = sim_run(lake, args.run)
     if args.command == "reconcile":
-        return reconcile_run(ledger, history, now, lambda: datetime.now(UTC))
+        if of is not None:
+            recover_orders(ledger, {history.name: history}, lambda: datetime.now(UTC))
+            now = datetime.now(UTC)  # an order recovered just now counts as recorded
+        return reconcile_run(ledger, history, now, lambda: datetime.now(UTC), of)
     event_id = acknowledge(ledger, args.id, args.reason, now)
     return True, f"Reconciliation acknowledged: {event_id}"
 
@@ -103,7 +125,7 @@ def main() -> None:
     lake = Path(os.environ.get("QUANTFLUX_LAKE", "lake")).resolve()
     try:
         ok, text = _run(args, lake)
-    except ValueError as exc:
+    except (BrokerError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     print(text)
     if not ok:

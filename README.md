@@ -448,7 +448,8 @@ The research server's `backtest` tool runs `train` and `validation` only.
 
 ## Run the exec gateway (simulated broker)
 
-Copy the templates, then set your own limits. Both paths are gitignored.
+Copy the templates, then set your own limits. Both paths are gitignored. The simulator
+is the default broker; [the paper account](#trade-an-alpaca-paper-account) is below.
 
 ```sh
 cp config/risk.example.yaml config/risk.yaml
@@ -532,6 +533,67 @@ uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> 
 uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. For paper trading
+A client that cannot show an elicitation prompt is refused. For the simulator
 only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
 prompt and records that in the ledger.
+
+## Trade an Alpaca paper account
+
+The same gate, confirmation and ledger, over an account that outlives a restart.
+Long US stocks and ETFs only: options, shorts, crypto and borrowed money are
+refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
+real paper account can prove.
+
+1. Sign up at Alpaca. A paper-only account needs just an email address. Open a **new**
+   paper account for QuantFlux, funded with about what you would trade live, and
+   place nothing in it by hand. The adapter follows every fill from the first.
+2. In that account's settings, turn short selling off and set the margin multiplier
+   to 1. Check that the market data use you declare covers automated trading.
+3. Generate the paper account's API keys. The key ID starts with `PK`.
+4. Set your own limits in `config/risk.yaml`. The template's zeros refuse every
+   order. For long stock the ones that matter are `mode: paper`, the `alpaca` alias
+   (one new alias for each paper account), `margin.max_gross_exposure_ratio`,
+   `position_max_per_underlying_pct`, `order.llm_orders_per_day`, the loss limits,
+   `freshness.llm_quote_seconds` and `day_trades`. Alpaca no longer counts day
+   trades, so whether to add it to `exempt_brokers` is yours to decide.
+5. Register at least one strategy with `stock` and its symbols in `strategies/`.
+6. Start the gateway from an environment that holds the keys, never from a file in
+   this repository and never from a chat:
+
+```sh
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_EXEC_BROKER=alpaca-paper
+export QUANTFLUX_ALPACA_PAPER_KEY_ID=...       # not the QUANTFLUX_ALPACA_KEY_ID that
+export QUANTFLUX_ALPACA_PAPER_SECRET_KEY=...   # fetches prices for research
+uv run --locked --no-editable quantflux-exec
+```
+
+7. Run `quantflux-exec-admin reconcile` once a trading day, with the same variables.
+   Entries stop when it falls behind or finds a difference.
+
+The keys work on Alpaca's paper host and its price host, and the gateway can reach no
+other. It stops at the start if the account's number does not say paper. One gateway
+runs per account; a second one refuses to start. Its ledger is
+`lake/ledger/paper-<alias>/`, and the kill switch is shared with the simulator.
+
+What differs from the simulator:
+
+- You confirm every order. The autoconfirm variable does nothing here.
+- The model sees verdicts, quantities and cash, but no price, equity or percentage
+  worked out from one: Alpaca's data terms keep those from an MCP server. You see
+  them in the confirmation.
+- An entry without a stop lasts for the day. One with a stop, and any whole-share
+  limit or stop exit, rests until cancelled.
+- An attached stop works only once its entry has filled **in full**. A part fill has
+  no stop, and if the rest is then cancelled it never gets one. Reconciliation
+  reports that, and you flatten or accept it.
+- While a stop rests it holds the shares, so the only way out beside it is a market
+  flatten of the whole position. The stop is cancelled first. If the flatten is then
+  refused, the answer says that the position has no stop.
+- One entry may be open at a time, and only a flatten is sent while the market is
+  closed.
+- After a lost answer the gateway looks for the order and never sends it twice. If it
+  cannot be found, entries wait: reconcile after two minutes.
+- A stock split or a transfer in a held stock stops the gateway, because positions no
+  longer follow from fills. Flatten in Alpaca's dashboard and start a new paper
+  account under a new alias.

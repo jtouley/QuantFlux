@@ -11,13 +11,14 @@ Text from a broker is data. Findings carry it only as JSON strings.
 
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, NamedTuple
 
 from pydantic import AwareDatetime
 
 from quantflux_exec.broker import (
+    Broker,
     Fill,
     OrderHistory,
     OrderRecord,
@@ -36,6 +37,9 @@ from quantflux_exec.models import (
     ReconciliationState,
     order_quantities,
 )
+
+# How long an order sent without an answer may take to show at the broker.
+SETTLE_AFTER = timedelta(minutes=2)
 
 FindingKind = Literal[
     "unknown_to_us",
@@ -361,6 +365,69 @@ def record_fills(
             ledger.append("fill", payload | fill.model_dump(mode="json"), clock())
             added += 1
     return added
+
+
+def unsettled(ledger: Ledger) -> dict[str, datetime]:
+    """Proposals sent to a broker whose fate nobody knows, and when they were sent.
+
+    The gateway writes an intent before it sends, so a crash, a timeout and an error
+    all leave one without an outcome. A reconciliation settles it once the order has
+    had time to show: by then the broker's history either holds it, which is a
+    finding, or does not.
+    """
+    known = {
+        event["payload"]["proposal_id"]
+        for event in ledger.events("order")
+        if event["payload"]["status"] != "error"
+    }
+    runs = [
+        datetime.fromisoformat(run["at"]) for run in ledger.events("reconciliation")
+    ]
+    last_run = max(runs, default=None)
+    sent = {
+        event["payload"]["proposal_id"]: datetime.fromisoformat(event["at"])
+        for event in ledger.events("intent")
+    }
+    return {
+        proposal_id: at
+        for proposal_id, at in sent.items()
+        if proposal_id not in known
+        and (last_run is None or last_run < at + SETTLE_AFTER)
+    }
+
+
+def recover_orders(
+    ledger: Ledger,
+    brokers: Mapping[BrokerName, Broker],
+    clock: Callable[[], datetime],
+) -> int:
+    """Look for orders whose answer was lost, and record the ones a broker holds.
+
+    Nothing is sent. A very recent order is left alone: the process that sent it may
+    still be about to record it.
+    """
+    found = 0
+    for proposal_id, at in unsettled(ledger).items():
+        if clock() < at + SETTLE_AFTER:
+            continue
+        for name, broker in sorted(brokers.items()):
+            result = broker.find(proposal_id)
+            if result is None:
+                continue
+            order = ledger.read("proposal", proposal_id)["payload"]["order"]
+            payload = {
+                "proposal_id": proposal_id,
+                "broker": name,
+                "source": order["source"],
+                "strategy_id": order["strategy_id"],
+                "status": result.status,
+                "broker_order_id": result.broker_order_id,
+                "stop_order_id": result.stop_order_id,
+                "recovered": True,
+            }
+            ledger.append("order", payload, clock())
+            found += 1
+    return found
 
 
 def run_reconciliation(

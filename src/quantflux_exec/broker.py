@@ -1,7 +1,8 @@
 """The broker interface the gateway routes to, and a simulated broker.
 
-No live adapter exists yet. The simulator fills marketable orders at the quote
-so the gate, ledger and confirmation flow can be exercised without a broker.
+No live adapter exists yet; `alpaca.py` trades a paper account. The simulator
+fills marketable orders at the quote so the gate, ledger and confirmation flow can
+be exercised without a broker.
 Resting limit and stop orders fill when `set_quote` moves the price through
 them. An entry's attached stop rests at the simulator as a protective order
 once the entry fills, shrinks with its position and is cancelled when that is
@@ -44,6 +45,22 @@ SIM_SHORT_MAINTENANCE = Decimal("0.30")
 SIM_HISTORY = "sim-broker"
 
 
+class BrokerError(RuntimeError):
+    """A broker could not be read, or its answer cannot be trusted.
+
+    Its text is ours. It never repeats what the broker sent, which can hold an
+    account number, and never names a key. After a submit it means that nobody
+    knows whether the order exists.
+    """
+
+    # Protective stops cancelled before the error, by broker order ID.
+    stops_cancelled: tuple[str, ...] = ()
+
+
+class OrderRefused(BrokerError):
+    """The order was not placed, and is known not to exist at the broker."""
+
+
 OrderStatus = Literal["open", "filled", "rejected", "cancelled"]
 
 
@@ -61,6 +78,8 @@ class BrokerOrder(Frozen):
     status: OrderStatus
     fills: tuple[Fill, ...] = ()
     stop_order_id: str | None = None
+    # Protective stops the broker had to cancel to send this order.
+    stops_cancelled: tuple[str, ...] = ()
 
 
 class OrderRecord(Frozen):
@@ -137,6 +156,24 @@ class OrderHistory(Protocol):
 
 
 class Broker(OrderHistory, Protocol):
+    # Whether orders only exist in memory. Any other broker's orders need a person's
+    # confirmation each time.
+    simulated: bool
+    # Whether the terms its prices come under let a model read them.
+    prices_to_model: bool
+
+    def refusal(self, order: Order) -> str | None:
+        """Why this broker can never take such an order, or None. Reads nothing."""
+        ...
+
+    def terms(self, order: Order) -> tuple[str, ...]:
+        """What the broker adds to an order, as lines the person must see."""
+        ...
+
+    def find(self, client_order_id: str) -> BrokerOrder | None:
+        """The order sent with this ID, or None when the broker shows none."""
+        ...
+
     def book(self, account_alias: str, today: date) -> Book: ...
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]: ...
@@ -152,6 +189,9 @@ class Broker(OrderHistory, Protocol):
 
         A closing order must never open a position: the broker cancels one whose
         position is gone, and keeps an entry's attached stop within what is held.
+
+        Raises OrderRefused when the order does not exist. After any other error it
+        may exist, and it must not be sent again.
         """
         ...
 
@@ -204,6 +244,9 @@ class SimBroker:
     Positions, cash and open orders are lost on exit. With a history directory,
     the run's orders and fills stay in `sim-<run id>.json` there.
     """
+
+    simulated = True
+    prices_to_model = True
 
     def __init__(
         self,
@@ -339,6 +382,23 @@ class SimBroker:
             maintenance_requirement=short * SIM_SHORT_MAINTENANCE,
             positions=positions,
         )
+
+    def refusal(self, order: Order) -> str | None:
+        return None
+
+    def terms(self, order: Order) -> tuple[str, ...]:
+        return ()
+
+    def find(self, client_order_id: str) -> BrokerOrder | None:
+        for order_id, record in self.records.items():
+            if record.client_order_id == client_order_id:
+                stop_id = f"{order_id}-stop"
+                return BrokerOrder(
+                    broker_order_id=order_id,
+                    status=record.status,
+                    stop_order_id=stop_id if stop_id in self.records else None,
+                )
+        return None
 
     def quotes(self, keys: set[str]) -> dict[str, Quote]:
         return {key: self.market[key] for key in keys if key in self.market}
