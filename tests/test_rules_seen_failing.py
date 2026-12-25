@@ -91,6 +91,11 @@ GOOD = {
         "last_day": f"{TODAY} - CAST(i AS INTEGER)",
     },
     "fct_cusip_changes": {"is_linked": "true"},
+    # One symbol's bars, row 0 the newest: the newest 6, 22 and 64 have no value.
+    "int_abnormal_returns": {
+        "symbol": "'SYN'",
+        **{f"abn_{bars}": f"CASE WHEN i > {bars} THEN 0.1 END" for bars in (5, 21, 63)},
+    },
     "fct_daily_bars": {
         "symbol": SYMBOL,
         "day": DAY,
@@ -361,6 +366,18 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
     "fct_cusip_changes.one_successor_per_cusip": {
         "one CUSIP linked to two later ones": change("old_cusip = 'same'", rows=2),
         "two CUSIPs linked to one later one": change("new_cusip = 'same'", rows=2),
+    },
+    "int_abnormal_returns.no_outcome_before_its_bars": {
+        **{
+            f"a {bars}-bar value one bar too late": (
+                f"update {{rows}} set abn_{bars} = 1 where day = (select max(day) "
+                f"from {{rows}}) - {bars}"
+            )
+            for bars in (5, 21, 63)
+        },
+        "a 63-bar value with no outcome time": (
+            f"update {{rows}} set outcome_available_at = NULL where rowid = {ROWS - 1}"
+        ),
     },
     "fct_daily_bars.returns_present": {
         "every return missing": change("total_return = NULL", rows=ROWS),
