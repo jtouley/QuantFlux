@@ -109,6 +109,10 @@ class Source(Strict):
     # through an MCP server: tools may then return only derived results.
     raw_to_model: bool = True
     license_url: HttpUrl
+    # Why nothing may be fetched, where a review of the terms ended that way:
+    # fetch.get refuses the source. Files the lake already holds are unaffected.
+    # Only a new review of the terms removes it.
+    fetch_refused: str | None = Field(default=None, min_length=1)
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)
     user_agent_required: bool

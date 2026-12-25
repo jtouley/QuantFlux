@@ -168,6 +168,30 @@ general terms. But the API may be used only with a credential FINRA issues
 Next step: the owner opens a free individual account, then a connector goes
 through the API only, never the files.
 
+## Longer price history waits for the owner
+
+Read 2026-12-25 on each vendor's own pages; prices are for one individual, in US dollars. The lake holds two years,
+which can only show very large effects. Simulated with the evaluator's own test, four hypotheses counted and an IC that
+varies by 0.10 to 0.20 between windows, a 21-day signal needs a mean rank IC of about 0.08 to 0.16 over two years to
+pass four times in five, 0.05 to 0.09 over five years and 0.03 to 0.06 over eleven.
+
+| Source | Price | From | Delisted names | On ending |
+| --- | --- | --- | --- | --- |
+| Sharadar Prices, direct | $39 a month, $299 a year | Dec 1997 | listed and delisted | delete in 30 days, or keep the copy after paying a full year |
+| Norgate Platinum | $630 a year | 1990 | included | delete everything; derived data may be kept |
+| Massive Developer | $79 a month | 10 years back | in the daily files | delete what the lower plan does not serve, in 30 days |
+| Massive Advanced | $199 a month | Sep 2003 | in the daily files | the same |
+| FirstRate Stocks Complete | $499.95 once | Jan 2000 | 7,000, "not the complete universe" | perpetual licence |
+| Alpaca Basic | free | 2016 | not stated | delete in 5 business days |
+
+- **Alpaca is refused**, not only waiting: `catalog/alpaca-stocks-daily.yaml` quotes the terms and carries
+  `fetch_refused`. It needs a Use Declaration that names non-display use, or Alpaca's written consent to store bars.
+- **Sharadar** lets a model on a machine the owner controls process the data, but a hosted AI service only "limited
+  excerpts", never a security's full history, so its entry would be `raw_to_model: false`.
+- **Norgate** bars public AI services used through a personal account with its content.
+- Also read: EODHD ($19.99 a month, no dividends or splits for names delisted before 2018), Tiingo ($30 a month,
+  delisted names only while their ticker is not reused), Databento and Intrinio (dearer), CRSP (no individual plan).
+
 ## Considered and left
 
 - **edgartools for Forms 4 and 13F.** It parses individual filings into

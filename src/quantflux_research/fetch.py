@@ -112,6 +112,8 @@ def get(
     root: Path, source: Source, url: str, client: httpx.Client, request: Request
 ) -> RawFetch:
     """One response from the source's host, or FetchRefused."""
+    if source.fetch_refused:
+        raise FetchRefused(f"{source.id} may not be fetched: {source.fetch_refused}")
     parts = urlsplit(url)
     if (
         parts.scheme != "https"

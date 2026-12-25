@@ -252,7 +252,7 @@ its 45-day deadline, so `get_crowding` counts only filings available by
 `make check`) refuses a change whose version bump is smaller than its class in
 `contracts/_change_classes.yaml` allows, and any deleted or renamed contract.
 
-## Daily prices: Massive, and Alpaca once keyed
+## Daily prices: Massive
 
 Backtests read `marts.fct_daily_bars`, built from Massive's (formerly
 Polygon.io) whole-market daily files plus its split and dividend lists. Each
@@ -294,10 +294,11 @@ uv run --locked --no-editable quantflux-build
   and counts the ones left out for a missing value. Both check the licence on
   every call. Recorded answers under `lake/results/` hold vendor prices, so delete
   them with the rest when the licence ends.
-- Alpaca (`quantflux-ingest alpaca-stocks-daily SPY AAPL --start 2016-01-01`)
-  fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
-  `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
-  not yet built into a model.
+- Alpaca has per-symbol SIP bars from 2016, but its catalog entry carries
+  `fetch_refused`, so every request is refused before it is sent. Its terms allow
+  a backtest only as a declared use, or a stored copy only with written consent
+  (`catalog/alpaca-stocks-daily.yaml` quotes them). Any source can carry the
+  field; only a new review of the terms removes it.
 
 ## Derived marts: what followed insider trades
 
@@ -399,7 +400,11 @@ uv run --locked --no-editable quantflux-evaluate --strategy example-swing
   strategy's `research` section and the window defaults to its train window. No
   run may reach the sealed period of a strategy that uses the same feature.
 - Intervals are 95% circular block-bootstrap intervals. Overlapping forward
-  windows are serially correlated, so a block covers the horizon.
+  windows are serially correlated, so a block covers the horizon. Such blocks
+  still miss part of the overlap (a 5% test passed 9% of worthless signals), so
+  intervals and p-values are widened by `error_widening`, worked out from the
+  horizon, the spacing, the block and the days scored. With few blocks the
+  intervals use Student's t as the p-value does, so the two agree.
 - Every distinct test (feature, params, universe, rebalance, horizon, window) is
   recorded append-only under `lake/eval/evaluations/`. The p-value for a mean IC
   of zero is multiplied by the number of recorded tests whose window overlaps

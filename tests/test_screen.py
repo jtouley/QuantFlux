@@ -24,9 +24,11 @@ from quantflux_research.query import (
     ScreenCondition,
     ScreenRank,
     ScreenResult,
+    SeveralEntities,
     _cell,
     check_one_declaration,
     load_metrics,
+    measure_by_entity,
     run_metric,
     run_screen,
     unpinned_non_additive,
@@ -615,6 +617,34 @@ def test_insider_flow_never_reads_a_missing_value_as_zero(lake: Path) -> None:
     assert flow("EEEE", last) == 0  # nobody traded
     assert flow("XXXX", last) is None  # no price reported
     assert flow("NONE", last) is None  # two companies
+
+
+@pytest.mark.parametrize("measure", ["net_value", "shares_bought", "filings"])
+def test_every_entity_at_once_agrees_with_one_at_a_time(
+    lake: Path, measure: str
+) -> None:
+    several = 0
+    for day in (DAYS[0], DAYS[KNOWN], DAYS[-1]):
+        as_of = datetime.combine(day, time(16), NEW_YORK)
+        at_once = measure_by_entity(lake, "insider_activity", measure, as_of, 90)
+        for symbol in ("AAAA", "EEEE", "XXXX", "ZZZZ", "NONE"):
+            try:
+                one = run_metric(lake, "insider_activity", symbol, as_of, 90)
+            except SeveralEntities:
+                several += 1
+                assert at_once[symbol] is None
+                continue
+            row = one.csv.splitlines()[1].split(",")
+            cell = dict(zip(one.columns, row, strict=True))
+            if cell["transactions"] == "0":
+                assert symbol not in at_once
+            else:
+                assert _cell(at_once[symbol]) == cell[measure]
+    assert several
+    with pytest.raises(ValueError, match="no measure"):
+        measure_by_entity(lake, "insider_activity", "nope", AS_OF, 90)
+    with pytest.raises(ValueError, match="days must be"):
+        measure_by_entity(lake, "insider_activity", measure, AS_OF, 9999)
 
 
 def test_measures_agree_with_the_single_symbol_tool(lake: Path) -> None:
