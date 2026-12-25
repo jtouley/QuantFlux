@@ -338,6 +338,13 @@ def _end_of(day: date) -> datetime:
     return datetime.combine(day, options.LAST_TRADE, EXCHANGE_TIME)
 
 
+def _entry_cash(order: Order) -> Decimal:
+    """The cash an entry with a limit ties up."""
+    if options.is_option(order):
+        return options.cash_needed(order)
+    return order.quantity * order.limit_price
+
+
 class SimBroker:
     """An in-memory broker for tests and rehearsal.
 
@@ -712,24 +719,26 @@ class SimBroker:
         if order.purpose != "entry" or order.limit_price is None:
             return
         sizes = {key: item.quantity for key, item in self.holdings.items()}
-        kept = options.cash_kept(sizes) + sum(
-            options.cash_needed(resting)
-            for resting in self.open_orders.values()
-            if resting.purpose == "entry" and options.is_option(resting)
-        )
-        if options.is_option(order):
-            needed = options.cash_needed(order)
-        elif kept:
-            needed = order.quantity * order.limit_price
-        else:
+        waiting = [
+            item
+            for item in self.open_orders.values()
+            if item.purpose == "entry" and item.limit_price is not None
+        ]
+        kept = options.cash_kept(sizes)
+        kept += sum(_entry_cash(item) for item in waiting if options.is_option(item))
+        if not options.is_option(order) and not kept:
             return
+        # Alpaca opens no option at all while a stock entry waits.
+        kept += sum(
+            _entry_cash(item) for item in waiting if not options.is_option(item)
+        )
         short = sum(
             abs(item.quantity) * self.market[key].price
             for key, item in self.holdings.items()
             if item.option is None and item.quantity < 0
         )
         # What a short was sold for is in the cash, and as much again is kept for it.
-        if needed > self.cash - 2 * short - kept:
+        if _entry_cash(order) > self.cash - 2 * short - kept:
             raise OrderRefused(
                 "Refused: the account's own cash does not cover the most this can come "
                 "to owe, beside what is promised already."

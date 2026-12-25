@@ -513,3 +513,16 @@ def test_cash_promised_to_an_option_is_not_there_for_another_entry(desk) -> None
     for more in (order(quantity=1), order(leg("buy", option=FAR), limit_price=2)):
         with pytest.raises(OrderRefused, match="promised already"):
             broker.submit(more, "more", clock().date())
+
+
+def test_cash_promised_to_a_stock_order_that_waits_is_not_there(desk) -> None:
+    _, broker, clock, _ = desk
+    legs = leg("buy", option=LOW), leg("sell", option=PUT)
+    spread = order(*legs, limit_price=-3, quantity=1)
+    broker.cash = Decimal(396 + 699)
+    waits = broker.submit(order(quantity=4, limit_price=99), "waits", clock().date())
+    assert waits.status == "open"
+    with pytest.raises(OrderRefused, match="promised already"):
+        broker.submit(spread, "short of a dollar", clock().date())
+    broker.cash = Decimal(396 + 700)
+    assert broker.submit(spread, "covered", clock().date()).status == "filled"
