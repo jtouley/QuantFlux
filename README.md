@@ -540,8 +540,29 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   strategy has scored, on a universe sharing a symbol with it, is refused: wait
   for new data, or seal a window that does not overlap. A score recorded without
   its universe covers every symbol.
-- Shorts, options, margin and crypto are refused until their costs are
-  modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
+- `rebalance` may be a number of trading days. Such a rule has that many start
+  days: the report gives them all with the best, middle and worst, and is judged on
+  the middle one.
+- A strategy may sell one or both ends of its ranking `short`, each with its own
+  count and share of the account, beside its long picks or with `long_share: 0`.
+  It owes the dividends that go ex. Margin follows Alpaca's published table
+  (`control_plane/shorting.yaml`) and is checked with every short at the day's high
+  and every long at its low: an account under it buys all its shorts back at those
+  highs, and one worth nothing or less has ended. A stock that stops trading while
+  short is closed at the higher of its last close and its sale price, and counted.
+- Nobody here knows what a stock cost to borrow, or whether it could be borrowed.
+  The report shows a short strategy at 0%, 25%, 100% and 300% a year, says that
+  the fee decides the answer, and is judged under 300% (`judge_fee`, the owner's
+  to change). The paper scorecard does not compare shorts yet.
+- `--against <strategy>` (the `backtest` tool's `against`) also compares the
+  judged run with a second registered strategy on the same days, such as the
+  owner's own rule, and says whether it beats both that and the benchmark. The
+  second one has no grid, and its own sealed period is never read.
+- `quantflux-looks` records tests run outside these tools, such as in a script:
+  how many, on which features and dates. They count in every evaluation and
+  backtest on overlapping dates, and a sealed window they read is refused to a
+  strategy on the same feature.
+- Options and crypto are refused until their costs are modelled. Bars come from `marts.fct_daily_bars` (see Daily prices).
 
 The research server's `backtest` tool runs `train` and `validation` only.
 

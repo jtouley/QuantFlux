@@ -1,0 +1,29 @@
+# What a backtest assumes about short positions (short_book.py). The margin rules are Alpaca's; the borrow fees are an
+# ASSUMPTION, because no source here says what a stock cost to borrow, or whether it could be borrowed, on a past day.
+source:
+  title: Alpaca, Margin and Short Selling (page updated 2026-12-09)
+  url: https://docs.alpaca.markets/us/docs/margin-and-short-selling
+  reviewed: 2026-12-25
+# Equity needed to open, as a share of a position's value (Regulation T).
+initial_margin: 0.5
+# Equity needed to keep it. Long: the first row whose price is above the stock's.
+long_maintenance:
+  - {under: 2.50, share: 1.0}
+  - {under: 6.00, share: 0.5}
+  - {under: null, share: 0.3}
+# Short: the greater of a dollar amount a share and a share of the value.
+short_maintenance:
+  - {under: 5.00, dollars: 2.50, share: 1.0}
+  - {under: null, dollars: 5.00, share: 0.3}
+# A year, charged for every calendar day over 360, weekends included. Every report shows the result at each.
+borrow_fees: [0.0, 0.25, 1.0, 3.0]
+borrow_fee_days: 360
+# The fee a result is judged under. Alpaca charges nothing for a stock on its easy-to-borrow list and an unpublished
+# rate for others, and nobody here has shown that a stock was on the list. It is the owner's policy to change.
+judge_fee: 3.0
+limits:
+  - A hard-to-borrow stock also needs a paid locate in round lots of 100 shares, and there may be none. The backtest always finds a borrow and never pays for the locate.
+  - The lender can call the shares back at any time. Not modelled.
+  - Interest on the proceeds of a short is not credited, and payments on dividends are counted at their full amount.
+  - Leveraged funds and accounts in one position need more margin than this.
+  - The day's high and low are from the vendor's daily bars. A bad print can force a cover that never happened.

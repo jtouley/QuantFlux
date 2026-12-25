@@ -102,6 +102,8 @@ GOOD = {
         "split_ratio": "CASE WHEN i % 7 = 0 THEN 2 END",
         "declared_ratio": "NULL",
         "declared_cash": "NULL",
+        "dividend": "CASE WHEN i % 7 = 0 THEN 0.1 END",
+        "starts_series": f"i < {PER_FILE}",
     },
     "fct_insider_transactions": {"trans_date": f"{TODAY} - CAST(i AS INTEGER) - 2"},
 }
@@ -376,6 +378,11 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
     "fct_daily_bars.rise_without_trading": {
         "two reverse splits nobody listed": (
             "update {rows} set total_return = 9, volume = 100 where rowid in (150, 171)"
+        ),
+    },
+    "int_daily_bar_events.large_payment_without_a_fall": {
+        "five payments dated before their fall": (
+            "update {rows} set dividend = 3 where rowid between 100 and 104"
         ),
     },
     "int_daily_bar_events.declared_event_is_still_missing": {
