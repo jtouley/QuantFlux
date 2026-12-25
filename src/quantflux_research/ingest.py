@@ -35,7 +35,13 @@ import httpx
 from quantflux_research import fetch, store
 from quantflux_research.checkpoint import Crawl, TimeUp, fingerprint
 from quantflux_research.landing import Crawling, Landing, ingestion
-from quantflux_research.registry import Scope, Source, adapter_type, load_catalog
+from quantflux_research.registry import (
+    Scope,
+    Source,
+    adapter_type,
+    load_catalog,
+    refuse_barred,
+)
 from quantflux_research.store import (
     RawFetch,
     RawPayload,
@@ -241,6 +247,7 @@ def _offline(args: argparse.Namespace, lake: Path, source: Source) -> bool:
     if args.reject or args.restore:
         _decide(args, lake, source)
         return True
+    refuse_barred([source])
     if not args.reparse:
         return False
     if len(args.items) != 1:

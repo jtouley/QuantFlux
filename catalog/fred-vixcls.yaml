@@ -9,13 +9,22 @@ source:
 max_bytes: 16777216
 access: private
 license_url: https://fred.stlouisfed.org/legal/
+terms:
+  read_on: 2026-12-25
+  may_store: false # until the owner holds written permission; name it here
+  basis:
+    - "https://fred.stlouisfed.org/legal/ (FRED Services Terms of Use), Prohibitions for FRED API (l): you may not use the API in connection with storing, caching, or archiving any portion of the FRED Services or FRED Content, or incorporating any FRED Content in any database, compilation, archive, cache, or other medium. This bars the lake and any private Hugging Face copy."
+    - "Same page, Prohibitions for FRED API (k), bars use in connection with the development or training of any software program or system or machine learning. Whether a model may read a derived value is not said; with no stored copy the question does not arise."
+    - "https://fred.stlouisfed.org/docs/api/terms_of_use.html: the API's own page says a series owner's restrictions still apply. The terms above name the FRED API among the services they cover."
+    - "Series note: Copyright, 2016, Chicago Board Options Exchange, Inc. Reprinted with permission. FRED tags it Copyrighted: Citation Required."
+    - "The publisher, https://www.cboe.com/terms/: one copy may be downloaded for personal non-commercial use in connection with products and services offered by Cboe; you may not otherwise store it in an electronic retrieval system or create a derivative work without Cboe's prior written consent. https://www.cboe.com/us_disclaimers/ says the same of index values stored in a database."
 requests_per_second: 2
 rate_limit_scope: FRED allows 120 requests per minute per API key
 user_agent_required: false
 refresh: weekdays
 row_grain: One observation date and its value as FRED published it on the retrieval date.
 caveats:
-  - "Daily close. Chicago Board Options Exchange. Copyright CBOE; FRED requires citation. Keep private."
+  - "Daily close. Chicago Board Options Exchange. Copyright CBOE;"
   - "Daily closes. FRED can lag the close by a business day, so read the latest observation date, not the retrieval time."
   - A snapshot is what FRED showed when it was retrieved. Values are available from the snapshot's retrieval time, never earlier.
   - Missing observations appear as "." and are skipped.

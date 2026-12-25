@@ -32,7 +32,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from quantflux_research.registry import load_catalog
+from quantflux_research.registry import load_catalog, refuse_barred
 from quantflux_research.store import lake_root
 
 PER_COMMIT = 500
@@ -65,9 +65,11 @@ class Backup(Strict):
     @model_validator(mode="after")
     def each_source_once(self) -> "Backup":
         listed = [source for held in self.datasets.values() for source in held.sources]
-        unknown = set(listed) - load_catalog().keys()
+        catalog = load_catalog()
+        unknown = set(listed) - catalog.keys()
         if unknown or len(set(listed)) != len(listed):
             raise ValueError("Each source is in the catalog and in one dataset only")
+        refuse_barred(catalog[source] for source in listed)
         return self
 
 

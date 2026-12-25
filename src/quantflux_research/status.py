@@ -25,7 +25,7 @@ from quantflux_research.build import latest_build, raw_sources
 from quantflux_research.contracts import load_contracts, stale_contracts
 from quantflux_research.dbt_raw import newest_per_period
 from quantflux_research.landing import landings
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.registry import Source, adapter_type, barred, load_catalog
 from quantflux_research.store import lake_root, manifests
 
 QUARTER = timedelta(days=92)
@@ -42,6 +42,8 @@ class SourceStatus(Strict):
     overdue: str | None
     # Loads that were refused or did not finish, and have not passed since.
     problems: tuple[str, ...]
+    # Why no copy may be kept, where the publisher's terms say so.
+    barred: str | None = None
 
 
 class BuildStatus(Strict):
@@ -120,6 +122,17 @@ def load_problems(lake: Path, source: Source) -> tuple[str, ...]:
 def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
     model = adapter_type(source).manifest
     newest = next(manifests(lake, source.id, model, newest_first=True), None)
+    why = barred(source)
+    if why:  # never overdue: it is not to be loaded again
+        held = ("a copy is in this lake; delete it",) if newest else ()
+        return SourceStatus(
+            source_id=source.id,
+            refresh=source.refresh,
+            last_load=newest and newest.retrieved_at,
+            overdue=None,
+            problems=held,
+            barred=why,
+        )
     return SourceStatus(
         source_id=source.id,
         refresh=source.refresh,
@@ -199,7 +212,9 @@ def _when(moment: datetime | None) -> str:
 def _lines(found: Status) -> list[str]:
     lines = []
     for source in found.sources:
-        if source.overdue:
+        if source.barred:
+            word = "BARRED BY ITS TERMS"
+        elif source.overdue:
             word = "OVERDUE"
         elif source.last_load:
             word = "ok"
@@ -208,6 +223,7 @@ def _lines(found: Status) -> list[str]:
         when = _when(source.last_load)
         lines.append(f"{source.source_id}: {word}, {source.refresh}, {when}")
         lines += [f"  {source.overdue}"] if source.overdue else []
+        lines += [f"  {source.barred}"] if source.barred else []
         lines += [f"  PROBLEM {problem}" for problem in source.problems]
     build = found.build
     lines.append(f"LATEST: {build.build_id or 'none'}, {_when(build.built_at)}")

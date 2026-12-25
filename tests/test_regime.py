@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from exec_fixtures import LIMITS, STRATEGY, order
 from ingest_fixtures import landing_docs, no_pause
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -17,12 +19,14 @@ from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import Quote
 from quantflux_exec.server import Gateway
-from quantflux_research import fred, ingest, store
+from quantflux_research import fred, ingest, server, store
+from quantflux_research.backup import backup
 from quantflux_research.regime import RegimeRule, load_rule, query_regime
-from quantflux_research.registry import load_catalog
+from quantflux_research.registry import Source, barred, load_catalog
 from quantflux_research.server import create_server
 
 KEY = "0123456789abcdef0123456789abcdef"
+ROOT = Path(__file__).parents[1]
 SERIES = ("fred-vixcls", "fred-baa10y", "fred-nfci")
 
 
@@ -223,7 +227,48 @@ def test_missing_stale_or_thin_data_is_an_error(tmp_path: Path) -> None:
         query_regime(empty, later, later, one)
 
 
-def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
+def licensed() -> dict[str, Source]:
+    """The catalog as it would be with every publisher's written permission."""
+    return {
+        name: source.model_copy(update={"terms": None})
+        for name, source in load_catalog().items()
+    }
+
+
+def test_no_regime_is_read_from_series_whose_terms_bar_a_copy(tmp_path: Path) -> None:
+    calm_lake(tmp_path, datetime.now(UTC).date())  # data alone does not allow it
+
+    async def ask() -> str:
+        async with create_connected_server_and_client_session(
+            create_server(tmp_path)
+        ) as session:
+            result = await session.call_tool("get_regime", {})
+            assert result.isError
+            return result.content[0].text
+
+    said = asyncio.run(ask())
+    assert all(f"{series}: its publisher's terms" in said for series in SERIES)
+    assert not (tmp_path / "results").exists()  # nothing for a proposal to cite
+
+
+def test_the_refresh_covers_each_regime_series_its_terms_allow() -> None:
+    """Fetched and backed up when allowed, neither when barred. Once a permission is
+    recorded in the catalog this fails until the refresh covers the series."""
+    text = (ROOT / ".github/workflows/refresh.yml").read_text()
+    steps = [s for job in yaml.safe_load(text)["jobs"].values() for s in job["steps"]]
+    ran = "\n".join(step.get("run", "") for step in steps)
+    fetched = set(re.findall(r"quantflux-ingest ([a-z0-9-]+)", ran))
+    kept = {source for held in backup().datasets.values() for source in held.sources}
+    assert fetched and fetched <= kept
+    catalog = load_catalog()
+    for component in load_rule().components:
+        allowed = barred(catalog[component.source_id]) is None
+        assert (component.source_id in fetched) is allowed
+        assert (component.source_id in kept) is allowed
+
+
+def test_research_regime_reaches_the_risk_gate(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(server, "load_catalog", licensed)
     calm_lake(tmp_path, datetime.now(UTC).date())
 
     async def ask() -> dict:

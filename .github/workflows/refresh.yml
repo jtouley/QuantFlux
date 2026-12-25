@@ -3,6 +3,12 @@
 # Ported from health-data-registry's fill-private.yml. This repository is public, so its logs are too: the steps print
 # counts, hashes and rule names, never a row, and no artifact is kept. GitHub runs a schedule from the default branch
 # only, and the secrets are given to that branch only.
+#
+# The three series behind get_regime are not refreshed: their publishers' terms do not allow a stored copy (`terms` in
+# catalog/fred-*.yaml), so quantflux-ingest and quantflux-backup refuse them and the status step below names them every
+# night. A test fails once a catalog entry records a permission until a job here covers its series. That job must run
+# every evening, weekends included: get_regime takes a copy of at most 48 hours, and Friday evening's is 61 hours old
+# when the market opens on Monday.
 name: Refresh the lake
 on:
   schedule:

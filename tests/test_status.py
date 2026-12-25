@@ -9,9 +9,17 @@ import pytest
 from ingest_fixtures import SPLITS_URL
 from release_fixtures import NEW, OLD, old_build
 
-from quantflux_research import release, sec_datasets, status, vendor_json
+from quantflux_research import (
+    fred,
+    release,
+    sec_datasets,
+    status,
+    store,
+    vendor_json,
+)
 from quantflux_research.landing import Landing
 from quantflux_research.registry import load_catalog
+from quantflux_research.store import RawFetch
 
 CATALOG = load_catalog()
 DAILY, SPLITS = CATALOG["massive-stocks-daily"], CATALOG["massive-splits"]
@@ -185,3 +193,26 @@ def test_the_command_exits_1_while_something_needs_attention(
     release.serve(tmp_path / "builds", OLD, reason="first")
     code, printed = run("--json")
     assert code == 0 and json.loads(printed)["build"]["build_id"] == OLD
+
+
+def test_a_source_barred_by_its_terms_is_named_and_never_overdue(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    vix = CATALOG["fred-vixcls"]
+    found = status.source_status(tmp_path, vix, NOW)
+    assert found.barred and not found.overdue and found.problems == ()
+    printed = "\n".join(status._lines(status.status(tmp_path, NOW)))
+    assert "fred-vixcls: BARRED BY ITS TERMS" in printed
+    assert "do not allow a stored copy" in printed
+    # A copy from before the terms were read is not overdue: it is to go.
+    page = RawFetch(vix.endpoint_template, b"{}", "0" * 64, NOW - timedelta(days=9))
+    snapshot = fred.SeriesSnapshot(
+        source_url=page.url,
+        retrieved_at=page.retrieved_at,
+        raw_sha256=page.sha256,
+        series_id="VIXCLS",
+        dataset_version=store.new_version(page.retrieved_at),
+    )
+    store.save_manifest(tmp_path, vix.id, snapshot)
+    found = status.source_status(tmp_path, vix, NOW)
+    assert found.overdue is None and "delete it" in found.problems[0]

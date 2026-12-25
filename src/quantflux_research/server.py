@@ -34,7 +34,12 @@ from quantflux_research.query import (
     screen_measures,
 )
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.registry import (
+    Source,
+    adapter_type,
+    load_catalog,
+    refuse_barred,
+)
 from quantflux_research.results import record_result
 from quantflux_research.status import source_status
 from quantflux_research.store import lake_root, manifest_by_version, manifests
@@ -188,10 +193,13 @@ def create_server(root: Path | None = None) -> FastMCP:
 
         Each component reports its value, percentile within its trailing
         history and provenance. The result is recorded under result_id, which
-        an order proposal cites: the risk gate reads the regime from it.
+        an order proposal cites: the risk gate reads the regime from it. It
+        refuses while a series' terms bar a stored copy, and then no entry passes.
         """
+        rule = load_rule()
+        refuse_barred(sources[c.source_id] for c in rule.components)
         now = datetime.now(UTC)
-        result = query_regime(root, now if as_of is None else as_of, now, load_rule())
+        result = query_regime(root, now if as_of is None else as_of, now, rule)
         result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
         return result.model_copy(update={"result_id": result_id})
 

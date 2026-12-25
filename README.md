@@ -97,6 +97,9 @@ schedule only from `main`, so nothing runs until this branch is merged there.
   (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 
+The series behind `get_regime` are not refreshed, because their terms do not allow a
+stored copy (see "Load FRED and read the regime").
+
 A job without its secrets says so and stops. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
 run `quantflux-backup pull` and `quantflux-build` where the research server runs.
@@ -154,21 +157,30 @@ two of the three reach the 80th percentile. Those thresholds live in
 `semantic/regime.yaml` and are an untested starting point, so validate them
 before relying on them. Realized volatility from price bars is not included yet.
 
-All three series are copyrighted and need citation, so they are catalogued as
-private. Get a free key from FRED, then:
+**No series can be loaded today, so no regime can be read and the gate refuses
+every entry.** The publishers' terms were read on 2026-12-25 and none allows a
+stored copy. Each `catalog/fred-*.yaml` holds the sentences under `terms`:
 
-```sh
-export QUANTFLUX_LAKE="$PWD/lake"
-export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
-for series in fred-vixcls fred-baa10y fred-nfci; do
-  uv run --locked --no-editable quantflux-ingest "$series"
-done
-```
+- FRED bars using its API "in connection with storing, caching, or archiving" any
+  of its content, whoever owns the series.
+- Cboe bars storing the VIX in a retrieval system without its written consent, and
+  Moody's bars storing the Baa yield, for which there is no other publisher.
+- The Chicago Fed lets others reproduce its materials, but not "for the purpose of
+  private and/or commercial gain", which trading on the NFCI is.
+
+`quantflux-ingest`, `quantflux-backup` and `get_regime` refuse a source whose entry
+says `may_store: false`, and `quantflux-status` names it. To turn a series on, get
+the publisher's written permission, record it under `terms`, and add the series to
+the refresh and to `control_plane/backup.yaml`; a test fails until both cover it.
+Permission from Cboe or the Chicago Fed covers their own site, not FRED's API, so
+those series then need an adapter for the publisher's file.
 
 A regime read fails, rather than guessing, when a snapshot is more than 48 hours
 old, a series' latest observation is stale, or a series has under 250
 observations. Each result is recorded under `result_id` for an order proposal
-to cite.
+to cite. The gate's `regime_seconds` runs from when the regime was asked for, not
+from when the series were fetched or observed: those two ages are held by the 48
+hours and by `max_staleness_days` in `semantic/regime.yaml`.
 
 ## Insider activity and 13F crowding: contracts, dbt and metrics
 

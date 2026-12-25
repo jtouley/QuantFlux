@@ -169,5 +169,8 @@ def test_the_config_names_each_source_once() -> None:
     twice = {"a": {"sources": ["massive-splits"]}, "b": {"sources": ["massive-splits"]}}
     with pytest.raises(ValueError, match="one dataset only"):
         Backup.model_validate({"datasets": twice})
+    # A source whose terms bar a stored copy is refused, whoever lists it.
+    with pytest.raises(ValueError, match="fred-nfci: .* do not allow a stored copy"):
+        Backup.model_validate({"datasets": {"a": {"sources": ["fred-nfci"]}}})
     with pytest.raises(ValueError, match="one of the two"):
         Dataset()
