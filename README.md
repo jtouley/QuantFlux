@@ -636,6 +636,8 @@ real paper account can prove.
    `freshness.llm_quote_seconds` and `day_trades`. Alpaca no longer counts day
    trades, so whether to add it to `exempt_brokers` is yours to decide.
 5. Register at least one strategy with `stock` and its symbols in `strategies/`.
+   Take `option` out of the template's `asset_classes`: the backtester refuses it, and
+   without a backtest the eight weeks cannot be judged.
 6. Start the gateway from an environment that holds the keys, never from a file in
    this repository and never from a chat:
 
@@ -647,8 +649,14 @@ export QUANTFLUX_ALPACA_PAPER_SECRET_KEY=...   # fetches prices for research
 uv run --locked --no-editable quantflux-exec
 ```
 
+   An MCP client starts the server itself, and many clients pass on only the variables
+   that their own settings name. Name all four there, with `QUANTFLUX_RISK_CONFIG` and
+   `QUANTFLUX_STRATEGIES` as full paths unless the client starts it in this folder, and
+   give the research server the same `QUANTFLUX_LAKE`. `/.mcp.json` is gitignored.
+
 7. Run `quantflux-exec-admin reconcile` once a trading day, with the same variables.
-   Entries stop when it falls behind or finds a difference.
+   Entries stop when it falls behind or finds a difference. It also records the day,
+   so a day without it does not count towards the eight weeks below.
 
 The keys work on Alpaca's paper host and its price host, and the gateway can reach no
 other. It stops at the start if the account's number does not say paper. One gateway
@@ -701,3 +709,113 @@ uv run --locked --no-editable quantflux-exec-admin accept-position --symbol ACME
 
   The accepted position starts afresh at Alpaca's cost, and counts as a possible loss
   sale for the wash-sale check. Nothing in the ledger is changed: the review is added.
+
+## Eight weeks of paper trading: each morning, and the verdict
+
+Nothing goes live before 40 trading days on the paper account have passed. Two
+commands of yours say where that stands. They reach no broker, need no keys and never
+write to the ledger. Neither is in an MCP server, because what they print follows from
+Alpaca's prices.
+
+**Before day one**
+
+1. The strategy's `train`, `validation` and `sealed` windows must all end before the
+   first paper day. Days it was chosen on, or is still to be tested on, cannot judge it.
+2. The backtester always has the whole account invested, in equal parts. An account
+   your limits hold at 80% invested fails on tracking about one time in six, and one at
+   60% nearly always. The morning check says
+   so under `room to track`: change the strategy's `count` or your limits before you
+   start, not after.
+3. Then leave the strategy file alone. One change after the first order, a comment
+   included, fails the eight weeks. New limits are allowed and are told.
+4. Trade one strategy on the account, and nothing by hand.
+
+**Each trading day**, before the first order:
+
+```sh
+uv run --locked --no-editable quantflux-exec-admin reconcile   # with the keys
+uv run --locked --no-editable quantflux-paper morning example-swing
+```
+
+`morning` says for each thing whether it is `ready`, worth a `look`, or `NOT READY` and
+what to do: the regime reading, yesterday's prices, the reconciliation, the kill switch,
+the limits and the strategy. It exits 1 when something is not ready.
+
+**Whenever you want to know**, and after 40 days:
+
+```sh
+uv run --locked --no-editable quantflux-paper scorecard example-swing
+```
+
+It says `not yet`, `passed` or `failed`, with every reason, and exits 0 only for
+`passed`. A trading day counts from the first fill on, when you reconciled on it, the
+stops were looked at, and its close and the one before are known. A close is known from
+the next day's run, so the 40th day counts on the 41st, and a verdict needs a run since
+the last close and prices up to it.
+
+These fail it for good, acknowledged or not. Start again under a new alias:
+
+- An order at the broker, or a fill, without its whole chain: a proposal of this
+  strategy, a passed check, your answer to the prompt, a second passed check and the
+  mark that it was sent. An order the broker refused needs them too. The stop the
+  gateway sends for a part-filled entry has no prompt of its own. It counts when the
+  entry's prompt said it would come, and it is exactly the stop the entry carried, for
+  exactly what filled.
+- Any other difference a reconciliation ever found.
+- Shares held without the stop their entry carried, at any daily run. Shares that a
+  flatten waiting for the open will sell do not count. When an entry fills in part, the
+  gateway sends the stop for that part itself; if the answer says it could not, flatten
+  before the next run.
+- Borrowed money or a margin call. Cash is replayed fill by fill, so a loan that lasted
+  an hour shows. Cash that no fill explains, such as a deposit, fails as well.
+
+**Splits and changed positions.** These do not fail it by themselves:
+
+- A split or name change the gateway followed. The backtest counts total return, so a
+  split moves neither side. Alpaca may end your stop or leave it at the old size: you
+  have the day of the first run after it to place a new one or flatten. Shares still
+  without a stop at the run of the next trading day fail it.
+- A position you accepted with `accept-position`. The scorecard tells you each one,
+  because nothing in it can check what you accepted. While a position waits for that,
+  the answer is `not yet`. Cash that came with it, as in a cash merger, is money no fill
+  explains, and that does fail it.
+
+After 40 days the account must also have done what the backtest says it should have, on
+the same days, before tax. Both must hold over the first 40 days, so going on until it
+looks right does not help, and over all days so far:
+
+- Its return is inside the 95% interval of the backtest's.
+- Its tracking error is under 40% of an idle account's, at the low end of that interval.
+
+Those rules are this tool's reading of "tracking error inside the backtest interval".
+The backtest they use is the one this gateway could have run: positions are held whole
+and never trimmed, and it takes over the account's own stop-outs and the days your loss
+limits kept entries out. Nothing you or the model chose is taken over.
+
+The 40% was measured on two years of real prices, 2,256 cases in about nine separate
+stretches of 40 days. Of simulated people who followed their strategy faithfully 94%
+passed, of accounts only 60% invested 1%, and of those in cash, out of the market after
+ten days or following something else none. The calibration in `tracking.py` has the whole
+table. What it means for you:
+
+- **Order late in the day.** The backtester buys at the close. Of followers who bought
+  at the open only 68% passed.
+- **Fund the account with $100,000 rather than $10,000,** or trade cheap stocks: whole
+  shares alone brought 94% down to 79%. Stops of 5% in place of 10% brought it to 83%.
+- **About one honest follower in seventeen still fails, and one in ten cannot be
+  judged,** because the loss limits kept it out of the market for most of the weeks.
+- A week in one poor stock passes about one time in ten. The scorecard is no substitute
+  for reading your own orders.
+- Your sealed test had no stops and no loss limits. The scorecard prints what the
+  backtest made without them, so a large difference means you are trading something
+  that was never tested.
+
+What is missing or unreadable never helps: it says `not yet`. A missed day does not
+count and is not skipped either, since the comparison runs across it.
+
+**Recorded from the first day**, because Alpaca does not give it back later: each day's
+last close, cash, margin requirement, holdings and shares without their stop
+(`reading`), and the strategy and limits files, whole, at each start of the gateway
+(`start`). They are in `lake/ledger/paper-<alias>/`, like the rest of the ledger, and
+`quantflux-backup` never sends the ledger. **Copy that folder somewhere safe yourself:
+if it is lost, the eight weeks are lost.**

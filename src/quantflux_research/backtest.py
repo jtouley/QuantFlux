@@ -540,6 +540,16 @@ def deflated_sharpe(returns: list[float], trials: int) -> float:
     return normal.cdf((sr - threshold) * math.sqrt(n - 1) / math.sqrt(variance))
 
 
+def resample(rng: random.Random, n: int) -> list[int]:
+    """The days of one circular block-bootstrap draw of `n` days."""
+    block = min(BLOCK_DAYS, n)
+    index: list[int] = []
+    while len(index) < n:
+        start = rng.randrange(n)
+        index.extend((start + k) % n for k in range(block))
+    return index[:n]
+
+
 def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Scores:
     """Point estimates with paired circular block-bootstrap 95% intervals."""
     if strategy.days != benchmark.days:
@@ -550,13 +560,8 @@ def score(strategy: Series, benchmark: Series, trials: int, seed: int = 0) -> Sc
     samples: dict[str, list[float]] = {
         k: [] for k in ("cagr", "sharpe", "dd", "bench", "excess")
     }
-    block = min(BLOCK_DAYS, n)
     for _ in range(RESAMPLES):
-        index: list[int] = []
-        while len(index) < n:
-            start = rng.randrange(n)
-            index.extend((start + k) % n for k in range(block))
-        index = index[:n]
+        index = resample(rng, n)
         rs, rb = [s[i] for i in index], [b[i] for i in index]
         samples["cagr"].append(cagr(rs))
         samples["sharpe"].append(sharpe(rs))
@@ -610,6 +615,8 @@ class BacktestReport(Strict):
     scores: Scores
     notes: list[str]
     method: str
+    # Set on an answer, never in what is recorded: a proposal cites it.
+    result_id: str | None = None
 
 
 class Trial(Strict):
@@ -771,6 +778,36 @@ class Backtester:
                 )
             end = days[-1 - embargo]
         return Window(start=self.research.split.train.start, end=end)
+
+    def chosen(self) -> Signal:
+        """The variant this strategy goes to market with: the one its sealed score
+        used, or before that the one best on everything ahead of the sealed window."""
+        path = self.eval / "sealed" / "scores" / f"{self.strategy.id}.json"
+        if path.exists():
+            scored = BacktestReport.model_validate_json(path.read_bytes())
+            if scored.strategy_sha256 == self.sha:
+                return scored.folds[0].signal
+        history = self.history(self.research.split.validation.end)
+        return max(
+            self.research.variants(),
+            key=lambda s: sharpe(self._run(s, history).returns),
+        )
+
+    def forward(self, calendar: list[date]) -> tuple[Signal, Targets, set[date]]:
+        """The chosen variant, its picks and its decision days, on days after its own
+        windows. The run is counted as a trial."""
+        if calendar[0] <= self.research.split.sealed.end:
+            raise ValueError(
+                f"The strategy's own windows run to {self.research.split.sealed.end}. "
+                "Days it was chosen or is still to be tested on cannot judge it"
+            )
+        signal = self.chosen()
+        self._record_trials([signal], Window(start=calendar[0], end=calendar[-1]))
+        universe = self.strategy.universe
+        decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
+        check_lookahead(self.bars, universe, signal, self.context, sorted(decisions))
+        targets = signal_targets(self.bars, universe, signal, self.context)
+        return signal, targets, decisions
 
     def train(self) -> BacktestReport:
         window = self.research.split.train

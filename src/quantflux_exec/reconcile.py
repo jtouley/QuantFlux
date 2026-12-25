@@ -23,8 +23,10 @@ from quantflux_exec.broker import (
     OrderHistory,
     OrderRecord,
     filled_quantities,
+    timeline,
 )
 from quantflux_exec.history import (
+    LedgerAdjustment,
     LedgerFill,
     PlacedOrder,
     placed_orders,
@@ -73,6 +75,7 @@ class LedgerSide(Frozen):
     fills: tuple[LedgerFill, ...]
     # Proposals sent to a broker, a call that failed or never returned included.
     sent: frozenset[str]
+    changes: tuple[LedgerAdjustment, ...] = ()
 
 
 class BrokerSide(Frozen):
@@ -89,6 +92,13 @@ class _Expected(NamedTuple):
     must_exist: bool
     # For an entry's own stop: whether its position still needs it to rest.
     rests: bool | None = None
+
+
+class _Step(NamedTuple):
+    """Shares gained or lost at once. By no order when a split did it."""
+
+    order_id: str | None
+    quantity: Decimal
 
 
 class _Difference(NamedTuple):
@@ -112,7 +122,7 @@ def _text(quantities: Mapping[str, Decimal]) -> str:
 
 
 def _stop_after(
-    stop: Decimal, entry_id: str, stop_id: str, fills: Sequence[LedgerFill]
+    stop: Decimal, entry_id: str, stop_id: str, steps: Sequence[_Step]
 ) -> tuple[Decimal, bool | None]:
     """The size an entry's own stop must have, and whether it must still rest.
 
@@ -120,14 +130,14 @@ def _stop_after(
     back up. It is done when the position closes, at the size it had until then.
     Whether it rests is None once it has filled itself, in part or in full.
     """
-    entered = [at for at, fill in enumerate(fills) if fill.broker_order_id == entry_id]
+    entered = [at for at, step in enumerate(steps) if step.order_id == entry_id]
     if not entered:
         return stop, False
     held = Decimal(0)
-    for at, fill in enumerate(fills):
-        if fill.broker_order_id == stop_id:
+    for at, step in enumerate(steps):
+        if step.order_id == stop_id:
             return stop, None
-        held += fill.quantity
+        held += step.quantity
         if at < entered[-1]:
             continue
         if held * stop >= 0:
@@ -136,8 +146,29 @@ def _stop_after(
     return stop, True
 
 
+def _steps(
+    key: str, fills: Iterable[LedgerFill], changes: Iterable[LedgerAdjustment]
+) -> list[_Step]:
+    """All that moved a position: its fills, and the splits and name changes between.
+
+    A position goes on under its new name.
+    """
+    steps, names = [], {key}
+    for item in timeline(fills, changes):
+        if isinstance(item, LedgerFill):
+            if item.instrument in names:
+                steps.append(_Step(item.broker_order_id, item.quantity))
+        elif item.from_instrument in names:
+            names.add(item.to_instrument)
+            steps.append(_Step(None, item.added - item.removed))
+    return steps
+
+
 def _expected_stop(
-    item: PlacedOrder, settled: bool, fills: Iterable[LedgerFill]
+    item: PlacedOrder,
+    settled: bool,
+    fills: Iterable[LedgerFill],
+    changes: Iterable[LedgerAdjustment],
 ) -> _Expected:
     """An entry's own stop, after the exits the ledger recorded."""
     ((key, quantity),) = order_quantities(item.order).items()
@@ -145,7 +176,7 @@ def _expected_stop(
         -quantity,
         item.broker_order_id,
         item.stop_order_id,
-        [fill for fill in fills if fill.instrument == key],
+        _steps(key, fills, changes),
     )
     return _Expected({key: size}, None, item.order.attached_stop, settled, rests)
 
@@ -155,6 +186,7 @@ def _expected(
     records: Mapping[str, OrderRecord],
     fills: Sequence[LedgerFill],
     as_of: datetime,
+    changes: Sequence[LedgerAdjustment],
 ) -> dict[str, _Expected]:
     """The broker orders one broker must hold, by broker order ID.
 
@@ -177,7 +209,7 @@ def _expected(
         if item.stop_order_id is not None:
             entry = records.get(item.broker_order_id)
             entered = entry is not None and entry.status == "filled"
-            stop = _expected_stop(item, settled and entered, fills)
+            stop = _expected_stop(item, settled and entered, fills, changes)
             if item.proposal_id in followed:
                 # Its entry filled in part. An order of its own guards that part.
                 sizes = order_quantities(item.order)
@@ -260,6 +292,7 @@ def _compare_orders(
     sent: frozenset[str],
     broker: BrokerSide,
     as_of: datetime,
+    changes: Sequence[LedgerAdjustment],
 ) -> tuple[list[str], list[_Difference]]:
     """The order IDs both sides hold, and every difference between the orders."""
     records = {record.broker_order_id: record for record in broker.orders}
@@ -269,7 +302,7 @@ def _compare_orders(
     fills = [
         ours_by_id[fill.fill_id] for fill in broker.fills if fill.fill_id in ours_by_id
     ]
-    expected = _expected(placed, records, fills, as_of)
+    expected = _expected(placed, records, fills, as_of, changes)
     differences: list[_Difference] = []
     for order_id, ours in expected.items():
         filled = filled_quantities(broker.fills, order_id)
@@ -334,7 +367,10 @@ def reconcile(
         side = brokers.get(name, empty)
         placed = [order for order in ledger.orders if order.broker == name]
         recorded = [fill for fill in ledger.fills if fill.broker == name]
-        held, found = _compare_orders(placed, recorded, ledger.sent, side, as_of)
+        changes = [change for change in ledger.changes if change.broker == name]
+        held, found = _compare_orders(
+            placed, recorded, ledger.sent, side, as_of, changes
+        )
         found += _compare_fills(recorded, side, as_of)
         differing = {difference.broker_order_id for difference in found}
         matched += [order_id for order_id in held if order_id not in differing]
@@ -499,6 +535,7 @@ def run_reconciliation(
         sent=frozenset(
             event["payload"]["proposal_id"] for event in ledger.events("intent")
         ),
+        changes=recorded_adjustments(ledger),
     )
     result = reconcile(ours, sides, as_of)
     event_id = ledger.append("reconciliation", result.model_dump(mode="json"), as_of)

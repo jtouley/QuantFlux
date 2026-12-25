@@ -1,6 +1,7 @@
 """Owner commands that no MCP tool can reach."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from quantflux_exec.reconcile import (
     recover_orders,
     run_reconciliation,
 )
-from quantflux_exec.server import ALPACA_PAPER, BROKER_VAR, paper_account
+from quantflux_exec.server import ALPACA_PAPER, BROKER_VAR, Gateway, paper_account
 
 
 def clear_kill_switch(ledger: Ledger, reason: str, now: datetime) -> str:
@@ -77,6 +78,29 @@ def reconcile_run(
     return not waiting, "\n".join(lines)
 
 
+def reconcile_paper(gateway: Gateway) -> tuple[bool, str]:
+    """Reconcile the paper account, then record the account's day.
+
+    The gateway given here never trades, so it holds no lock.
+    """
+    (history,), clock = gateway.brokers.values(), gateway.clock
+    record_adjustments(gateway.ledger, gateway.brokers, clock)
+    recover_orders(gateway.ledger, gateway.brokers, clock)
+    # Read now: an order recovered just now counts as recorded.
+    of = f"paper account {gateway.limits.accounts[history.name]}"
+    ok, text = reconcile_run(gateway.ledger, history, clock(), clock, of)
+    try:
+        day = gateway.note_day()
+    except BrokerError as exc:
+        return False, f"{text}\nToday's reading is NOT recorded, run this again: {exc}"
+    if day.day_start_equity <= 0:
+        text += (
+            "\nAlpaca does not show the last close yet. Run this again later today: "
+            "without it that day does not count."
+        )
+    return ok, text
+
+
 def accept_position(
     ledger: Ledger, account: AlpacaPaperBroker, args: argparse.Namespace, now: datetime
 ) -> str:
@@ -100,31 +124,33 @@ def _run(args: argparse.Namespace, lake: Path) -> tuple[bool, str]:
     if args.command == "clear-kill-switch":
         event_id = clear_kill_switch(Ledger(lake), args.reason, now)
         return True, f"Kill switch cleared: {event_id}"
-    of = None
     if os.environ.get(BROKER_VAR) == ALPACA_PAPER:
         if args.run is not None:
             raise ValueError(
                 "--run names a simulator run; the paper account has one ledger"
             )
-        limits, _ = load_limits(
+        limits, raw = load_limits(
             Path(os.environ.get("QUANTFLUX_RISK_CONFIG", "config/risk.yaml"))
         )
         ledger, history = paper_account(lake, limits)
-        of = f"paper account {limits.accounts['alpaca']}"
+        if args.command == "reconcile":
+            gateway = Gateway(
+                limits=limits,
+                limits_sha256=hashlib.sha256(raw).hexdigest(),
+                strategies={},
+                brokers={history.name: history},
+                ledger=ledger,
+                results_dir=lake / "results",
+            )
+            return reconcile_paper(gateway)
     else:
         ledger, history = sim_run(lake, args.run)
     if args.command == "accept-position":
-        if of is None:
+        if not isinstance(history, AlpacaPaperBroker):
             raise ValueError("Only a paper account has positions to accept")
         return True, accept_position(ledger, history, args, now)
     if args.command == "reconcile":
-        if of is not None:
-            record_adjustments(
-                ledger, {history.name: history}, lambda: datetime.now(UTC)
-            )
-            recover_orders(ledger, {history.name: history}, lambda: datetime.now(UTC))
-            now = datetime.now(UTC)  # an order recovered just now counts as recorded
-        return reconcile_run(ledger, history, now, lambda: datetime.now(UTC), of)
+        return reconcile_run(ledger, history, now, lambda: datetime.now(UTC))
     event_id = acknowledge(ledger, args.id, args.reason, now)
     return True, f"Reconciliation acknowledged: {event_id}"
 

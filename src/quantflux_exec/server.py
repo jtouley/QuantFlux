@@ -38,6 +38,7 @@ from quantflux_exec.broker import (
     open_orders,
     timeline,
 )
+from quantflux_exec.daily import note_reading, note_start
 from quantflux_exec.gate import (
     Check,
     GateContext,
@@ -66,6 +67,7 @@ from quantflux_exec.models import (
     OptionContract,
     Order,
     Portfolio,
+    Position,
     Quote,
     Regime,
     RiskLimits,
@@ -245,6 +247,12 @@ class Gateway:
         self.clock = clock
         # Held for as long as this gateway may trade, when it trades an account.
         self.lock: Any = None
+        # The last New York day whose reading holds the close before it.
+        self._noted: date | None = None
+        # Shares without their stop, as this gateway last recorded them.
+        self._noted_bare: dict[str, Decimal] = {}
+        # The ledger's record of this start, when it trades an account.
+        self.start_id: str | None = None
         # Positions that do not follow from their fills, as last read, by symbol.
         self.unexplained: dict[str, str] = {}
         for broker in brokers.values():
@@ -266,6 +274,15 @@ class Gateway:
         return added
 
     def portfolio(self) -> Portfolio:
+        found = self._read_portfolio()
+        today = found.as_of.astimezone(EXCHANGE_TIME).date()
+        if self._noted != today:
+            note_reading(self.ledger, found, None, self.unexplained)
+            if found.day_start_equity > 0:
+                self._noted = today
+        return found
+
+    def _read_portfolio(self) -> Portfolio:
         self.sync_fills()
         now = self.clock()
         today = now.astimezone(EXCHANGE_TIME).date()
@@ -557,7 +574,7 @@ class Gateway:
         note = UNTRUSTED
         drawdown = next(check for check in checks if check.name == "drawdown")
         if drawdown.status == "fail" and not ctx.kill_switch:
-            self.kill("Drawdown limit reached: " + drawdown.detail)
+            self.kill("Drawdown limit reached: " + drawdown.detail, by="gate")
             note += " The kill switch is now on." + self.without_stop()
         ok = passed(checks)
         broker = route(order, ctx)
@@ -574,6 +591,7 @@ class Gateway:
                 "route": broker,
                 "max_loss": None if loss is None else str(loss),
                 "limits_sha256": self.limits_sha256,
+                "start": self.start_id,
                 "equity": str(ctx.portfolio.equity),
                 "quotes": {
                     key: quote.model_dump(mode="json")
@@ -1177,13 +1195,12 @@ class Gateway:
                     )
         return working
 
-    def _bare(self) -> dict[tuple[str, str], Decimal]:
+    def _bare(self, positions: tuple[Position, ...]) -> dict[tuple[str, str], Decimal]:
         """Shares held without the stop their entry carried, by instrument.
 
         A stop that came with no entry is taken to cover the shares that came without
         one first.
         """
-        positions = self.portfolio().positions
         working, guarded = self._working_stops(), self._meant_to_be_guarded()
         bare = {}
         for item in positions:
@@ -1204,13 +1221,53 @@ class Gateway:
     def without_stop(self) -> str:
         """A warning when held shares lack the stop their entry carried."""
         try:
-            bare = self._bare()
+            found = self.portfolio()
+            bare = self._bare(found.positions)
         except BrokerError:
             return " Whether every position still has its stop could not be checked."
+        shares = {key: left for (_, key), left in bare.items()}
+        if shares and shares != self._noted_bare:
+            note_reading(self.ledger, found, shares, self.unexplained)
+        self._noted_bare = shares
         if not bare:
             return ""
-        parts = [f"{left:f} shares of {key}" for (_, key), left in bare.items()]
+        parts = [f"{left:f} shares of {key}" for key, left in shares.items()]
         return f" NO STOP works for {', '.join(parts)}."
+
+    def note_day(self) -> Portfolio:
+        """Record the account as it is now, with the shares that lack their stop.
+
+        When any look bare the account is read once more: a stop may have filled
+        between two of the reads.
+        """
+        found = self._read_portfolio()
+        bare = self._left_bare(found)
+        if bare:
+            found = self._read_portfolio()
+            bare = self._left_bare(found)
+        note_reading(self.ledger, found, bare, self.unexplained, "reconcile")
+        return found
+
+    def _left_bare(self, found: Portfolio) -> dict[str, Decimal]:
+        """Shares that lack their stop and that no flatten of ours is about to sell.
+
+        The gateway itself cancels the stop to send a flatten, which may then wait for
+        the market to open.
+        """
+        ours = {event["id"] for event in self.ledger.events("intent")}
+        leaving: dict[str, Decimal] = {}
+        for broker in self.brokers.values():
+            for record in broker.order_history():
+                at_market = record.limit_price is None and record.stop_price is None
+                sent = record.client_order_id in ours
+                if record.status == "open" and at_market and sent:
+                    for key, quantity in record.quantities.items():
+                        leaving[key] = leaving.get(key, Decimal(0)) + abs(quantity)
+        left = {
+            key: shares - leaving.get(key, Decimal(0))
+            for (_, key), shares in self._bare(found.positions).items()
+        }
+        return {key: shares for key, shares in left.items() if shares > 0}
 
     def cancel(self, broker_order_id: str) -> bool:
         """Cancel an open order this gateway placed."""
@@ -1242,10 +1299,13 @@ class Gateway:
         )
         return text + self.finish_entries() + self.without_stop()
 
-    def switch_on(self, reason: str) -> None:
-        """Block new risk at once. It waits for nothing, and a long reason is cut."""
+    def switch_on(self, reason: str, by: str = "request") -> None:
+        """Block new risk at once. It waits for nothing, and a long reason is cut.
+
+        `by` tells the gate's own drawdown stop from one that was asked for.
+        """
         text = _CONTROL.sub(" ", reason)[:MAX_SHOWN_CHARS]
-        payload = {"on": True, "reason": text}
+        payload = {"on": True, "reason": text, "by": by}
         self.ledger.append("kill_switch", payload, self.clock())
 
     def cancel_everything(self) -> str:
@@ -1260,9 +1320,9 @@ class Gateway:
     def _cancel_all(self) -> int:
         return sum(broker.cancel_all() for broker in self.brokers.values())
 
-    def kill(self, reason: str) -> int:
+    def kill(self, reason: str, by: str = "request") -> int:
         """Block new risk and cancel every open order. Only the owner clears it."""
-        self.switch_on(reason)
+        self.switch_on(reason, by)
         return self._cancel_all()
 
 
@@ -1403,12 +1463,11 @@ def gateway_from_environment() -> Gateway:
     limits, raw = load_limits(
         Path(os.environ.get("QUANTFLUX_RISK_CONFIG", "config/risk.yaml"))
     )
+    strategies = Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies"))
     settings: dict[str, Any] = {
         "limits": limits,
         "limits_sha256": hashlib.sha256(raw).hexdigest(),
-        "strategies": load_strategies(
-            Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies"))
-        ),
+        "strategies": load_strategies(strategies),
         "results_dir": lake / "results",
     }
     choice = os.environ.get(BROKER_VAR, SIMULATOR)
@@ -1417,6 +1476,9 @@ def gateway_from_environment() -> Gateway:
         lock = _only_gateway(account, ledger)
         gateway = Gateway(brokers={"alpaca": account}, ledger=ledger, **settings)
         gateway.lock = lock
+        gateway.start_id = note_start(
+            ledger, raw, strategies, account.follow_up, gateway.clock()
+        )
         # An earlier run can have stopped between an entry and its stop.
         done = gateway.finish_entries()
         if done:
