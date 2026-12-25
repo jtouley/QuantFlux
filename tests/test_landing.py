@@ -159,7 +159,7 @@ def test_a_refused_load_is_never_read_by_a_build_or_a_reader(tmp_path: Path) -> 
 
     env = {"QUANTFLUX_FRED_API_KEY": "0" * 32}
     with pytest.raises(ingest.Refused):
-        vix = catalog["fred-vixcls"]
+        vix = catalog["fred-vixcls"].model_copy(update={"terms": None})
         ingest.load(tmp_path, vix, {}, respond({"/fred/": b"{}"}), env=env)
     assert not (tmp_path / "manifests" / "fred-vixcls").exists()
     assert len(list((tmp_path / "landing").rglob("*.json"))) == 4

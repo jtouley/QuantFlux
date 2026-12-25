@@ -368,8 +368,8 @@ def test_only_the_file_being_read_is_unpacked(tmp_path: Path, monkeypatch) -> No
     plugin = dbt_raw.Plugin("qf_raw", {"lake": str(root)})
     held, real = [], dbt_raw.extract
 
-    def extract(lake, entry, member, into):
-        path = real(lake, entry, member, into)
+    def extract(lake, entry, member, into, shape):
+        path = real(lake, entry, member, into, shape)
         held.append(len(list(into.iterdir())))
         return path
 

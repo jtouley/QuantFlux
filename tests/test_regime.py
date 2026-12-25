@@ -45,7 +45,9 @@ def no_pacing(monkeypatch) -> None:
 
 
 def fetch_series(root: Path, source_id: str, client: httpx.Client, env=ENV):
-    return ingest.load(root, load_catalog()[source_id], {}, client, env=env)
+    # The catalog bars FRED series on their terms; the reader is what is tested here.
+    source = load_catalog()[source_id].model_copy(update={"terms": None})
+    return ingest.load(root, source, {}, client, env=env)
 
 
 def payload(last: date, values: list[str], step: int = 1) -> bytes:

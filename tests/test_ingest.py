@@ -194,7 +194,7 @@ def test_new_fetches_only_the_listed_files_the_lake_lacks(
     [
         (["no-such-source"], "Unknown source"),
         (["massive-stocks-daily"], "needs --start and --end"),
-        (["alpaca-stocks-daily"], "needs symbols"),
+        (["alpaca-stocks-daily"], "do not allow a stored copy"),
         (["sec-companyfacts"], "needs one or more CIKs"),
         (["sec-companyfacts", "abc"], "CIK must be"),
         (["sec-insider-transactions"], "needs file names"),
