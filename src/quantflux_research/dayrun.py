@@ -15,10 +15,11 @@ from datetime import date
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import NamedTuple
 
-from quantflux_exec.daybook import DayBook, Sent, Session
+from quantflux_exec.daybook import DayBook, Margin, Sent, Session
 from quantflux_exec.models import Leg, Order
 from quantflux_research.decide import Held, Plan, Rule, View, next_session
 from quantflux_research.features import Bars
+from quantflux_research.shorting import shorting
 
 CENT = Decimal("0.01")
 PENNY_TICK = Decimal("0.0001")
@@ -45,6 +46,27 @@ def tick(price: Decimal, rounding: str = ROUND_DOWN) -> Decimal:
     return price.quantize(CENT if price >= 1 else PENNY_TICK, rounding=rounding)
 
 
+def margin_rules() -> Margin:
+    """The declared margin and borrow fee, as the day book writes them down."""
+    rules = shorting()
+
+    def exact(value: float) -> Decimal:
+        return Decimal(str(value))
+
+    return Margin(
+        initial=exact(rules.initial_margin),
+        long=tuple(
+            (row.under and exact(row.under), exact(row.share))
+            for row in rules.long_maintenance
+        ),
+        short=tuple(
+            (row.under and exact(row.under), exact(row.dollars), exact(row.share))
+            for row in rules.short_maintenance
+        ),
+        fee=exact(rules.judge_fee) / rules.borrow_fee_days,
+    )
+
+
 def view_of(
     book: DayBook,
     bars: Bars,
@@ -55,7 +77,9 @@ def view_of(
     """The account and the prices as they were known at a close."""
     known = bars.until(day)
     held = {
-        name: Held(item.opened_on, float(item.last_entry), item.entries)
+        name: Held(
+            item.opened_on, float(item.last_entry), item.entries, item.quantity < 0
+        )
         for name, item in book.held.items()
     }
     traded = {
@@ -69,10 +93,10 @@ def view_of(
     return View(day, known, held, traded, stopped, memory, decided_on)
 
 
-def _order(terms: Terms, symbol: str, side: str, **fields: object) -> Order:
-    leg = Leg(
-        asset_class="stock", side=side, effect="open" if side == "buy" else "close"
-    )
+def _order(
+    terms: Terms, symbol: str, side: str, *, opens: bool = False, **fields: object
+) -> Order:
+    leg = Leg(asset_class="stock", side=side, effect="open" if opens else "close")
     base = {
         "strategy_id": terms.strategy_id,
         "account_alias": terms.account_alias,
@@ -83,38 +107,79 @@ def _order(terms: Terms, symbol: str, side: str, **fields: object) -> Order:
     return Order.model_validate(base | fields)
 
 
+def _margin_left(book: DayBook) -> Decimal:
+    """Equity that no position held tonight needs, by what opening it would take."""
+    taken = (
+        book.margin.opens(h.quantity, book.closes[n]) for n, h in book.held.items()
+    )
+    return book.equity - sum(taken, Decimal(0))
+
+
+class _Purse:
+    """What is left to spend tonight, as entry follows entry."""
+
+    def __init__(self, plan: Plan, book: DayBook) -> None:
+        self.book, self.cash, self.spare = book, book.free_cash, _margin_left(book)
+        self.swaps = bool(plan.sell)
+
+    def shares(self, side: int, wanted: Decimal, worst: Decimal) -> Decimal:
+        """How many shares fit the part wanted, the cash and the margin, costs paid.
+
+        None at all when most of the money comes free only tomorrow, by what leaves
+        tonight: the stock is then bought whole.
+        """
+        needs = self.book.margin.opens(Decimal(side), worst) / worst
+        money = min(wanted, self.spare / needs, self.cash if side > 0 else wanted)
+        if self.swaps and money < wanted * NEARLY:
+            return Decimal(0)
+        shares = (money / worst).to_integral_value(rounding=ROUND_DOWN)
+        if shares < 1:
+            return Decimal(0)
+        self.spare -= shares * worst * needs
+        if side > 0:
+            self.cash -= shares * worst
+        return shares
+
+
+def _entry(
+    symbol: str, share: float, purse: _Purse, rule: Rule, terms: Terms
+) -> Order | None:
+    book = purse.book
+    fresh = book.closed_at.get(symbol) == book.last.closes_at
+    if not fresh or symbol not in book.costs:
+        return None
+    side, close = (1 if share > 0 else -1), book.closes[symbol]
+    room = close * terms.room_pct / 100
+    limit = tick(close + side * room, ROUND_DOWN if side > 0 else ROUND_UP)
+    # What a share takes at the worst price it can be had for: a short's is higher.
+    worst = max(limit, close + room) * (1 + book.costs[symbol] / 10_000)
+    shares = purse.shares(side, book.equity * abs(Decimal(str(share))), worst)
+    if limit <= 0 or shares < 1:
+        return None
+    return _order(
+        terms,
+        symbol,
+        "buy" if side > 0 else "sell",
+        opens=True,
+        quantity=shares,
+        order_type="limit",
+        limit_price=limit,
+        attached_stop=_stop(rule, limit, side),
+        purpose="entry",
+    )
+
+
 def _entries(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> list[Order]:
-    cash, equity, found = book.cash, book.equity, []
-    for symbol, share in plan.buy:
-        fresh = book.closed_at.get(symbol) == book.last.closes_at
-        if not fresh or symbol not in book.costs:
-            continue
-        cost = 1 + book.costs[symbol] / 10_000
-        limit = tick(book.closes[symbol] * (1 + terms.room_pct / 100))
-        wanted = equity * Decimal(str(share))
-        if plan.sell and cash < wanted * NEARLY:
-            continue  # tomorrow, whole, when what leaves tonight has been paid for
-        money = min(wanted, cash)
-        shares = (money / (limit * cost)).to_integral_value(rounding=ROUND_DOWN)
-        if limit <= 0 or shares < 1:
-            continue
-        cash -= shares * limit * cost
-        stop = None
-        if rule.stop_pct is not None:
-            stop = tick(limit * (1 - Decimal(str(rule.stop_pct)) / 100))
-        found.append(
-            _order(
-                terms,
-                symbol,
-                "buy",
-                quantity=shares,
-                order_type="limit",
-                limit_price=limit,
-                attached_stop=stop,
-                purpose="entry",
-            )
-        )
-    return found
+    purse = _Purse(plan, book)
+    found = [_entry(name, share, purse, rule, terms) for name, share in plan.buy]
+    return [order for order in found if order is not None]
+
+
+def _stop(rule: Rule, limit: Decimal, side: int) -> Decimal | None:
+    away = rule.stop_pct if side > 0 else rule.short_stop_pct
+    if away is None:
+        return None
+    return tick(limit * (1 - side * Decimal(str(away)) / 100))
 
 
 def _targets(
@@ -155,8 +220,8 @@ def evening_orders(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> Eveni
         _order(
             terms,
             symbol,
-            "sell",
-            quantity=book.held[symbol].quantity,
+            "sell" if book.held[symbol].quantity > 0 else "buy",
+            quantity=abs(book.held[symbol].quantity),
             order_type="market",
             purpose="flatten",
         )
@@ -182,7 +247,7 @@ def backtest(
 
     It decides after the first session and has nothing to settle in it.
     """
-    book = DayBook(cash=cash)
+    book = DayBook(cash=cash, margin=margin_rules())
     memory: tuple[str, ...] | None = None
     since: date | None = None
     for number, (day, session) in enumerate(sorted(days.items())):

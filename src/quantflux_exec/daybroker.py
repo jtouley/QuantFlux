@@ -25,7 +25,15 @@ from quantflux_exec.broker import (
     OrderRecord,
     OrderRefused,
 )
-from quantflux_exec.daybook import DayBar, DayBook, Sent, Session, rebuild, stop_id
+from quantflux_exec.daybook import (
+    DayBar,
+    DayBook,
+    Margin,
+    Sent,
+    Session,
+    rebuild,
+    stop_id,
+)
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
     Borrow,
@@ -46,6 +54,7 @@ class Opening:
             raise BrokerError(f"The ledger holds {len(events)} openings, and needs one")
         self.payload: dict[str, Any] = events[0]["payload"]
         self.cash = Decimal(self.payload["cash"])
+        self.margin = Margin.model_validate(self.payload["margin"])
 
 
 def recorded_sessions(ledger: Ledger) -> list[Session]:
@@ -97,6 +106,7 @@ def book_of(ledger: Ledger) -> DayBook:
         recorded_orders(ledger),
         recorded_cancels(ledger),
         recorded_sessions(ledger),
+        opening.margin,
     )
 
 
@@ -126,15 +136,17 @@ class DayBroker:
     # Reading ------------------------------------------------------------------
 
     def _committed(self) -> dict[str, tuple[Decimal, Decimal]]:
-        """Shares and money of entries that wait for the open, by stock."""
+        """Shares and money of entries that wait for the open, by stock. Below zero for
+        a short."""
         found: dict[str, tuple[Decimal, Decimal]] = {}
         if not self.committed_counts:
             return found
         for item in self.book_now.open("entry"):
             shares, money = found.get(item.symbol, (Decimal(0), Decimal(0)))
             cost = self.book_now.costs[item.symbol]
-            pays = item.quantity * item.price * (1 + cost / 10_000)
-            found[item.symbol] = (shares + item.quantity, money + pays)
+            size = item.side * item.quantity
+            pays = size * item.price * (1 + item.side * cost / 10_000)
+            found[item.symbol] = (shares + size, money + pays)
         return found
 
     def book(self, account_alias: str, today: date) -> Book:
@@ -160,9 +172,13 @@ class DayBroker:
         start = now.marks[max(earlier)] if earlier else now.equity
         return Book(
             equity=now.equity,
-            cash=now.cash - sum(money for _, money in waiting.values()),
+            # What a short is sold for is owed, and buys nothing.
+            cash=now.free_cash - sum(max(0, money) for _, money in waiting.values()),
             day_start_equity=start,
-            maintenance_requirement=Decimal(0),
+            maintenance_requirement=sum(
+                (now.margin.keeps(item.quantity, item.price) for item in positions),
+                Decimal(0),
+            ),
             positions=tuple(positions),
         )
 
@@ -202,7 +218,12 @@ class DayBroker:
     def terms(self, order: Order) -> tuple[str, ...]:
         if order.purpose == "exit":
             return ("simulated: rests until it fills or is cancelled",)
-        return (f"simulated: for the session of {self.for_session} only",)
+        found = (f"simulated: for the session of {self.for_session} only",)
+        if order.legs[0].side == "sell" and order.purpose == "entry":
+            found += (
+                "simulated: assumes the shares can be borrowed, at the declared fee",
+            )
+        return found
 
     def find(self, client_order_id: str) -> BrokerOrder | None:
         for item in self.book_now.orders.values():
@@ -211,7 +232,11 @@ class DayBroker:
         return None
 
     def borrow(self, symbol: str) -> Borrow | None:
-        return None
+        """An assumption and no fact: every stock can be borrowed, at the declared fee.
+
+        The backtester makes the same one. Nobody here knows what could be borrowed.
+        """
+        return Borrow(shortable=True, easy_to_borrow=True)
 
     def leverage(self, symbol: str) -> Decimal | None:
         """Not known here: the owner's limits say it for each stock a strategy names."""
@@ -228,8 +253,8 @@ class DayBroker:
     def refusal(self, order: Order) -> str | None:
         if len(order.legs) != 1 or order.legs[0].asset_class != "stock":
             return "This account trades single stocks and ETFs only."
-        if order.purpose == "entry" and order.legs[0].side != "buy":
-            return "This account does not sell short."
+        if self.book_now.ended_on is not None:
+            return "This account is worth nothing and trades no more."
         if order.purpose == "entry" and order.underlying not in self.book_now.costs:
             return "What it costs to trade this stock is not known."
         return None

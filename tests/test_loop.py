@@ -20,6 +20,7 @@ from loop_fixtures import (
     Market,
     market,
     ranked,
+    shorts,
     threshold,
     trades,
     write_market,
@@ -31,13 +32,15 @@ from quantflux_exec.models import load_strategies
 from quantflux_exec.server import Gateway, Placement
 from quantflux_research import compete, daybars, dayrun, loop, loop_cli
 from quantflux_research.backtest import Research, load_bars, rebalance_days
-from quantflux_research.decide import Ranked, ends_period, load_rule
+from quantflux_research.decide import Ranked, load_rule
 
 CORRECTED = "20260925T000000Z-" + "0" * 12
 KINDS = {
     "threshold": threshold(),
     "ranked": ranked(),
     "hold": {"kind": "hold", "symbols": ["ACME", "BOLT"]},
+    "short": shorts(),
+    "every-third": ranked(rebalance=3),
 }
 
 
@@ -383,20 +386,18 @@ def test_the_examples_load(tmp_path) -> None:
     assert load_strategies(folder / "strategies").keys() == ids
 
 
-@pytest.mark.parametrize("every", [5, "5", "yearly", None])
+@pytest.mark.parametrize("every", ["5", "yearly", None, 0, -2, True])
 def test_a_rebalance_it_does_not_know_is_refused_and_not_monthly(every) -> None:
-    with pytest.raises(ValueError, match="daily, weekly or monthly"):
-        ends_period(DAYS[0], every)
     research = Research.model_validate(ranked()).model_copy(update={"rebalance": every})
-    with pytest.raises(ValueError, match="daily, weekly or monthly"):
+    with pytest.raises(ValueError, match="daily, weekly, monthly"):
         Ranked(frozenset(NAMES), research)
 
 
-def test_a_strategy_that_sells_short_is_refused() -> None:
+def test_a_short_strategy_without_a_stop_is_refused() -> None:
     signal = {"feature": "reversal", "params": {"days": 5}, "count": 1}
     signal["short"] = [{"select": "bottom", "count": 1, "share": 0.5}]
     research = Research.model_validate(ranked(rebalance="daily", signal=signal))
-    with pytest.raises(ValueError, match="sells nothing short"):
+    with pytest.raises(ValueError, match="goes with short legs"):
         Ranked(frozenset(NAMES), research)
 
 
@@ -408,7 +409,7 @@ def test_a_strategy_that_sells_short_is_refused() -> None:
             ranked(signal={"feature": "insider_flow", "params": {}, "count": 1}),
             "from prices only",
         ),
-        (ranked(rebalance=5), "daily, weekly or monthly"),
+        (ranked(loop={"short_stop_pct": 5}), "goes with short legs"),
         ({"kind": "short"}, "ranked, threshold or hold"),
         (threshold(symbols=["ACME", "ELSE"]), "knows only the symbols"),
         (threshold(add_fall_pct=None), "come together"),
@@ -603,3 +604,59 @@ def test_the_readmes_setup_trades(house) -> None:
             assert found.why in ("", "cooldown") and not found.failed, (day, found)
             sent[found.strategy_id] += found.sent
     assert sent["index-fund"] == 1 and sent["my-dip"] > 2
+
+
+def test_a_short_that_doubles_is_stopped_and_the_loop_goes_on(house) -> None:
+    home = house(swing=shorts(rebalance=30))
+    ledger = home.ledger("swing")
+    for day in DAYS[START:]:
+        home.evening(day)
+        short = [n for n, h in book_of(ledger).held.items() if h.quantity < 0]
+        if short:
+            break
+    (name,) = short
+    left = DAYS[DAYS.index(day) + 1 :]
+    for later in left:
+        bar = home.prices[name][later]
+        home.prices[name][later] = Bar(*(round(v * 1.5, 2) for v in bar[:4]))
+    (found,) = home.evening(left[0])
+    assert found.state != "halted", home.why()
+    book = book_of(ledger)
+    assert name not in book.held or book.held[name].quantity > 0
+    last = [f for f in book.fills if f.instrument == name and f.quantity > 0][-1]
+    # The stop bought at the open, half as high again, and not at its own price.
+    assert last.price >= Decimal(str(home.prices[name][left[0]].open))
+    assert "simulated: assumes the shares can be borrowed" in " ".join(
+        event["payload"]["shown"] for event in ledger.events("confirmation")
+    )
+
+
+def test_an_account_a_short_has_emptied_halts_for_good(house) -> None:
+    home = house(swing=shorts(rebalance=30, loop={"short_stop_pct": 1000}))
+    ledger = home.ledger("swing")
+    for day in DAYS[START:]:
+        home.evening(day)
+        short = [n for n, h in book_of(ledger).held.items() if h.quantity < 0]
+        if short:
+            break
+    (name,) = short
+    left = DAYS[DAYS.index(day) + 1 :]
+    bar = home.prices[name][left[0]]
+    home.prices[name][left[0]] = bar._replace(high=bar.high * 5)
+    found = [home.evening(day)[0] for day in left[:3]]
+    assert [item.state for item in found] == ["halted"] * 3
+    assert "worth nothing" in home.why()[0]
+    assert book_of(ledger).equity == 0
+
+
+def test_a_dropped_strategy_buys_its_shorts_back(house) -> None:
+    home = house(swing=shorts())
+    for day in DAYS[START:]:
+        home.evening(day)
+        if any(h.quantity < 0 for h in book_of(home.ledger("swing")).held.values()):
+            break
+    home.dropped["swing"] = "it reached the declared loss"
+    at = DAYS.index(day)
+    assert home.evening(DAYS[at + 1])[0].state == "dropped"
+    home.evening(DAYS[at + 2])
+    assert not book_of(home.ledger("swing")).held

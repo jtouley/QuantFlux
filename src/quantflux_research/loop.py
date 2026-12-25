@@ -42,7 +42,7 @@ from quantflux_exec.server import UNATTENDED, Gateway
 from quantflux_research.backtest import load_bars
 from quantflux_research.calendar import sessions
 from quantflux_research.daybars import DayPrices, closes_at, opens_at
-from quantflux_research.dayrun import Terms, evening_orders, view_of
+from quantflux_research.dayrun import Terms, evening_orders, margin_rules, view_of
 from quantflux_research.decide import (
     JUMP,
     WAIT_FOR_A_SPLIT,
@@ -149,6 +149,7 @@ class Account:
             payload = {
                 "cash": str(self.settings.cash),
                 "slippage_bps": str(self.settings.slippage_bps),
+                "margin": margin_rules().model_dump(mode="json"),
                 "strategy_id": self.rule.id,
                 "strategy_sha256": self.rule.sha256,
                 "session": day.isoformat(),
@@ -186,6 +187,8 @@ class Account:
         for day in due:
             self._settle(book, day, prices)
             book = book_of(self.ledger)
+            if book.ended_on is not None:
+                raise Halt("its account is worth nothing, and ended")
         return len(due)
 
     def _settle(self, book: DayBook, day: date, prices: DayPrices) -> None:

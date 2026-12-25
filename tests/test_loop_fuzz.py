@@ -3,7 +3,7 @@
 import random
 
 import pytest
-from loop_fixtures import DAYS, START, Bar, House, market, ranked, threshold
+from loop_fixtures import DAYS, START, Bar, House, market, ranked, shorts, threshold
 
 from quantflux_exec.daybroker import book_of
 from quantflux_research.calendar import EXCHANGE
@@ -36,7 +36,7 @@ def wild(seed: int):
 
 
 def sound(book, prices) -> None:
-    assert book.cash >= 0
+    assert book.free_cash >= 0 or any(h.quantity < 0 for h in book.held.values())
     for fill in book.fills:
         bar = prices[fill.instrument].get(fill.filled_at.astimezone(EXCHANGE).date())
         if bar and not fill.fill_id.startswith("gone"):
@@ -44,8 +44,10 @@ def sound(book, prices) -> None:
             assert bar.low - slack <= fill.price <= bar.high + slack, fill
     for name, holding in book.held.items():
         stops = sum(i.quantity for i in book.open("stop") if i.symbol == name)
-        assert holding.quantity > 0
-        assert stops in (0, holding.quantity)
+        assert holding.quantity != 0
+        assert stops in (0, abs(holding.quantity))
+        # A short is never without the stop that the gate made it carry.
+        assert stops or holding.quantity > 0
 
 
 @pytest.mark.parametrize("seed", range(10))
@@ -66,11 +68,13 @@ def test_wild_markets(tmp_path, monkeypatch, seed) -> None:
         prices,
         dip=dip,
         swap=ranked(rebalance="daily", signal=signal),
+        both=shorts(),
     )
     for day in DAYS[START : START + 20]:
         for found in home.evening(day):
             assert found.state in ("traded", "idle"), (day, found)
             assert not found.refused, (day, found)
     assert len(book_of(home.ledger("dip")).fills) > 3
-    for name in ("dip", "swap"):
+    assert any(fill.quantity < 0 for fill in book_of(home.ledger("both")).fills)
+    for name in ("dip", "swap", "both"):
         sound(book_of(home.ledger(name)), prices)

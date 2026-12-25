@@ -162,8 +162,30 @@ def ranked(**changes) -> dict:
     return rule | changes
 
 
+def shorts(**changes) -> dict:
+    """Long the losers of a week and short its winners. `loop` goes beside research."""
+    signal = {
+        "feature": "reversal",
+        "params": {"days": 5},
+        "count": 1,
+        "long_share": 0.6,
+        "short": [{"select": "bottom", "count": 1, "share": 0.6}],
+    }
+    rule = ranked(rebalance="daily", signal=signal, loop={"short_stop_pct": 6})
+    return rule | changes
+
+
 OPEN_LIMITS = LIMITS.model_copy(
     update={
+        "shorts": LIMITS.shorts.model_copy(
+            update={"max_per_name_pct": Decimal(200), "max_gross_pct": Decimal(200)}
+        ),
+        "margin": LIMITS.margin.model_copy(
+            update={
+                "max_gross_exposure_ratio": Decimal(3),
+                "min_maintenance_cushion_pct": Decimal(0),
+            }
+        ),
         "unattended_paper_orders": True,
         "position_max_per_underlying_pct": Decimal(100),
         "leverage": dict.fromkeys(NAMES, Decimal(1)),
@@ -211,9 +233,12 @@ class House:
         (self.folder.owner / "risk.yaml").write_text(limits.model_dump_json())
 
     def strategy(self, name: str, research: dict) -> None:
+        research = dict(research)
+        own = research.pop("loop", None)
         body = {
             "id": name,
-            "asset_classes": ["stock"],
+            "asset_classes": ["stock", "short"] if own else ["stock"],
+            "loop": own,
             "universe": list(NAMES),
             "runner_orders_per_day": 50,
             "research": research,

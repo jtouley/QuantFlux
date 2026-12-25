@@ -908,11 +908,20 @@ and no language model runs in it. It reaches no broker.
 **What fills.** An order written to the ledger before a session opens can fill in it, and
 one written later never does. Entries are limits, one session long. At the open come the
 sales, then stops and targets the open has already passed, at the open's price. During the
-day a stop comes before a target when both were touched. Every fill pays the half-spread the declared
-table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
+day a stop comes before a target when both were touched. Every fill pays the half-spread
+the declared table gives for the stock's dollar volume (`control_plane/trading_costs.yaml`), plus
 `slippage_bps`. A stock whose cost is not known is never bought.
 A swap sells one day and buys the next, whole, because the gate counts only cash held now. A
 target works from the session after its entry on.
+
+**Shorts** follow the backtester's rules (`control_plane/shorting.yaml`): margin at each
+day's worst prices, with every short bought back when it fails; the declared borrow fee for
+every night; dividends owed; and an account worth nothing ends there. A stop buys at the
+worse of its price and the open. Nobody here knows what could be borrowed, so every stock is
+assumed to be, at that fee, and each order says so. The tests give the day book and the
+backtester's short account the same trades and get the same money. The backtest differs from
+the loop in two things: it resizes every position at each rebalance, and it has no stop. In
+your limits, `shorts` must allow them and the strategy's `asset_classes` must name `short`.
 
 **What it keeps.** The account is worked out from its ledger alone: the cash it opened
 with, every order, and every session with the prices it was settled at. Any machine gets
@@ -931,7 +940,8 @@ fills disagree. Entries wait when `get_regime` has no reading.
 - Ranked: the backtester's own. The loop trades one variant, so take the `grid` out and
   write the one you chose as the `signal`. Signals made from prices only: the job loads
   no SEC data, and `insider_flow` would read its absence as zero. It rebalances daily,
-  weekly or monthly.
+  weekly, monthly or every so many sessions. Its `short` legs are sold short, and then
+  the file needs `loop: {short_stop_pct: 40}`: the gate lets no short go without a stop.
 - `kind: threshold`: a fixed list. Buy at so much under the highest close of the last
   days, sell at a target, with an optional stop and time limit, a cap on buying the same
   fall again and a cap on how many are held.

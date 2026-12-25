@@ -1,62 +1,12 @@
 """The day book: what fills, when, at what price, and what a split does to it all."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal as D
 
 import pytest
+from daybook_fixtures import bar, day, sent, session
 
-from quantflux_exec.daybook import DayBar, DayBook, Sent, Session, rebuild
-from quantflux_exec.models import Leg, Order
-
-MONDAY = date(2026, 6, 1)
-
-
-def day(n: int) -> date:
-    return MONDAY + timedelta(days=n)
-
-
-def opens(n: int) -> datetime:
-    return datetime(2026, 6, 1, 13, 30, tzinfo=UTC) + timedelta(days=n)
-
-
-def bar(o, h, low, c, **more) -> DayBar:
-    more = {"cost_bps": 0, "next_cost_bps": 0} | more
-    return DayBar(open=o, high=h, low=low, close=c, **more)
-
-
-def session(n: int, **bars) -> Session:
-    return Session(
-        session=day(n),
-        opens_at=opens(n),
-        closes_at=opens(n) + timedelta(hours=6, minutes=30),
-        build_id="b",
-        bars=bars,
-    )
-
-
-def order(kind="entry", quantity=10, limit=None, stop=None, symbol="ACME") -> Order:
-    side, effect = ("buy", "open") if kind == "entry" else ("sell", "close")
-    leg = Leg(asset_class="stock", side=side, effect=effect)
-    return Order(
-        strategy_id="swing",
-        account_alias="loop-paper",
-        underlying=symbol,
-        legs=(leg,),
-        quantity=quantity,
-        order_type="market" if kind == "flatten" else "limit",
-        limit_price=limit,
-        attached_stop=stop,
-        purpose=kind,
-        source="runner",
-    )
-
-
-def sent(n: int, name: str, late: timedelta | None = None, **fields) -> Sent:
-    """An order for session n, committed the evening before it or `late` after it."""
-    item = order(**fields)
-    at = opens(n) - timedelta(hours=12) if late is None else opens(n) + late
-    target = None if item.purpose == "exit" else day(n)
-    return Sent(order_id=name, proposal_id=name, order=item, at=at, for_session=target)
+from quantflux_exec.daybook import DayBook, Sent, rebuild
 
 
 def book(*items, cash=10_000) -> DayBook:

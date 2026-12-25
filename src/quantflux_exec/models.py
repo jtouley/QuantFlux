@@ -257,6 +257,8 @@ class Strategy(Frozen):
     # The research backtester's section (signal, costs, time splits). The gate
     # never reads it; quantflux_research.backtest validates it.
     research: dict[str, Any] | None = None
+    # The daily loop's own section (quantflux_research.decide). The gate never reads it.
+    loop: dict[str, Any] | None = None
 
 
 class OptionLimits(Frozen):
