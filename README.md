@@ -623,7 +623,8 @@ Alpaca's prices.
 1. The strategy's `train`, `validation` and `sealed` windows must all end before the
    first paper day. Days it was chosen on, or is still to be tested on, cannot judge it.
 2. The backtester always has the whole account invested, in equal parts. An account
-   your limits hold under about 60% invested fails on tracking. The morning check says
+   your limits hold under about 80% invested often fails on tracking, and one at 60%
+   nearly always does. The morning check says
    so under `room to track`: change the strategy's `count` or your limits before you
    start, not after.
 3. Then leave the strategy file alone. One change after the first order, a comment
@@ -670,12 +671,30 @@ the same days, before tax. Both must hold over the first 40 days, so going on un
 looks right does not help, and over all days so far:
 
 - Its return is inside the 95% interval of the backtest's.
-- Its tracking error is under half of an idle account's, at the low end of that
-  interval. Without this an account that hardly traded would pass.
+- Its tracking error is under 40% of an idle account's, at the low end of that interval.
 
-Those two rules are this tool's reading of "tracking error inside the backtest
-interval", and the half is a choice, not a measurement: they have been tried on
-synthetic data only. Change them before day one if you mean something else, not after.
+Those rules are this tool's reading of "tracking error inside the backtest interval".
+The backtest they use is the one this gateway could have run: positions are held whole
+and never trimmed, and it takes over the account's own stop-outs and the days your loss
+limits kept entries out. Nothing you or the model chose is taken over.
+
+The 40% was measured on two years of real prices, 2,256 cases in about nine separate
+stretches of 40 days. Of simulated people who followed their strategy faithfully 91%
+passed, of accounts only 60% invested 1%, and of those in cash, out of the market after
+ten days or following something else none. The calibration in `tracking.py` has the whole
+table. What it means for you:
+
+- **Order late in the day.** The backtester buys at the close. Of followers who bought
+  at the open only 65% passed.
+- **Fund the account with $100,000 rather than $10,000,** or trade cheap stocks: whole
+  shares alone brought 91% down to 76%. Stops of 5% in place of 10% brought it to 82%.
+- **About one honest follower in ten still fails, and one in ten cannot be judged,**
+  because the loss limits kept it out of the market for most of the weeks.
+- A week in one poor stock passes about one time in ten. The scorecard is no substitute
+  for reading your own orders.
+- Your sealed test had no stops and no loss limits. The scorecard prints what the
+  backtest made without them, so a large difference means you are trading something
+  that was never tested.
 
 What is missing or unreadable never helps: it says `not yet`. A missed day does not
 count and is not skipped either, since the comparison runs across it.

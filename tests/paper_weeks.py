@@ -60,7 +60,11 @@ def write_files(root: Path, **research) -> Path:
 
 def write_prices(lake: Path, changed: dict[date, Decimal] | None = None) -> None:
     closes = PRICES | (changed or {})
-    rows = [Row(name, day, float(closes[day])) for name in STOCKS for day in closes]
+    rows = [
+        Row(name, day, float(closes[day]), raw_close=float(closes[day]))
+        for name in STOCKS
+        for day in closes
+    ]
     write_mart(lake, rows)
 
 

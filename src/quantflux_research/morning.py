@@ -65,7 +65,8 @@ def _regime(desk: Desk) -> Item:
     try:
         found = query_regime(desk.lake, desk.now, desk.now, load_rule())
     except (OSError, ValueError) as exc:
-        todo = "load fred-vixcls, fred-baa10y and fred-nfci with quantflux-ingest"
+        names = ", ".join(part.source_id for part in load_rule().components)
+        todo = f"load {names} with quantflux-ingest"
         return Item("regime", "NOT READY", f"{exc} To do: {todo}")
     if found.state == "stressed" and not desk.gate_strategy().registered_for_stress:
         detail = "Stressed: the gate refuses new entries of this strategy"
@@ -183,8 +184,8 @@ def _room(desk: Desk) -> Item:
     if share < 1:
         detail = (
             f"With {picks} stocks at a time your limits allow {share:.0%} invested. "
-            "The backtest always has 100%. Under about 60% the account cannot track it "
-            "well enough to pass"
+            "The backtest always has 100%. At 80% one account in five that "
+            "follows it faithfully fails, and at 60% nearly all"
         )
         return Item("room to track", "look", detail)
     return Item("room to track", "ready", "The limits allow what the backtest holds")

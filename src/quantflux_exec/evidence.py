@@ -35,6 +35,7 @@ BY_A_PERSON = "elicitation"
 UNEXPLAINED_SHARE = Decimal("0.001")
 # A fill this near to a reading may be in it or not.
 READING_SLACK = timedelta(minutes=2)
+LOSS_CHECKS = frozenset({"daily_loss", "drawdown", "stoploss_guard"})
 UNREADABLE = (ArithmeticError, AttributeError, KeyError, TypeError, ValueError)
 
 
@@ -91,6 +92,11 @@ class Evidence(Frozen):
     notes: tuple[str, ...]
     lowest_cash: Decimal | None
     trades: tuple[Trade, ...]
+    # Fills of the stops that entries carried.
+    stopped: tuple[Trade, ...]
+    # Days the gate refused an entry for a loss limit, or had stopped all entries for
+    # the drawdown.
+    locked: frozenset[date]
     readings: tuple[Reading, ...]
     starts: tuple[Start, ...]
     first_sent: datetime | None
@@ -254,6 +260,7 @@ class _Orders:
         self.fills: dict[str, Trade] = {}
         for fill_id, trade in reader.parsed("fill", _trade):
             self.fills.setdefault(fill_id, trade)
+        self.stops = {item.get("stop_order_id") for item in self.records} - {None}
         # Stops the gateway cancelled itself to send a flatten.
         self.stood_down = {
             stop for item in self.records for stop in item.get("stops_cancelled", ())
@@ -452,6 +459,45 @@ def _unreconciled(
     return [f"{late} records are newer than the last reconciliation"] if late else []
 
 
+def _loss_refused(check: dict[str, Any]) -> bool:
+    try:
+        return any(
+            verdict["name"] in LOSS_CHECKS and verdict["status"] == "fail"
+            for verdict in check["payload"]["checks"]
+        )
+    except UNREADABLE:  # the chain says what such a check is worth
+        return False
+
+
+def _locked(reader: _Reader, chain: _Chain) -> frozenset[date]:
+    """The days the gate's own loss limits kept entries out. Nobody chose those.
+
+    A drawdown turns the kill switch on. One turned on by a person or a model is a
+    choice, and does not count.
+    """
+    days = {
+        new_york_day(_at(check))
+        for checks in chain.checks.values()
+        for check in checks
+        if _loss_refused(check)
+    }
+    since: date | None = None
+    for event in reader.events("kill_switch"):
+        on, day = event["payload"].get("on") is True, new_york_day(_at(event))
+        if on and event["payload"].get("by") == "gate" and since is None:
+            since = day
+        elif not on and since is not None:
+            days |= _days(since, day)
+            since = None
+    if since is not None:
+        days |= _days(since, new_york_day(reader.now))
+    return frozenset(days)
+
+
+def _days(first: date, last: date) -> set[date]:
+    return {first + timedelta(days=n) for n in range((last - first).days + 1)}
+
+
 def _lost_files(reader: _Reader, chain: _Chain, starts: Iterable[Start]) -> list[str]:
     """Records that another record names and that are not there."""
     for kind in ("cancel", "equity_mark"):  # nothing here uses them but as evidence
@@ -531,6 +577,8 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
         notes=tuple(_notes(orders, readings)),
         lowest_cash=lowest,
         trades=trades,
+        stopped=tuple(t for t in trades if t.broker_order_id in orders.stops),
+        locked=_locked(reader, chain),
         readings=readings,
         starts=starts,
         first_sent=min(sent, default=None),

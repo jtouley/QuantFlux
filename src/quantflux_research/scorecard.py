@@ -16,7 +16,7 @@ or be edited. Neither MCP server imports this module: what it prints follows fro
 Alpaca's prices, which are not for a model.
 """
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -148,10 +148,10 @@ def _compared(
     strategy: StrategyFile,
     sha: str,
     closes: Mapping[date, float],
-    traded: Set[str],
+    evidence: Evidence,
 ) -> tuple[Comparison | None, list[str]]:
     try:
-        return compare(lake, strategy, sha, closes, traded), []
+        return compare(lake, strategy, sha, closes, evidence), []
     except (ArithmeticError, OSError, ValueError, duckdb.Error) as exc:
         return None, [f"no comparison with the backtest: {exc}"]
 
@@ -161,7 +161,7 @@ def _judged(
     strategy: StrategyFile,
     sha: str,
     closes: Mapping[date, float],
-    traded: Set[str],
+    evidence: Evidence,
     end: date,
     whole: Comparison,
 ) -> tuple[list[str], list[str]]:
@@ -173,11 +173,11 @@ def _judged(
     first, problems = whole, []
     if end < whole.end:
         early = {day: close for day, close in closes.items() if day <= end}
-        first, problems = _compared(lake, strategy, sha, early, traded)
+        first, problems = _compared(lake, strategy, sha, early, evidence)
     if any(part is not None and not part.can_judge for part in (first, whole)):
         problems.append(
-            "the backtest was hardly in the market, so following it cannot be told "
-            "from doing nothing"
+            "the backtest held something on too few days (or never moved), so "
+            "following it cannot be told from doing nothing"
         )
     found = [f"over all {whole.days} days, {text}" for text in whole.problems]
     if first is not None and first is not whole:
@@ -230,14 +230,13 @@ def _tracked(
     lake: Path, strategy: StrategyFile, sha: str, evidence: Evidence, closed: datetime
 ) -> _Tracked:
     first_fill = evidence.trades[0].filled_at
-    traded = {trade.instrument for trade in evidence.trades}
     days = sessions(new_york_day(first_fill), closed.date())
     closes, missing = closes_of(evidence.readings, first_fill)
     covered = _covered(evidence, days, closes)
     unread = _unread(evidence, closed, closes)
     if missing:
         return _Tracked(days, covered, None, [], missing + unread)
-    comparison, missing = _compared(lake, strategy, sha, closes, traded)
+    comparison, missing = _compared(lake, strategy, sha, closes, evidence)
     missing += unread
     if comparison is None:
         return _Tracked(days, covered, None, [], missing)
@@ -251,7 +250,7 @@ def _tracked(
     if len(covered) >= DAYS_NEEDED:
         end = covered[DAYS_NEEDED - 1]
         failures, problems = _judged(
-            lake, strategy, sha, closes, traded, end, comparison
+            lake, strategy, sha, closes, evidence, end, comparison
         )
         missing += problems
     return _Tracked(days, covered, comparison, failures, missing)
@@ -308,6 +307,9 @@ def _comparison_lines(found: Comparison) -> list[str]:
         f"  tracking error {found.tracking_error:.1%} a year; an idle account's would "
         f"be {found.idle.estimate:.1%} ({found.idle.low:.1%} to {found.idle.high:.1%}),"
         f" so {found.allowed:.1%} is allowed",
+        "  the backtest takes over the account's stop-outs and the "
+        f"{found.locked} days the gate's loss limits kept entries out",
+        f"  without those two it made {found.undisturbed:+.2%}",
     ]
 
 

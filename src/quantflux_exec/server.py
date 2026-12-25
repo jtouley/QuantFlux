@@ -501,7 +501,7 @@ class Gateway:
         note = UNTRUSTED
         drawdown = next(check for check in checks if check.name == "drawdown")
         if drawdown.status == "fail" and not ctx.kill_switch:
-            self.kill("Drawdown limit reached: " + drawdown.detail)
+            self.kill("Drawdown limit reached: " + drawdown.detail, by="gate")
             note += " The kill switch is now on." + self.without_stop()
         ok = passed(checks)
         broker = route(order, ctx)
@@ -935,11 +935,13 @@ class Gateway:
             text = str(exc)
         return f"Kill switch is on. {text}{self.without_stop()}"
 
-    def kill(self, reason: str) -> int:
-        """Block new risk and cancel every open order. Only the owner clears it."""
-        self.ledger.append(
-            "kill_switch", {"on": True, "reason": shown("reason", reason)}, self.clock()
-        )
+    def kill(self, reason: str, by: str = "request") -> int:
+        """Block new risk and cancel every open order. Only the owner clears it.
+
+        `by` tells the gate's own drawdown stop from one that was asked for.
+        """
+        payload = {"on": True, "reason": shown("reason", reason), "by": by}
+        self.ledger.append("kill_switch", payload, self.clock())
         return sum(broker.cancel_all() for broker in self.brokers.values())
 
 

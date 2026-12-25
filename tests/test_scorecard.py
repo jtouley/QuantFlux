@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
+import paper_weeks
 import pytest
 import yaml
 from alpaca_fake import PRIVATE
@@ -259,7 +260,7 @@ def test_an_account_that_sat_in_cash_fails(tmp_path, monkeypatch) -> None:
     card = judge(tmp_path)
     # What it made lies inside the backtest's interval, which is why that is not enough.
     assert card.comparison.backtest.low < card.comparison.account
-    fails(tmp_path, "allowed: half of an idle account's")
+    fails(tmp_path, "allowed: 40% of an idle account's")
 
 
 def test_an_account_far_from_the_backtest_fails(lake) -> None:
@@ -292,7 +293,7 @@ def test_a_bad_day_cannot_go_missing(tmp_path, monkeypatch) -> None:
 def test_trading_on_until_it_looks_right_does_not_help(tmp_path, monkeypatch) -> None:
     """Idle for the first 40 days, then in step with the backtest for ever after."""
     found = scorecard._judged(
-        *(tmp_path, None, "", {}, set()),
+        *(tmp_path, None, "", {}, None),
         date(2026, 11, 3),
         _comparison(date(2026, 11, 3), 0.9),
     )
@@ -300,7 +301,7 @@ def test_trading_on_until_it_looks_right_does_not_help(tmp_path, monkeypatch) ->
     early = _comparison(date(2026, 11, 3), 0.9)
     monkeypatch.setattr(scorecard, "compare", lambda *_: early)
     late = _comparison(date(2027, 2, 1), 0.01)
-    found, problems = scorecard._judged(tmp_path, None, "", {}, set(), early.end, late)
+    found, problems = scorecard._judged(tmp_path, None, "", {}, None, early.end, late)
     assert problems == [] and late.problems == ()
     (text,) = found
     assert "over the first 40 days, a tracking error of 90.0%" in text
@@ -312,6 +313,7 @@ def _comparison(end: date, error: float) -> Comparison:
     idle = {"estimate": 0.2, "low": 0.1, "high": 0.3}
     fields = {"start": FIRST, "end": end, "days": 40, "signal": signal, "account": 0}
     fields |= {"backtest": zero, "tracking_error": error, "idle": idle}
+    fields |= {"held": 40, "locked": 0, "undisturbed": 0}
     return Comparison.model_validate(fields)
 
 
@@ -327,18 +329,47 @@ def _loss(weeks: Weeks) -> dict:
 
 
 def test_too_few_days_wait(tmp_path, monkeypatch) -> None:
-    play(tmp_path, monkeypatch, WEEKS[:DAYS_NEEDED])
+    assert DAYS_NEEDED == 40  # the spec's eight weeks
+    play(tmp_path, monkeypatch, WEEKS[:40])
     write_prices(tmp_path)
     # The last day's close is known only from the next day's reading.
-    now = at(WEEKS[DAYS_NEEDED - 1], 12)
-    waits(tmp_path, f"{DAYS_NEEDED - 1} of {DAYS_NEEDED} trading days", now=now)
+    waits(tmp_path, "39 of 40 trading days", now=at(WEEKS[39], 12))
 
 
 def test_the_fortieth_day_is_enough(tmp_path, monkeypatch) -> None:
-    play(tmp_path, monkeypatch, WEEKS[: DAYS_NEEDED + 1])
+    play(tmp_path, monkeypatch, WEEKS[:41])
     write_prices(tmp_path)
-    card = judge(tmp_path, now=at(WEEKS[DAYS_NEEDED], 12))
-    assert (card.verdict, card.covered) == ("passed", DAYS_NEEDED), render(card)
+    card = judge(tmp_path, now=at(WEEKS[40], 12))
+    assert (card.verdict, card.covered) == ("passed", 40), render(card)
+
+
+def test_a_day_with_a_reading_and_no_reconciliation_does_not_count(lake) -> None:
+    """The gateway looks at the stops too, when it finds some missing."""
+    before = judge(lake)
+    for path in files(lake, "reconciliation")[5:15]:
+        path.unlink()
+    card = judge(lake)
+    assert card.covered == before.covered - 10
+    waits(lake, f"{card.covered} of 40 trading days")
+
+
+def test_the_comparison_spans_every_day_of_a_gap(tmp_path, monkeypatch) -> None:
+    """The price jumps on the second of three days nobody reconciled. The backtest made
+    that jump as well, so the account still follows it."""
+    jumped = {
+        d: p * (Decimal("1.2") if d >= WEEKS[21] else 1) for d, p in PRICES.items()
+    }
+    rounded = {day: price.quantize(Decimal("0.01")) for day, price in jumped.items()}
+    monkeypatch.setattr(paper_weeks, "PRICES", rounded)
+    weeks = Weeks(tmp_path, monkeypatch)
+    for number, day in enumerate(WEEKS):
+        weeks.morning(day, reconcile=number not in (20, 21, 22))
+        if day == FIRST:
+            weeks.buy(int(99_000 / weeks.price))
+    write_prices(tmp_path)
+    card = judge(tmp_path)
+    assert card.verdict == "passed", render(card)
+    assert card.comparison.backtest.estimate > 0.15
 
 
 def test_days_without_a_reconciliation_do_not_count(tmp_path, monkeypatch) -> None:
@@ -479,3 +510,13 @@ def test_new_limits_are_told(tmp_path, monkeypatch) -> None:
     card = judge(tmp_path)
     assert card.verdict == "passed"
     assert card.notes == ("the limits changed after the first order (1 times)",)
+
+
+def test_the_measured_threshold_and_what_cannot_be_judged() -> None:
+    """40% of an idle account's 10%, and a position on half of the 40 days."""
+    end = date(2026, 11, 3)
+    assert _comparison(end, 0.0399).problems == ()
+    assert len(_comparison(end, 0.0401).problems) == 1
+    for held, judged in ((19, False), (20, True)):
+        found = _comparison(end, 0.9).model_copy(update={"held": held})
+        assert (found.can_judge, len(found.problems)) == (judged, int(judged))

@@ -71,7 +71,7 @@ def write_prices(root: Path, through: dict[str, int] | None = None) -> None:
     write_mart(
         root,
         [
-            Row(name, day, float(price))
+            Row(name, day, float(price), raw_close=float(price))
             for name in STOCKS
             for day, price in paper_weeks.PRICES.items()
             if day <= until.get(name, LAST)
@@ -105,14 +105,14 @@ def test_old_prices_do_not_hide_what_came_after(tmp_path, monkeypatch, old) -> N
 def test_a_mostly_idle_account_fails(tmp_path, monkeypatch, share) -> None:
     go(tmp_path, monkeypatch, share=share)
     write_prices(tmp_path)
-    fails(tmp_path, "allowed: half of an idle account's")
+    fails(tmp_path, "allowed: 40% of an idle account's")
 
 
 @pytest.mark.parametrize("day", [15, 25])
 def test_leaving_the_market_early_fails(tmp_path, monkeypatch, day) -> None:
     go(tmp_path, monkeypatch, on(day, sell_all))
     write_prices(tmp_path)
-    fails(tmp_path, "allowed: half of an idle account's")
+    fails(tmp_path, "allowed: 40% of an idle account's")
 
 
 def test_the_last_session_is_judged_too(tmp_path, monkeypatch) -> None:
@@ -215,6 +215,38 @@ def test_another_paper_account_is_told(tmp_path, monkeypatch) -> None:
     assert any("2 paper accounts" in note for note in judge(tmp_path).notes)
 
 
+def switched(weeks: Weeks, on: bool, by: str | None, day: int) -> None:
+    payload = {"on": on, "reason": "x"} | ({"by": by} if by else {})
+    weeks.ledger.append("kill_switch", payload, at(WEEKS[day], 12))
+
+
+def test_only_the_gates_own_lock_days_are_taken_over(tmp_path, monkeypatch) -> None:
+    weeks = go(tmp_path, monkeypatch)
+    write_prices(tmp_path)
+    switched(weeks, True, "request", 3)
+    switched(weeks, False, None, 8)
+    assert judge(tmp_path).comparison.locked == 0
+    switched(weeks, True, "gate", 10)
+    switched(weeks, False, None, 14)
+    assert judge(tmp_path).comparison.locked == 5
+    check = files(tmp_path, "check")[0]
+    event = json.loads(check.read_text())
+    event["id"] = f"2026100115000000000{0}-" + "0" * 32
+    event["at"] = at(WEEKS[17], 11).isoformat()
+    event["payload"]["checks"] = [{"name": "daily_loss", "status": "fail"}]
+    check.with_name(f"{event['id']}.json").write_text(json.dumps(event))
+    assert judge(tmp_path).comparison.locked == 6
+
+
+def test_the_gate_marks_its_own_stop(tmp_path, monkeypatch) -> None:
+    """A request that borrows the gate's words is still a request."""
+    weeks = Weeks(tmp_path, monkeypatch)
+    weeks.gateway.kill_answer("Drawdown limit reached: x")
+    weeks.gateway.kill("Drawdown limit reached: x", by="gate")
+    marks = [event["payload"]["by"] for event in weeks.ledger.events("kill_switch")]
+    assert marks == ["request", "gate"]
+
+
 # It failed honest weeks for good ------------------------------------------------------
 
 
@@ -297,7 +329,7 @@ def test_a_backtest_that_hardly_trades_cannot_judge(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(paper_weeks, "PRICES", flat)
     go(tmp_path, monkeypatch)
     write_prices(tmp_path)
-    waits(tmp_path, "the backtest was hardly in the market")
+    waits(tmp_path, "following it cannot be told from doing nothing")
 
 
 def test_a_close_corrected_by_a_cent_or_two(tmp_path, monkeypatch) -> None:

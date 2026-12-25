@@ -270,12 +270,8 @@ def simulate(
     decision_days: set[date],
     costs: Costs,
     taxes: Taxes,
-    close_out: bool = True,
 ) -> Series:
-    """Daily returns of following `decide` over `calendar`, net of costs and taxes.
-
-    Everything is sold on the last day, unless `close_out` is off.
-    """
+    """Daily returns of following `decide` over `calendar`, net of costs and taxes."""
     positions: dict[str, Position] = {}
     cash, equity = 1.0, 1.0
     ledger = Ledger()
@@ -335,9 +331,10 @@ def simulate(
                     trade(symbol, delta, day)
             pending = None
         final = index == len(calendar) - 1
-        if final and close_out:
-            for symbol in [name for name, held in positions.items() if held.value]:
-                trade(symbol, -positions[symbol].value, day)
+        if final:
+            for symbol, position in list(positions.items()):
+                if position.value:
+                    trade(symbol, -position.value, day)
         if final or calendar[index + 1].year != day.year:
             owed = ledger.tax(taxes)
             cash -= owed
@@ -777,12 +774,9 @@ class Backtester:
             key=lambda s: sharpe(self._run(s, history).returns),
         )
 
-    def forward(self, calendar: list[date]) -> tuple[Signal, Series]:
-        """What the chosen variant would have done on days after its own windows.
-
-        No tax, since a paper account pays none, and nothing is sold on the last day,
-        since the account goes on.
-        """
+    def forward(self, calendar: list[date]) -> tuple[Signal, Targets, set[date]]:
+        """The chosen variant, its picks and its decision days, on days after its own
+        windows. The run is counted as a trial."""
         if calendar[0] <= self.research.split.sealed.end:
             raise ValueError(
                 f"The strategy's own windows run to {self.research.split.sealed.end}. "
@@ -793,16 +787,8 @@ class Backtester:
         universe = self.strategy.universe
         decisions = rebalance_days(calendar, self.research.rebalance) | {calendar[0]}
         check_lookahead(self.bars, universe, signal, self.context, sorted(decisions))
-        series = simulate(
-            self.bars,
-            calendar,
-            signal_targets(self.bars, universe, signal, self.context),
-            decisions,
-            self.research.costs,
-            Taxes(short_term_rate=0, long_term_rate=0),
-            close_out=False,
-        )
-        return signal, series
+        targets = signal_targets(self.bars, universe, signal, self.context)
+        return signal, targets, decisions
 
     def train(self) -> BacktestReport:
         window = self.research.split.train
