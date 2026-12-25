@@ -4,10 +4,10 @@ BASE ?= origin/main
 
 # The code gates shared by jtouley's repositories, from jtouley/covenant at one commit. They only read the code, so
 # they run in an environment of their own; this package's DuckDB and dbt are not theirs.
-COVENANT_COMMIT := 65459b1c4e979949cf74d1ed2b82310343e932e7
+COVENANT_COMMIT := 0927c323f8ffe036311d1ebe2c6cafd67a25bacb
 COVENANT = COVENANT_BASE=$(BASE) uvx -q --python 3.13 \
 	--from "odcs-covenant[dev] @ git+https://github.com/jtouley/covenant@$(COVENANT_COMMIT)" covenant lint
-SPRAWL := lock sprawl copies workflows
+SPRAWL := lock sprawl copies workflows openssf
 
 # The lowest share of both packages the whole suite may cover, branches included. It was 94% on 25 December 2026.
 COV_FLOOR ?= 90
