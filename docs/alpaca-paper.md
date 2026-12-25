@@ -117,8 +117,8 @@ back, a second record says so and the first no longer counts.
 Of a short it is not documented which entry has which sign. Both readings are tried, and
 one counts only when it gives what was held and what Alpaca shows. The buy stop of a
 short is on no list of orders that a split adjusts. After a forward split it can stand
-at its old price, far above the new one, and the warning still counts its shares as
-guarded: look at the stop.
+at its old price, far above the new one. Such a stop counts as none: the portfolio and
+`reconcile` name it, with the price it belongs at.
 
 Resting stops: one page says forward splits adjust sell stops and reverse splits cancel
 all good-till-cancelled orders. Another says that orders of a group, which an attached

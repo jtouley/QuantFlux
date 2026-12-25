@@ -24,6 +24,7 @@ from exec_fixtures import (
     ALIAS,
     EXIT_PLAN,
     LIMITS,
+    NOW,
     Clock,
     admin,
     environment,
@@ -56,10 +57,19 @@ from quantflux_exec.server import (
 
 @pytest.fixture
 def account(tmp_path, monkeypatch) -> tuple[FakeAlpaca, str]:
-    """The owner's environment for the paper account, on the real clock."""
-    regime = environment(tmp_path, monkeypatch)
+    """The owner's environment for the paper account, at an hour the test sets."""
+    environment(tmp_path, monkeypatch)
     clock = Clock()
-    clock.now = datetime.now(UTC)
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None) -> datetime:
+            return clock().astimezone(tz)
+
+    for module in ("admin", "alpaca", "server"):
+        monkeypatch.setattr(f"quantflux_exec.{module}.datetime", Now)
+    reading = {"state": "calm", "as_of": (NOW - timedelta(hours=1)).isoformat()}
+    regime = result_file(tmp_path / "lake", "get_regime", reading)
     fake = FakeAlpaca(clock)
     fake.trade_age = 5
     monkeypatch.setattr(alpaca_http, "_open_wire", lambda: fake)
@@ -351,18 +361,17 @@ def test_starting_finishes_an_entry_an_earlier_run_left(account, capsys) -> None
 def test_reconciling_recovers_an_order_the_gateway_lost(
     account, monkeypatch, capsys
 ) -> None:
-    fake, _ = account
+    fake, regime = account
+    # Two minutes after midnight in New York: the order was sent the day before.
+    midnight = datetime(2026, 3, 5, 5, tzinfo=UTC)
+    fake.clock.now = midnight - timedelta(minutes=3)
     gateway = gateway_from_environment()
-    past = datetime.now(UTC) - timedelta(minutes=5)
-    reading = {"state": "calm", "as_of": past.isoformat()}
-    regime = result_file(gateway.results_dir.parent, "get_regime", reading)
-    gateway.clock = lambda: past
-    fake.trade_age = 301
     fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
     fake.fail("GET", "/v2/orders:by_client_order_id", 404, times=5)
     with pytest.raises(BrokerError, match="not sent again"):
         place(gateway, regime, buy())
     fake.faults.clear()
+    fake.clock.now = midnight + timedelta(minutes=2)
     assert admin(monkeypatch, "reconcile") == 0, capsys.readouterr().out
     statuses = [e["payload"]["status"] for e in gateway.ledger.events("order")]
     assert statuses == ["error", "filled"]
