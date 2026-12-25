@@ -11,17 +11,17 @@ requires-python = ">=3.12"
 dependencies = [
     "dbt-core>=1.10,<2",
     "dbt-duckdb>=1.9,<2",
-    "duckdb>=1.2,<2",
+    "duckdb>=1.2,<3",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
-    "mcp>=1.26,<2",
+    "mcp>=1.26,<3",
     "pyarrow>=23.0.1,<28",
     "pydantic>=2.11,<3",
     "PyYAML>=6.0.2,<7",
 ]
 
 [project.optional-dependencies]
-backup = ["huggingface-hub>=1,<2"]
+backup = ["huggingface-hub>=1,<3"]
 
 [project.scripts]
 quantflux-research = "quantflux_research.server:main"
@@ -38,7 +38,7 @@ quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
 [dependency-groups]
-dev = ["complexipy==9.0.0", "huggingface-hub>=1,<2", "pre-commit>=4,<5", "pytest>=8,<10", "pytest-deadfixtures==4.0.1", "pytest-cov>=6,<8", "pytest-xdist>=3,<4", "ruff>=0.11,<1"]
+dev = ["complexipy==9.0.0", "huggingface-hub>=1,<3", "pre-commit>=4,<5", "pytest>=8,<10", "pytest-deadfixtures==4.0.1", "pytest-cov>=6,<8", "pytest-xdist>=3,<4", "ruff>=0.11,<1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/quantflux_research", "src/quantflux_exec"]
