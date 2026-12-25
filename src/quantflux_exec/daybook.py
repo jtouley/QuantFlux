@@ -301,7 +301,7 @@ class DayBook:
         self._moment = session.opens_at + (session.closes_at - session.opens_at) / 2
         self._check_margin(session.bars)
         if self._during_the_day(session.bars):
-            self._check_margin(session.bars)  # the high came after a short was sold
+            self._check_margin(session.bars)  # the worst prices came after it
         self._moment = session.closes_at
         self._gone(session.bars)
         self._close(session)
@@ -450,8 +450,8 @@ class DayBook:
                     self._leave(stop, opened)  # it opened past its own stop
 
     def _during_the_day(self, bars: Mapping[str, DayBar]) -> bool:
-        """Work the orders at rest. Whether an entry filled and its position stays."""
-        stays = False
+        """Work the orders at rest. Whether an entry filled, even one gone again."""
+        entered = False
         for item in self.open("stop"):
             if item.symbol in bars and item.reached_in(bars[item.symbol]):
                 self._leave(item, item.price)
@@ -463,8 +463,8 @@ class DayBook:
                 stop = self._enter(item, item.price)
                 if stop is not None and stop.reached_in(bars[item.symbol]):
                     self._leave(stop, stop.price)
-                stays = stays or item.symbol in self.held
-        return stays
+                entered = entered or item.status == "filled"
+        return entered
 
     # Fills --------------------------------------------------------------------
 

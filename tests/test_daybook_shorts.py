@@ -168,6 +168,28 @@ def test_a_short_sold_during_the_day_meets_that_days_high(opened) -> None:
     assert (day(1), "ACME") in found.stopped
 
 
+@pytest.mark.parametrize(
+    ("entry", "price"),
+    [
+        ({"side": "sell", "limit": 100, "stop": 120}, bar(99, 121, 99, 99)),
+        ({"side": "buy", "limit": 100, "stop": 80}, bar(101, 101, 79, 101)),
+    ],
+)
+def test_a_loss_of_the_day_counts_in_that_days_margin(entry, price) -> None:
+    # ACME alone keeps its margin at 113.9. With the 1,000 lost on BOLT it does not.
+    nearly = bar(100, D("113.9"), 100, 100)
+    alone = held(session(2, ACME=nearly), quantity=200)
+    assert alone.forced == []
+    found = held(
+        sent(2, "b", symbol="BOLT", quantity=50, **entry),
+        session(2, ACME=nearly, BOLT=price),
+        quantity=200,
+    )
+    assert found.forced == [day(2)] and found.held == {}
+    left = 10_000 - 1_000 - 200 * (100 * FEE + D("13.9"))
+    assert abs(found.equity - left) < D("1e-6")
+
+
 def test_what_is_owed_at_the_open_is_not_spent_that_morning() -> None:
     found = held(sent(2, "l", quantity=99, limit=101, symbol="BOLT"))
     found.settle(session(2, ACME=flat(180), BOLT=flat(100)))
