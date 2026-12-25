@@ -14,10 +14,12 @@ import pytest
 from alpaca_fake import flatten
 from eval_fixtures import Row, write_mart
 from exec_fixtures import place
+from paper_desk import after_replacing, in_between, lose, send
 from paper_weeks import FIRST, PRICES, WEEKS, Weeks, at, judge, write_prices
 from test_scorecard import edit, fails, files, set_to, waits
-from test_scorecard_review import buy, passes, review
+from test_scorecard_review import buy, go, on, passes, review
 
+from quantflux_exec.broker import BrokerError
 from quantflux_exec.evidence import gather
 from quantflux_exec.reconcile import reconciliation_state
 from quantflux_research.scorecard import render
@@ -373,3 +375,53 @@ def test_an_adjustment_that_cannot_be_read_waits(tmp_path, monkeypatch) -> None:
     assert judge(tmp_path).verdict != "passed"
     found = gather(weeks.ledger, "swing", at(WEEKS[-1], 12))
     assert any("adjustment" in line for line in found.missing), render(judge(tmp_path))
+
+
+# A stop that was moved --------------------------------------------------------------
+
+
+def moving(weeks) -> None:
+    weeks.clock.now = max(weeks.clock.now, at(weeks.day, 11))
+    stop = weeks.gateway._stops_at_rest()[0]
+    price = (weeks.price * Decimal("0.45")).quantize(Decimal("0.01"))
+    asked = (stop.instrument, price, "t", [weeks.regime], "p")
+    assert send(weeks.gateway, weeks.gateway.propose_stop_move(*asked)).placed
+
+
+def moved_and_reconciled_in_between(weeks) -> None:
+    orders = []
+
+    def note(old, new):
+        in_between(old, new)
+        orders.extend((old, new))
+
+    after_replacing(weeks.fake, note)
+    moving(weeks)
+    weeks.reconcile()
+    orders[0]["status"], orders[1]["status"] = "replaced", "new"
+
+
+def moved_and_lost(weeks) -> None:
+    found = lose(weeks.fake, "PATCH")
+    with pytest.raises(BrokerError):
+        moving(weeks)
+    found()
+    weeks.reconcile()
+    weeks.clock.now += timedelta(minutes=3)
+    weeks.reconcile()
+    review(weeks)
+
+
+@pytest.mark.parametrize(
+    "how", [moving, moved_and_reconciled_in_between, moved_and_lost]
+)
+def test_a_moved_stop_does_not_fail_honest_weeks(tmp_path, monkeypatch, how) -> None:
+    go(tmp_path, monkeypatch, on(5, how))
+    write_prices(tmp_path)
+    passes(tmp_path)
+
+
+@pytest.mark.parametrize("ratio", ["4", "0.25"])
+def test_a_stop_moved_after_a_split_fails_nothing(tmp_path, monkeypatch, ratio) -> None:
+    played(tmp_path, monkeypatch, carried, owner=moving, ratio=Decimal(ratio))
+    passes(tmp_path)

@@ -9,9 +9,10 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from alpaca_fake import Paper, buy, flatten, sell
+from alpaca_fake import buy, flatten, sell
 from exec_fixtures import YES, arguments, place, refusals
 from exec_fixtures import run as run_mcp
+from paper_desk import posts
 
 from quantflux_exec.broker import BrokerError
 from quantflux_exec.ledger import Ledger
@@ -19,16 +20,10 @@ from quantflux_exec.reconcile import SETTLE_AFTER, recover_orders, run_reconcili
 from quantflux_exec.server import PROPOSALS_PER_SYMBOL, _lock_folder, _only_gateway
 
 
-@pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
+@pytest.fixture(autouse=True)
+def entries_left_open(paper) -> None:
     """Most findings were about entries left open, as after a crash."""
-    paper = Paper(tmp_path, monkeypatch)
     paper.leave_entries_open()
-    return paper
-
-
-def posts(paper):
-    return [json.loads(item.content) for item in paper.fake.sent("POST")]
 
 
 def reconcile(paper):

@@ -60,7 +60,7 @@ def test_a_plain_entry_passes_every_check() -> None:
     checks = gate.run_gate(order(), context())
     assert [check.name for check in checks if check.status != "pass"] == []
     assert gate.passed(checks)
-    assert len({check.name for check in checks}) == len(gate.CHECKS) == 22
+    assert len({check.name for check in checks}) == len(gate.CHECKS) == 23
 
 
 def test_one_failure_fails_the_gate() -> None:
@@ -482,6 +482,132 @@ def test_a_held_spread_counts_at_its_worst_loss() -> None:
         position(-1, CALL, cost_basis="-400", broker="robinhood"),
     )
     assert held(context(*flat)) == 0
+
+
+def test_a_stop_moves_only_where_it_lowers_risk() -> None:
+    check = gate.check_stop_move
+    assert status(check, EXIT, context()) == "pass"
+
+    def resting(quantity, price="95", **changes):
+        fields = {"broker_order_id": "s", "instrument": "ACME", "quantity": quantity}
+        stop = gate.RestingStop(**fields | {"stop_price": Decimal(price)} | changes)
+        return {"moves": "s", "moved_stop": stop}
+
+    def stop(price, side="sell", **fields):
+        return order(
+            leg(side), purpose="exit", order_type="stop", stop_price=price, **fields
+        )
+
+    long, short = resting(-10), resting(10, "105")
+    for asked, there, expected in (
+        (stop("97"), long, "pass"),
+        (stop("95"), long, "fail"),
+        (stop("94"), long, "fail"),
+        (stop("100"), long, "fail"),  # the last price: it would trigger at once
+        (stop("101"), long, "fail"),
+        (stop("103", "buy"), short, "pass"),
+        (stop("105", "buy"), short, "fail"),
+        (stop("106", "buy"), short, "fail"),
+        (stop("100", "buy"), short, "fail"),
+        (stop("99", "buy"), short, "fail"),
+        (stop("97", quantity=9), long, "fail"),
+        (stop("97", quantity=11), long, "fail"),
+        (stop("97", "buy"), long, "fail"),
+        (EXIT, long, "fail"),
+        (order(attached_stop=97), long, "fail"),
+        (stop("97"), {"moves": "s"}, "fail"),
+        (stop("97"), long | {"moves": "other"}, "fail"),
+        (stop("97"), resting(-10, instrument="OTHER"), "fail"),
+        (stop("97"), long | {"quotes": {}}, "fail"),
+    ):
+        assert status(check, asked, context(**there)) == expected, (asked, there)
+
+
+def closing(side, quantity, option=None, **fields):
+    return order(leg(side, option=option), quantity=quantity, **fields)
+
+
+def failed(asked, ctx) -> set[str]:
+    return {c.name for c in gate.run_gate(asked, ctx) if c.status == "fail"}
+
+
+COVER = closing("buy", 100, purpose="exit", limit_price=400)
+FLATTEN = closing("buy", 100, purpose="flatten", order_type="market")
+
+
+@pytest.mark.parametrize("asked", [COVER, FLATTEN])
+@pytest.mark.parametrize("cash", ["10500", "0", "-5000"])
+def test_a_short_far_under_water_can_be_covered_whatever_the_cash(asked, cash) -> None:
+    """Sold at 100, now 400: the cover costs 40,000."""
+    book = {"cash": cash, "equity": cash, "quotes": QUOTES | {"ACME": quote("400")}}
+    assert failed(asked, context(position(-100, price="400"), **book)) == set()
+    # Larger than the short, or against nothing, it is still no close.
+    for held in ((position(-99, price="400"),), ()):
+        assert "closes_position" in failed(asked, context(*held, **book))
+    entry = closing("buy", 100, limit_price=400)
+    assert status(gate.check_options_defined_risk, entry, context(**book)) == "fail"
+
+
+@pytest.mark.parametrize("asked", [COVER, FLATTEN])
+def test_a_short_put_does_not_lock_in_a_short_stock(asked) -> None:
+    """Without the put the net short is larger, so the put cannot go first."""
+    short, put = position(-100, price="400"), position(-1, PUT, delta="-0.5")
+    ctx = context(short, put, cash="12000", quotes=QUOTES | {"ACME": quote("400")})
+    assert failed(asked, ctx) == set()
+    back = closing("buy", 1, PUT, purpose="flatten", order_type="market")
+    assert failed(back, ctx) == {"position_size"}
+    detail = gate.check_position_size(back, ctx).detail
+    assert detail.endswith("first close some of ACME")
+
+
+@pytest.mark.parametrize("quotes", [{}, {"ACME": quote("100")}])
+def test_a_flatten_nobody_can_measure_passes_and_says_so(quotes) -> None:
+    ctx = context(position(100), position(1, PUT), quotes=quotes)
+    halted = quotes == {}
+    for asked in (closing("sell", 1, PUT), closing("sell", 100)):
+        if asked.legs[0].option is None and not halted:
+            continue
+        away = {"purpose": "flatten", "order_type": "market", "limit_price": None}
+        flat = closing("sell", asked.quantity, asked.legs[0].option, **away)
+        assert failed(flat, ctx) == set()
+        assert "NOT MEASURED" in gate.check_position_size(flat, ctx).detail
+        leave = closing("sell", asked.quantity, asked.legs[0].option, purpose="exit")
+        assert "position_size" in failed(leave, ctx)
+
+
+def test_a_cover_passes_whatever_hedges_it() -> None:
+    hedged = position(-100), position(1, CALL, delta="0.9")
+    ctx = context(*hedged, equity="1000", cash="0")
+    for asked in (
+        closing("buy", 100, purpose="exit"),
+        closing("buy", 100, purpose="flatten", order_type="market"),
+    ):
+        assert failed(asked, ctx) == set()
+    # A buy that opens stock is measured as ever.
+    assert "position_size" in failed(closing("buy", 200), ctx)
+
+
+def test_moving_a_stop_is_no_day_trade() -> None:
+    held = position(10, opened_on=TODAY)
+    ctx = context(held, day_trades_5d={"alpaca": 3})
+    stop = closing("sell", 10, purpose="exit", order_type="stop", stop_price=97)
+    assert status(gate.check_day_trades, stop, ctx) == "fail"
+    moving = ctx.model_copy(update={"moves": "s"})
+    assert status(gate.check_day_trades, stop, moving) == "pass"
+
+
+def test_a_close_that_leaves_a_short_put_bare_still_needs_the_cash() -> None:
+    check = gate.check_options_defined_risk
+    pair = position(-1, PUT), position(1, FAR_PUT)
+    sale = closing("sell", 1, FAR_PUT, purpose="exit", limit_price=1)
+    assert status(check, sale, context(*pair, cash="9999")) == "fail"
+    assert status(check, sale, context(*pair, cash="10000")) == "pass"
+
+
+def test_a_short_call_dearer_than_the_cash_can_be_bought_back() -> None:
+    back = closing("buy", 1, CALL, purpose="exit", limit_price=5)
+    ctx = context(position(-1, CALL, delta="0.5"), cash="100")
+    assert failed(back, ctx) == set()
 
 
 def test_shorts_need_alpaca_a_locate_and_a_stop() -> None:

@@ -82,6 +82,8 @@ class BrokerOrder(Frozen):
     stop_works: bool = True
     # Protective stops the broker had to cancel to send this order.
     stops_cancelled: tuple[str, ...] = ()
+    # What else to tell the person, in our own words.
+    note: str = ""
 
 
 class Adjustment(Frozen):
@@ -250,6 +252,17 @@ class Broker(OrderHistory, Protocol):
 
         Raises OrderRefused when the order does not exist. After any other error it
         may exist, and it must not be sent again.
+        """
+        ...
+
+    def replace_stop(
+        self, broker_order_id: str, order: Order, client_order_id: str, today: date
+    ) -> BrokerOrder:
+        """Put a stop in the place of one at rest, for the same shares.
+
+        One of the two rests at every moment. Raises OrderRefused when the old one
+        stays as it was, or says that it is gone. Any other error leaves it unknown
+        which of the two rests.
         """
         ...
 
@@ -485,6 +498,7 @@ class SimBroker:
 
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
         self._start_day()
+        self._refuse_second_stop(order)
         self._next_id += 1
         order_id = f"sim-{self.run_id}-{self._next_id}"
         keys = {instrument_key(order.underlying, leg.option) for leg in order.legs}
@@ -508,6 +522,53 @@ class SimBroker:
             status=self.records[order_id].status,
             fills=fills,
             stop_order_id=stop_id,
+        )
+
+    def _refuse_second_stop(self, order: Order) -> None:
+        """As Alpaca: shares that have a stop take no other. Move the one there is."""
+        if order.purpose == "entry" or order.stop_price is None:
+            return
+        for key, quantity in order_quantities(order).items():
+            guarded = sum(
+                abs(order_quantities(resting).get(key, Decimal(0)))
+                for resting in self.open_orders.values()
+                if resting.purpose != "entry" and resting.stop_price is not None
+            )
+            holding = self.holdings.get(key)
+            held = abs(holding.quantity) if holding is not None else Decimal(0)
+            if guarded and abs(quantity) > held - guarded:
+                raise OrderRefused(
+                    "Refused: a stop already rests for these shares. Move that one."
+                )
+
+    def replace_stop(
+        self, broker_order_id: str, order: Order, client_order_id: str, today: date
+    ) -> BrokerOrder:
+        self._start_day()
+        old = self.open_orders.get(broker_order_id)
+        if old is None or old.stop_price is None:
+            raise OrderRefused("Refused: that stop no longer rests")
+        if order_quantities(old) != order_quantities(order):
+            raise OrderRefused("Refused: that stop is for other shares. It stays.")
+        self._next_id += 1
+        order_id = f"sim-{self.run_id}-{self._next_id}"
+        guards = self.records[broker_order_id].attached_to
+        # In one step, so that one of the two rests at every moment.
+        self.open_orders = {
+            (order_id if key == broker_order_id else key): (
+                order if key == broker_order_id else resting
+            )
+            for key, resting in self.open_orders.items()
+        }
+        if broker_order_id in self.protective:
+            self.protective.discard(broker_order_id)
+            self.protective.add(order_id)
+        self._mark(broker_order_id, "cancelled")
+        self._remember(order_id, order, "open", client_order_id, guards)
+        self._work(today)
+        self._save()
+        return BrokerOrder(
+            broker_order_id=order_id, status=self.records[order_id].status
         )
 
     def set_quote(self, key: str, quote: Quote, today: date) -> None:

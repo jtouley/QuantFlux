@@ -19,7 +19,6 @@ from exec_fixtures import (
     YES,
     admin,
     arguments,
-    build_world,
     environment,
     leg,
     order,
@@ -38,11 +37,6 @@ from quantflux_exec.redact import REDACTED, redact
 from quantflux_exec.server import Gateway
 
 
-@pytest.fixture
-def world(tmp_path: Path):
-    return build_world(tmp_path)
-
-
 def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
     gateway, broker, _, regime, _ = world
 
@@ -51,6 +45,7 @@ def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
         assert tools == {
             "get_portfolio",
             "propose_order",
+            "propose_stop_move",
             "check_order",
             "place_order",
             "cancel_order",

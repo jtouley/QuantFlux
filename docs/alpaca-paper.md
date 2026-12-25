@@ -18,7 +18,10 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 | `reference/getallorders-1` | `nested`, 500 orders a page, `after_order_id`. |
 | `reference/getorderbyclientorderid` | How to find an order whose answer was lost. |
 | `reference/deleteorderbyorderid-1` | 204 means the cancel was accepted, 422 that it is too late. Neither means cancelled. |
-| `reference/patchorderbyorderid-1` | A replacement is a new order with a new ID. The adapter never replaces one; it reports one made by hand. |
+| `reference/patchorderbyorderid-1` | A replacement is a new order with a new ID, which names the old one in `replaces`. A 200 does not mean it was made: "If the existing open order is filled before the replacing (new) order reaches the execution venue, the replacing (new) order is rejected." An order that is `accepted`, `pending_new`, `pending_cancel` or `pending_replace` cannot be replaced. |
+| `docs/margin-and-short-selling` | Selling short needs $2,000 of equity. What is easy to borrow costs nothing to borrow. |
+| `docs/htb-locates` | An account at 1x buying power cannot sell short. A stock can turn hard to borrow during the day, and then costs a fee each day. A lender can recall shares, and Alpaca can then close the short. |
+| `docs/idempotency` | "Locates are unavailable in paper trading", so what is hard to borrow cannot be shorted there. |
 | `reference/getaccount-1` | Balances and blocks. The day-trade count and the pattern-day-trader flag are gone. The example of a paper account is numbered `PALPACA_123`. |
 | `reference/getallopenpositions` | `qty_available`: shares no open order reserves. No opening date is given. |
 | `reference/getaccountactivities-2` | Fills and corporate actions in one list, 100 a page, `page_token`. `sell_short` is a side of its own. |
@@ -66,6 +69,23 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 - **One open entry at a time.** The gate measures positions. The simulator fills at
   once; at Alpaca an order can wait, and a second entry would pass the same limits.
 - **No borrowing.** An entry must fit in the account's own cash.
+- **What a short needs is read when it is sent.** Equity, `shorting_enabled` and
+  `multiplier` with the account, and `shortable` and `borrow_status` once more as the
+  last request before the order. A field that is missing refuses the short.
+- **What a short brought in is not cash.** `docs/orders-at-alpaca` values an opening
+  short at its limit price, or 3% over the ask if that is more. The adapter takes 3%
+  over the limit, and takes twice what the account is already short out of its cash:
+  once for what the sale brought in, once as if it had been bought.
+- **A stop can outlive its position**, when Alpaca buys in a recalled short or somebody
+  closes it by hand. It would then open a position. The portfolio and `reconcile` warn,
+  a new entry in that stock is refused, and once nothing is held `cancel_order` and the
+  kill switch take it away.
+- **Only a fill marked `sell_short` opens a short.** A plain sale from flat is a
+  position nobody can explain, and stops entries until the owner has looked.
+- **A stop is moved by Alpaca's own replacement**, never by a cancel and a new order.
+  The reference allows it for the legs of a bracket. Of `oto` orders another page says
+  "order replacement is not supported yet". If Alpaca refuses, the old stop stays and
+  the answer says so. Only the price is sent, so the size cannot change.
 - **Not known is not no.** An order whose answer was lost is looked for and never sent
   again. All but a flatten waits until it is found, or until a reconciliation at least
   two minutes later shows that Alpaca does not hold it.
@@ -93,6 +113,12 @@ owner's `accept-position` then records a reviewed starting point.
 
 The ledger records an action once the position follows from it. If Alpaca takes one
 back, a second record says so and the first no longer counts.
+
+Of a short it is not documented which entry has which sign. Both readings are tried, and
+one counts only when it gives what was held and what Alpaca shows. The buy stop of a
+short is on no list of orders that a split adjusts. After a forward split it can stand
+at its old price, far above the new one, and the warning still counts its shares as
+guarded: look at the stop.
 
 Resting stops: one page says forward splits adjust sell stops and reverse splits cancel
 all good-till-cancelled orders. Another says that orders of a group, which an attached
@@ -132,4 +158,14 @@ gate refuses the stop.
 - That IEX trades often enough in your symbols to pass your freshness limit.
 - Whether a paper account applies splits and name changes, and with which entries.
 - Whether Alpaca takes the follow-up stop the moment the entry reads `canceled`.
+- Whether Alpaca replaces the stop of an `oto` order at all, and what the old and the
+  new one read as in between.
+- For a short: the sign of `qty`, `qty_available`, `cost_basis` and
+  `short_market_value` (the adapter believes only `side`), whether a paper fill is
+  marked `sell_short`, and which of a split's two entries adds shares.
+- Whether a paper account lists `borrow_status` as the live one does, and whether it
+  ever buys in a short. A forced purchase has no documented mark of its own.
+- Whether Alpaca cancels the stop of a short it buys in, and takes a fraction of a share
+  as a cover, which a reverse split can leave.
+- Whether a buy stop of an `oto` short behaves as a sell stop does.
 - Whether a paper fill is anything like a real one. It is not evidence of slippage.
