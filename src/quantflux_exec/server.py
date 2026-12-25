@@ -810,17 +810,20 @@ class Gateway:
         if not gone:
             return ""
         return (
-            f" Cancelled for it, and not brought back: {', '.join(sorted(gone))}. A "
+            f" A cancel was asked for first, of {', '.join(sorted(gone))}. A "
             f"stop among them works no more.{self.finish_entries()}"
             f"{self.without_stop()}"
         )
 
     def _cancelled_for_a_flatten(self) -> set[str]:
-        """Orders this gateway cancelled itself, to make way for a flatten."""
+        """Orders this gateway asked to have cancelled, to make way for a flatten.
+
+        A cancel that was not confirmed in time counts too: it can still go through.
+        """
         return {
             event["payload"]["broker_order_id"]
             for event in self.ledger.events("cancel")
-            if event["payload"].get("proposal_id") and event["payload"]["cancelled"]
+            if event["payload"].get("proposal_id")
         }
 
     def _route(self, final: Report, confirmation_id: str) -> Placement:
@@ -997,8 +1000,11 @@ class Gateway:
             if item.follows != placed.proposal_id or item.broker_order_id is None:
                 continue
             stop = records.get((item.broker, item.broker_order_id))
-            refused = stop is not None and stop.status == "rejected"
-            if not refused and item.broker_order_id not in ours:
+            ended = stop.status if stop is not None else None
+            owed = ended == "rejected" or (
+                ended == "cancelled" and item.broker_order_id in ours
+            )
+            if not owed:
                 return True
         return False
 
@@ -1041,6 +1047,9 @@ class Gateway:
         failed = [check.name for check in report.checks if check.status == "fail"]
         if failed:
             return f" The gate refused its stop: {', '.join(failed)}."
+        # The gate has just read everything again: a sale or a split can have come in.
+        if not self._untouched(placed):
+            return ""
         confirmation_id = self.ledger.append(
             "confirmation",
             {

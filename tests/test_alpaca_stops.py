@@ -941,3 +941,35 @@ def test_only_a_later_name_change_renames():
     )
     assert _name_since("ACME", at - timedelta(days=1), [change]) == "ACMEQ"
     assert _name_since("ACME", at + timedelta(days=1), [change]) == "ACME"
+
+
+def test_a_stop_whose_cancel_for_a_flatten_was_slow_comes_back(paper):
+    paper.fake.part = "4"
+    enter(paper)
+    paper.fake.on_cancel = "wait"
+    placed = place(paper.gateway, paper.regime, flatten("4"))
+    assert "could not be confirmed" in placed.reason
+    paper.fake.on_cancel = "cancel"
+    paper.fake.end(paper.fake.orders[-1], "canceled")  # Alpaca gets to it
+    said = paper.gateway.finish_entries()
+    assert paper.gateway.without_stop() == "", said
+
+
+def test_a_split_that_lands_during_the_look_sends_no_old_stop(paper):
+    unguarded_part(paper)
+    next_day(paper)
+    real = paper.gateway.portfolio
+    looks = []
+
+    def then_split():
+        looks.append(1)
+        if len(looks) > 1:  # the gate's own reading, the last before the stop is sent
+            return real()
+        answer = real()
+        paper.fake.post("SPLIT", "FSPLIT", ("ACME", "-4"), ("ACME", "16"))
+        paper.fake.prices["ACME"] = Decimal(25)
+        return answer
+
+    paper.gateway.portfolio = then_split
+    said = paper.gateway.finish_entries()
+    assert stops(paper) == [], said
