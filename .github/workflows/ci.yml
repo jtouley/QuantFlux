@@ -18,4 +18,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: '3.12'
-      - run: make check
+      # A pull request, or a push to another branch, is compared with its merge base with main. A push to main is its
+      # own merge base, so it is compared with the commit main was at before it; zeros mean there was none.
+      - env:
+          BEFORE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || '' }}
+        run: |
+          if [ -n "${BEFORE//0/}" ]; then export BASE="$BEFORE"; fi
+          make check

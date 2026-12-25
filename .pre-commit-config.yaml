@@ -7,9 +7,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      # Without their flags these two look only during a merge and only at staged files: at nothing, in CI.
       - id: check-merge-conflict
+        args: [--assume-in-merge]
       - id: check-added-large-files
-        args: [--maxkb=500]
+        args: [--maxkb=500, --enforce-all]
       - id: detect-private-key
       - id: check-yaml
       - id: check-toml
