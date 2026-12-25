@@ -10,13 +10,16 @@ from zoneinfo import ZoneInfo
 import duckdb
 import pytest
 import yaml
+from contract_fixtures import table
+from covenant.build.run import latest_build
+from covenant.generate import Resolver, model_sql
 from dataset_fixtures import NONDERIV, OWNER, SUBMISSION, store, tsv, zipped
+from ingest_fixtures import saved
 from pydantic import ValidationError
 
-from quantflux_research import vendor_json
 from quantflux_research.build import build
 from quantflux_research.calendar import sessions
-from quantflux_research.contracts import Contract, load_contracts
+from quantflux_research.project import tables
 from quantflux_research.query import (
     Measure,
     _measure,
@@ -24,13 +27,13 @@ from quantflux_research.query import (
     run_metric,
 )
 from quantflux_research.registry import load_catalog
-from quantflux_research.transform_gen import Resolver, model_sql
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 NEW_YORK = ZoneInfo("America/New_York")
 DAYS = sessions(date(2026, 3, 2), date(2026, 7, 31))[:80]
 EVENTS = 35  # officer buys, one per symbol E00..E34: enough for a cell
 SMALL = 29  # director buys on F00..F28: too few, so left out
+LATE = 30  # ten percent owner buys on F00..F29, filed too late for a 63-bar outcome
 JUMP = [0.05 + 0.01 * (i % 5) for i in range(EVENTS)]
 
 
@@ -54,10 +57,13 @@ def _props(document: dict) -> list[dict]:
             lambda d: d["customProperties"][4]["value"].pop("reviewed"),
             "reviewed date",
         ),
-        (lambda d: d["customProperties"][2].update(value=[]), "a mart with a grain"),
+        (
+            lambda d: d["customProperties"][2].update(value=[]),
+            "a served table with a grain",
+        ),
         (
             lambda d: _props(d)[5]["customProperties"].clear(),
-            "every value of derived output is an aggregate",
+            "may be a single row's",
         ),
         (
             lambda d: _props(d)[5].update(
@@ -75,28 +81,26 @@ def _props(document: dict) -> list[dict]:
 )
 def test_derived_output_is_checked(change, message: str) -> None:
     document = _mart()
-    Contract.model_validate(document)
+    table(document)
     broken = copy.deepcopy(document)
     change(broken)
-    with pytest.raises(ValidationError, match=message):
-        Contract.model_validate(broken)
+    with pytest.raises(ValueError, match=message):
+        table(broken)
 
 
 def test_asof_join_is_checked() -> None:
     path = CHECKOUT / "contracts" / "models" / "int_insider_event_outcomes.odcs.yaml"
     document = yaml.safe_load(path.read_text())
-    contracts = dict(load_contracts(CHECKOUT / "contracts"))
-    assert "asof left join" in model_sql(
-        Contract.model_validate(document), Resolver(contracts)
-    )
+    contracts = tables()
+    assert "asof left join" in model_sql(table(document), Resolver(contracts))
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"].pop("key")
-    with pytest.raises(ValidationError, match="asofJoin names"):
-        Contract.model_validate(broken)
+    with pytest.raises(ValueError, match="asofJoin names"):
+        table(broken)
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"]["after"] = "no_such_column"
     with pytest.raises(ValueError, match="no column no_such_column"):
-        model_sql(Contract.model_validate(broken), Resolver(contracts))
+        model_sql(table(broken), Resolver(contracts))
 
 
 def test_licence_stops_at_derived_output(monkeypatch) -> None:
@@ -175,17 +179,17 @@ def _bars(lake: Path) -> None:
         ]
         page = json.dumps({"adjusted": False, "results": results}).encode()
         url = f"https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}"
-        vendor_json.save(
-            lake, source, day.isoformat(), [(url, page, NOW)], len(results)
-        )
+        saved(lake, source, day.isoformat(), [(url, page, NOW)], len(results))
 
 
 def _filings(lake: Path) -> None:
-    filed = DAYS[3].strftime("%d-%b-%Y").upper()
     subs, owners, lines = [], [], []
     plan = [(f"E{i:02}", "Officer", 100_000) for i in range(EVENTS)]
     plan += [(f"F{i:02}", "Director", 1_000) for i in range(SMALL)]
+    plan += [(f"F{i:02}", "TenPercentOwner", 1_000) for i in range(LATE)]
     for n, (symbol, role, shares) in enumerate(plan):
+        day = DAYS[30 if role == "TenPercentOwner" else 3]
+        filed = day.strftime("%d-%b-%Y").upper()
         accession = f"0000000009-26-{n:06}"
         subs.append([accession, filed, filed, "4", f"{n:010}", "Co", symbol, "0"])
         owners.append([accession, f"{9000 + n:010}", "Owner", role, "Title"])
@@ -221,7 +225,8 @@ def test_event_returns_pool_only_large_cells(lake: Path) -> None:
     )
     assert result.columns[:3] == ["owner_role", "events", "mean_abn_5"]
     rows = [line.split(",") for line in result.csv.splitlines()[1:]]
-    # 29 director buys make too small a cell: they are not in the mart at all.
+    # 29 director buys make too small a cell: they are not in the mart at all. Nor
+    # are the 30 late ones, whose 63 bars have not all traded.
     assert [r[0] for r in rows] == ["officer"]
     officer = dict(zip(result.columns, rows[0], strict=True))
     assert int(officer["events"]) == EVENTS
@@ -235,6 +240,27 @@ def test_event_returns_pool_only_large_cells(lake: Path) -> None:
             statistics.stdev(JUMP) / EVENTS**0.5
         )
     assert result.provenance.model == "fct_insider_event_returns"
+
+
+def test_no_abnormal_return_without_a_forward_return(lake: Path) -> None:
+    built = latest_build(lake)
+    assert built is not None
+    horizons = (5, 21, 63)
+    counts = ", ".join(
+        f"count(*) FILTER (WHERE r.ret_{n} IS NULL), "
+        f"count(*) FILTER (WHERE (a.abn_{n} IS NULL) <> (r.ret_{n} IS NULL))"
+        for n in horizons
+    )
+    with duckdb.connect(str(built[1]), read_only=True) as connection:
+        got = connection.execute(
+            f"SELECT {counts} FROM intermediate.int_abnormal_returns AS a "  # noqa: S608
+            "JOIN intermediate.int_forward_returns AS r USING (symbol, day)"
+        ).fetchone()
+    assert got is not None
+    # Every symbol's last 6, 22 and 64 bars have no outcome yet.
+    symbols = EVENTS + 40
+    assert got[0::2] == tuple(symbols * (n + 1) for n in horizons)
+    assert got[1::2] == (0, 0, 0)
 
 
 def test_outcomes_wait_until_known(lake: Path) -> None:

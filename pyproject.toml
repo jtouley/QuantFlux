@@ -7,28 +7,22 @@ name = "quantflux-research"
 version = "0.1.0"
 description = "Market research over reviewed sources and a gated order gateway"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.13,<3.14"
+# dbt, DuckDB, pyarrow, pydantic, httpx and PyYAML come at the versions covenant holds for every repository.
 dependencies = [
-    "dbt-core>=1.10,<2",
-    "dbt-duckdb>=1.9,<2",
-    "duckdb>=1.2,<2",
-    "httpx>=0.28,<1",
-    "jsonschema>=4.23,<5",
     "mcp>=1.26,<2",
-    "pyarrow>=23.0.1,<28",
-    "pydantic>=2.11,<3",
-    "PyYAML>=6.0.2,<7",
+    "odcs-covenant",
 ]
 
 [project.optional-dependencies]
-backup = ["huggingface-hub>=1,<2"]
+backup = ["odcs-covenant[huggingface]"]
 
 [project.scripts]
 quantflux-research = "quantflux_research.server:main"
-quantflux-contracts = "quantflux_research.transform_gen:main"
+quantflux-contracts = "quantflux_research.generate:main"
 quantflux-status = "quantflux_research.status:main"
 quantflux-build = "quantflux_research.build:main"
-quantflux-contract-versions = "quantflux_research.contract_check:main"
+quantflux-contract-versions = "quantflux_research.generate:versions_main"
 quantflux-backtest = "quantflux_research.backtest:main"
 quantflux-evaluate = "quantflux_research.evaluate:main"
 quantflux-looks = "quantflux_research.looks:main"
@@ -40,7 +34,8 @@ quantflux-exec = "quantflux_exec.server:main"
 quantflux-exec-admin = "quantflux_exec.admin:main"
 
 [dependency-groups]
-dev = ["complexipy==9.0.0", "huggingface-hub>=1,<2", "pre-commit>=4,<5", "pytest>=8,<10", "pytest-deadfixtures==4.0.1", "pytest-cov>=6,<8", "pytest-xdist>=3,<4", "ruff>=0.11,<1"]
+# The tools too: covenant[dev] holds one version of each.
+dev = ["odcs-covenant[dev,huggingface]"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/quantflux_research", "src/quantflux_exec"]
@@ -53,7 +48,7 @@ packages = ["src/quantflux_research", "src/quantflux_exec"]
 "calendars" = "quantflux_research/calendars"
 "transform" = "quantflux_research/transform"
 "products" = "quantflux_research/products"
-"standards" = "quantflux_research/standards"
+"covenant.yaml" = "quantflux_research/covenant.yaml"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -64,10 +59,50 @@ testpaths = ["tests"]
 source_pkgs = ["quantflux_research", "quantflux_exec"]
 branch = true
 
-# The sprawl gate (covenant lint; Makefile). Today's findings are in .sprawl-baseline.json, which only shrinks.
+# The gates are covenant's (`covenant lint`, run by the covenant-lint hook); what they look at here:
+[tool.complexipy]
+paths = ["."]
+exclude = [".venv/**", ".claude/skills/**"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["yaml"]
+ignore_missing_imports = true
+
+# Written before there was a type gate on main, and left as they are by the move to it. Take a module off this list to
+# have it checked; put none on it.
+[[tool.mypy.overrides]]
+module = [
+    "quantflux_exec.admin",
+    "quantflux_exec.alpaca",
+    "quantflux_exec.alpaca_lots",
+    "quantflux_exec.alpaca_options",
+    "quantflux_exec.broker",
+    "quantflux_exec.daybook",
+    "quantflux_exec.daybroker",
+    "quantflux_exec.evidence",
+    "quantflux_exec.gate",
+    "quantflux_exec.history",
+    "quantflux_exec.models",
+    "quantflux_exec.options",
+    "quantflux_exec.reconcile",
+    "quantflux_exec.server",
+    "quantflux_research.daybars",
+    "quantflux_research.dayrun",
+    "quantflux_research.decide",
+    "quantflux_research.evaluate",
+    "quantflux_research.loop",
+    "quantflux_research.server",
+    "quantflux_research.shorting",
+]
+ignore_errors = true
+
 [tool.check_sprawl]
-# Its fourth, dead-fixtures, imports this package, so `make dead-fixtures` runs it in our own environment.
-checks = ["test-imports", "fixture-dupes", "dead-code"]
 # Not "variable" or "attribute": here those are pydantic and dataclass fields, which a library reads.
 dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
 
@@ -75,16 +110,9 @@ dead_code_kinds = ["function", "method", "class", "property", "import", "unreach
 paths = ["src", "tests"]
 min_confidence = 60
 ignore_decorators = ["@pytest.fixture", "@*validator", "@*serializer", "@server.tool"]
-# Called by name: pytest's hooks, dbt-duckdb's plugin, http.server's log and the draft of a contract, run by hand.
-ignore_names = ["pytest_*", "Plugin", "initialize", "configure_connection", "log_message", "scaffold_from_csvw"]
-
-# Cognitive complexity gate (complexipy; the complexipy hook in .pre-commit-config.yaml). No function a change adds
-# may score over the limit, and no function it edits may score higher than at the merge base when it is over the
-# limit. Functions it leaves alone are not scored; a moved file or a renamed function counts as new.
-[tool.complexipy]
-paths = ["."]
-max-complexity-allowed = 15
-exclude = [".venv/**", ".claude/skills/**"]
+# Called by name: pytest's hooks, http.server's log, and a remote store's methods, which covenant calls
+# (tests/test_backup.py has a made-up one).
+ignore_names = ["pytest_*", "log_message", "commit", "create_private", "owner"]
 
 # .claude/skills holds files copied unchanged from jtouley/odcs-skills.
 [tool.ruff]
@@ -92,8 +120,8 @@ extend-exclude = [".claude/skills"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "S"]
-# S608: writing SQL from contracts and the semantic layer is what this package does; sql_guard parses what a contract
-# gives, names are quoted and a caller's values are bound. SIM905: a long list of words reads better as text.
+# S608: writing SQL from the semantic layer is what this package does; covenant's guard parses what a contract gives, names
+# are quoted and a caller's values are bound. SIM905: a long list of words reads better as text.
 ignore = ["S608", "SIM905"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -102,10 +130,32 @@ ignore = ["S608", "SIM905"]
 # Seeded resampling for the intervals. Never in quantflux_exec.
 "src/quantflux_research/**" = ["S311"]
 
+[tool.uv.sources]
+odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+
 [tool.uv]
+required-version = ">=0.11.32"
 # dbt-core pulls in this compiled preview parser; dbt never uses it unless asked to, and it is one more binary to trust.
 # As in health-data-registry.
 exclude-dependencies = ["dbt-core-experimental-parser"]
+# What builds covenant and actionlint-py, which come without a wheel: uv.lock would leave it at the
+# newest of the day. Take these from covenant's own pyproject.toml when it changes them.
+build-constraint-dependencies = [
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "hatchling==1.33.0",
+    "idna==3.22",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "requests==2.34.2",
+    "semver==3.2.2",
+    "setuptools==84.2.1",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+    "urllib3==2.8.1",
+    "wheel==0.48.0",
+]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "README.md" },
@@ -117,5 +167,5 @@ cache-keys = [
     { file = "calendars/*.yaml" },
     { file = "transform/**/*" },
     { file = "products/*.yaml" },
-    { file = "standards/*.json" },
+    { file = "covenant.yaml" },
 ]

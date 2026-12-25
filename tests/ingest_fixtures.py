@@ -2,17 +2,18 @@
 
 import hashlib
 import json
-from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from covenant.lake import fetch
+from covenant.lake.accept import save_load
+from covenant.lake.store import Load, RawFetch
 
-from quantflux_research import checkpoint, fetch
+from quantflux_research.project import context
 from quantflux_research.registry import Source
-from quantflux_research.store import RawFetch, write_raw
 
 AGENT = "QuantFlux qa@example.com"
 SEC_ENV = {"QUANTFLUX_SEC_USER_AGENT": AGENT}
@@ -23,44 +24,6 @@ def no_pause(patch: pytest.MonkeyPatch) -> None:
     """No pacing and no 429 pause: the tests answer from memory."""
     patch.setattr(fetch, "_wait", lambda source, started: None)
     patch.setattr(fetch, "RATE_LIMIT_PAUSE", 0.0)
-
-
-def response(url: str) -> RawFetch:
-    body = url.encode()
-    digest = hashlib.sha256(body).hexdigest()
-    return RawFetch(url, body, digest, datetime(2026, 1, 1, tzinfo=UTC))
-
-
-class Recording:
-    """A getter that notes each address it answers, with `answer`'s response.
-    Given an `error`, it raises it once, in place of answering after `after`
-    responses."""
-
-    def __init__(
-        self,
-        answer: Callable[[str], RawFetch] = response,
-        *,
-        error: BaseException | None = None,
-        after: int = 0,
-    ) -> None:
-        self.answer, self.error, self.after = answer, error, after
-        self.urls: list[str] = []
-
-    def __call__(self, url: str) -> RawFetch:
-        if self.error is not None and len(self.urls) == self.after:
-            error, self.error = self.error, None
-            raise error
-        self.urls.append(url)
-        return self.answer(url)
-
-
-def crawl(
-    lake: Path, config: str = "a", scope: str = "latest", **over: Any
-) -> checkpoint.Crawl:
-    def keep(fetched: RawFetch) -> None:
-        write_raw(lake, fetched)
-
-    return checkpoint.Crawl(lake, "one", scope, config, keep, **over)
 
 
 def answer(pages: dict[str, bytes], request: httpx.Request) -> httpx.Response:
@@ -103,3 +66,18 @@ def landing_docs(lake: Path, source: Source) -> list[dict[str, Any]]:
 
 def manifests(lake: Path, source: Source) -> list[Path]:
     return sorted((lake / "manifests" / source.id).glob("*.json"))
+
+
+def saved(
+    lake: Path,
+    source: Source,
+    period: str,
+    pages: list[tuple[str, bytes, datetime]],
+    records: int,
+) -> Load:
+    """A load of these pages, written as if it had passed its checks."""
+    fetches = [
+        RawFetch(url, body, hashlib.sha256(body).hexdigest(), when)
+        for url, body, when in pages
+    ]
+    return save_load(context(source, lake), period, fetches, records=records)

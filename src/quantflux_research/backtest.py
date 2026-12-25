@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
+from covenant.lake.store import publish
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from quantflux_research.features import (
@@ -56,8 +57,8 @@ from quantflux_research.features import (
     check_known,
 )
 from quantflux_research.looks import counted, overlapping
+from quantflux_research.project import lake_root
 from quantflux_research.shorting import shorting
-from quantflux_research.store import lake_root, publish
 from quantflux_research.trading_costs import LEVELS, Level, trading_costs
 
 TRADING_DAYS = 252
@@ -496,7 +497,8 @@ def signed_targets(
     ranked = _ranking(bars, universe, signal, context, known_cost_only=True)
 
     def decide(day: date) -> dict[str, float]:
-        names, targets = ranked(day), {}
+        names = ranked(day)
+        targets: dict[str, float] = {}
         legs = [(signal.select, signal.count, signal.long_share)]
         legs += [(leg.select, leg.count, -leg.share) for leg in signal.short]
         for select, count, share in legs:
@@ -882,6 +884,8 @@ class Backtester:
         bars: Bars,
         rival: "Backtester | None" = None,
     ) -> None:
+        self.strategy = strategy
+        self.research = strategy.research
         self.rival = rival
         if rival is not None and len(rival.research.variants()) > 1:
             raise ValueError(
@@ -889,9 +893,7 @@ class Backtester:
                 "fixed rule, never with the best of several picked on the same days"
             )
         self.lake = lake
-        self.strategy = strategy
         self.sha = strategy_sha256
-        self.research = strategy.research
         self.bars = bars
         self.context = FeatureContext(bars=bars, lake=lake)
         self.eval = lake / "eval"
@@ -1137,8 +1139,8 @@ class Backtester:
                 f"{outside} of the trials counted were run outside these tools on "
                 "overlapping dates (quantflux-looks)"
             )
-        own = len(dated | undated) + self.research.trials_before
-        return own + outside, notes
+        here = len(dated | undated) + self.research.trials_before
+        return here + outside, notes
 
     def _refuse_spent(self, window: Window) -> None:
         """Refuse a sealed window any strategy has scored on a shared symbol.
@@ -1443,7 +1445,7 @@ def load_bars(lake: Path, symbols: set[str]) -> Bars:
     That mart's contract must give symbol, day, an adjusted close, the traded close
     and the trailing dollar volume.
     """
-    from quantflux_research.build import latest_build
+    from covenant.build.run import latest_build
 
     found = latest_build(lake)
     if found is None:

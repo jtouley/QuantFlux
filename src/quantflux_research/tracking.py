@@ -58,6 +58,7 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
+from covenant.build.run import latest_build
 
 from quantflux_exec.evidence import Evidence, new_york_day
 from quantflux_research.backtest import (
@@ -73,7 +74,6 @@ from quantflux_research.backtest import (
     load_bars,
     resample,
 )
-from quantflux_research.build import latest_build
 from quantflux_research.calendar import sessions
 from quantflux_research.features import Bars
 from quantflux_research.held import Facts, held_returns

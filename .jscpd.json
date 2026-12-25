@@ -1,9 +1,9 @@
 {
-  "path": ["src", "tests"],
+  "path": ["."],
   "format": ["python"],
   "minTokens": 40,
   "minLines": 5,
-  "ignore": ["**/fixtures/**", "**/__pycache__/**"],
+  "ignore": ["**/.venv/**", "**/.claude/skills/**", "**/transform/target/**", "**/__pycache__/**"],
   "reporters": ["console"],
   "silent": false
 }

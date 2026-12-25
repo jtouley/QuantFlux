@@ -13,18 +13,21 @@ on:
   push:
     branches: [main]
 
-permissions: read-all
+permissions: {}
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analysis:
     name: Scorecard analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
-      # Upload the SARIF results to the repository's code-scanning dashboard.
-      security-events: write
-      # OIDC token that publish_results uses to prove where the results came from.
-      id-token: write
+      security-events: write # upload the results to the code-scanning dashboard
+      id-token: write # publish_results proves with it where the results came from
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +40,7 @@ jobs:
           results_file: results.sarif
           results_format: sarif
           publish_results: true
+          fail_on_publish_error: true # else a refusal is only a warning, and the score goes stale unseen
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

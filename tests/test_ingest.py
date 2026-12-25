@@ -7,11 +7,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from covenant.lake.sources import Asked, adapter_type
+from covenant.lake.store import newest_per_period
 from dataset_fixtures import form345
 from ingest_fixtures import AGENT, landing_docs, manifests, no_pause, respond
 
-from quantflux_research import ingest, vendor_json
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research import ingest
+from quantflux_research.project import context
+from quantflux_research.registry import Source, load_catalog
 
 INDEX = (
     b'<a href="/files/structureddata/data/insider/2026q3_form345.zip">x</a>'
@@ -27,10 +30,14 @@ def unpaced(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run(
-    patch: pytest.MonkeyPatch, lake: Path, client: httpx.Client, *argv: str
+    patch: pytest.MonkeyPatch,
+    lake: Path,
+    client: httpx.Client,
+    *argv: str,
+    agent: str = AGENT,
 ) -> None:
     patch.setenv("QUANTFLUX_LAKE", str(lake))
-    patch.setenv("QUANTFLUX_SEC_USER_AGENT", AGENT)
+    patch.setenv("QUANTFLUX_SEC_USER_AGENT", agent)
     patch.setattr(sys, "argv", ["quantflux-ingest", *argv])
     # A client per run, as the command makes one; only ingest sees the stand-in.
     transport = client._transport
@@ -43,7 +50,7 @@ def run(
 
 
 def periods(lake: Path, source_id: str) -> dict[str, int]:
-    files = vendor_json.newest_per_period(lake, source_id)
+    files = newest_per_period(lake, source_id)
     return {entry.period: entry.records for entry in files}
 
 
@@ -128,6 +135,25 @@ def test_a_missing_file_stops_only_itself_but_a_refused_key_stops_the_run(
     with pytest.raises(SystemExit):
         run(monkeypatch, tmp_path / "b", client, daily, *days, "2026-03-06")
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("source_id", ["massive-splits", "sec-form13f"])
+def test_a_run_without_its_secret_fails(
+    source_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub gives a job an empty text for a secret nobody has set."""
+
+    def publisher(request: httpx.Request) -> httpx.Response:
+        assert "authorization" not in request.headers
+        return httpx.Response(401)
+
+    monkeypatch.setenv("QUANTFLUX_MASSIVE_API_KEY", "")
+    client = httpx.Client(transport=httpx.MockTransport(publisher))
+    asked = ["--new"] if source_id.startswith("sec-") else []
+    with pytest.raises(SystemExit) as stopped:
+        run(monkeypatch, tmp_path, client, source_id, *asked, agent="")
+    assert stopped.value.code
+    assert not manifests(tmp_path, source(source_id))
 
 
 def test_the_command_sets_a_file_aside_and_takes_it_back(
@@ -223,25 +249,21 @@ def test_a_run_that_cannot_start_says_why_and_asks_nothing(
     assert seen == []
 
 
+def _jobs(lake: Path, *arguments: str) -> list[dict[str, str]]:
+    """The loads a command line asks for."""
+    args = ingest._parser().parse_args(arguments)
+    source = load_catalog()[args.source]
+    asked = Asked(tuple(args.items), args.start, args.end, args.since)
+    return adapter_type(source).jobs(context(source, lake), asked)
+
+
 def test_the_catalog_says_what_each_source_s_jobs_are(tmp_path: Path) -> None:
-    catalog = load_catalog()
-    asked = ingest._parser().parse_args(
-        ["alpaca-stocks-daily", "syna", "--end", "2026-03-06"]
-    )
-    jobs = adapter_type(catalog[asked.source]).jobs(
-        catalog[asked.source], tmp_path, asked
-    )
+    jobs = _jobs(tmp_path, "alpaca-stocks-daily", "syna", "--end", "2026-03-06")
     assert [(job["symbol"], job["adjustment"]) for job in jobs] == [
         ("SYNA", "raw"),
         ("SYNA", "all"),
     ]
     assert {job["start"] for job in jobs} == {"2016-01-01"}  # the catalog's `since`
-    asked = ingest._parser().parse_args(["massive-dividends", "--since", "2026-11-15"])
-    months = adapter_type(catalog[asked.source]).jobs(
-        catalog[asked.source], tmp_path, asked
-    )
+    months = _jobs(tmp_path, "massive-dividends", "--since", "2026-11-15")
     assert months[0] == {"period": "2026-11"} and len(months) >= 4
-    asked = ingest._parser().parse_args(["massive-splits"])
-    assert adapter_type(catalog[asked.source]).jobs(
-        catalog[asked.source], tmp_path, asked
-    ) == [{"period": "snapshot"}]
+    assert _jobs(tmp_path, "massive-splits") == [{"period": "snapshot"}]

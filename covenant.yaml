@@ -1,0 +1,85 @@
+# How this repository uses covenant (https://github.com/jtouley/covenant), the library that ingests,
+# generates, checks, builds and serves from the contracts. What is left out takes covenant's default.
+version: 1
+name: quantflux
+contracts: [contracts/*.odcs.yaml, contracts/models/*.odcs.yaml]
+products: products
+catalog: catalog
+lake_env: QUANTFLUX_LAKE
+
+# The fields every source here declares, and the adapter types that are ours.
+source_model: quantflux_research.registry:Source
+adapters:
+  - quantflux_research.vendor_json
+  - quantflux_research.sec
+  - quantflux_research.sec_datasets
+  - quantflux_research.fred
+uncontracted_sources:
+  alpaca-stocks-daily: "a second price feed, kept to compare with the first; no model reads it yet"
+
+layers:
+  intermediate: {dir: intermediate, schema: intermediate, prefix: int_}
+  marts: {dir: marts, schema: marts, prefix: fct_}
+layer_exceptions:
+  int_13f_change_lines: "reads the mart fct_13f_holdings, where the holdings are judged; the change of CUSIP needs them so"
+  int_forward_returns: "reads the mart fct_daily_bars, not int_daily_bars, which it could"
+  int_insider_events: "reads the mart fct_insider_transactions; its columns belong in an int_ model"
+
+# calendars/nyse.yaml, which quantflux-contracts writes into the dbt project as a seed.
+references:
+  calendar: {model: nyse_sessions, schema: calendar, columns: {day: DATE}}
+
+one_table_per_contract: true
+required:
+  contract: [description.purpose, description.usage, description.limitations, status]
+  table: [description, dataGranularityDescription, physicalName]
+  rule: [description, dimension, severity]
+  raw_column: [sourceField]
+
+ingest:
+  crawl:
+    time_limit_s: 18000       # stop cleanly, and go on from the checkpoint next run
+    retry_waits_s: [300, 900] # a failed request: try the same load again after each wait
+    resume_within_s: 3600     # an older checkpoint is stale: the load starts again
+  # A load with fewer than this share of the rows the accepted copy of the same period holds is refused: a publisher's
+  # list grows, so half of it missing is a cut answer. `--reparse <source> <load> --accept-drop WHY` takes it anyway.
+  row_drop_refuse_fraction: 0.5
+  # Every result names the publisher's address its data came from (CLAUDE.md, rule 3), so nobody loads a file by hand.
+  by_hand: refuse
+
+build:
+  # Refuses a calendar seed that differs from calendars/ too, so `covenant build` leaves building to it.
+  command: quantflux-build
+  # A mart that loses more than this share of the rows it had waits for the owner.
+  shrink_limit: 0.01
+  # A 13F mart of 116 million lines took over 12 GB without this and was killed; with it the build spills to disk.
+  memory_limit: 6GB
+  # The metrics' meaning and the sessions decide what a build is, as the contracts do.
+  pinned: [semantic, calendars]
+
+# Where quantflux-backup keeps the lake: private Hugging Face datasets in the token owner's own account. A source's
+# files go to the one dataset that lists it. A source listed nowhere stays on this machine, and quantflux-backup says
+# so; add it here only once its terms allow a private copy.
+remote:
+  store: huggingface
+  datasets:
+    quantflux-lake-sec:
+      sources: [sec-form13f, sec-insider-transactions, sec-fails-to-deliver]
+    quantflux-lake-massive:
+      # Massive's terms: private, never shared, deleted within 30 days of the licence ending.
+      sources: [massive-dividends, massive-splits, massive-stocks-daily]
+    quantflux-lake-regime:
+      # The OFR's own work, free of copyright. Kept because the OFR corrects past values and offers no older file.
+      sources: [ofr-fsi]
+    quantflux-lake-records:
+      # What cannot be fetched or built again: the trials and looks counted against each test, the sealed scores, and
+      # which build was served when. Account records (the order ledger) are never backed up here.
+      files: ["eval/**/*", "builds/serving_log.jsonl"]
+    quantflux-lake-loop-owner:
+      # The daily loop's settings, limits and strategies: the owner's alone, and written by the owner alone. The job
+      # that runs the loop only reads them.
+      files: ["loop/owner/**/*"]
+    quantflux-lake-loop:
+      # What the loop did: a simulated account for each strategy, with no broker's data. Its records hold the prices each
+      # session was settled at, so Massive's terms hold here too: private, and deleted within 30 days of the licence ending.
+      fixed: ["loop/accounts/**/*.json", "loop/results/*.json", "loop/evenings/*.json"]

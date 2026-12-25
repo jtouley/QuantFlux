@@ -1,20 +1,20 @@
 """Staging reads what fits its type and lists what does not. Synthetic values only."""
 
-import copy
 from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
 import pytest
-import yaml
+from contract_fixtures import CONTRACTS, column, document, table
+from covenant.build.run import BuildFailed, latest_build
+from covenant.contracts import Table
+from covenant.quality import checks
+from covenant.staging import problem_select, typed
 from price_fixtures import DAYS, NOW, bar, price_lake, save_day
 
-from quantflux_research.build import BuildFailed, build, latest_build
-from quantflux_research.contracts import Contract, Property
-from quantflux_research.quality import checks
-from quantflux_research.staging import problem_select, typed
+from quantflux_research.build import build
+from quantflux_research.project import tables
 
-CHECKOUT = Path(__file__).resolve().parents[1]
 LOGICAL = {
     "VARCHAR": "string",
     "DATE": "date",
@@ -38,7 +38,7 @@ def _property(kind: str, name: str = "x", required: bool = False, **custom) -> d
 
 
 def _read(kind: str, values: list[str | None], **custom) -> list:
-    prop = Property.model_validate(_property(kind, **custom))
+    prop = column(_property(kind, **custom))
     with duckdb.connect() as connection:
         connection.execute("CREATE TABLE src (x VARCHAR)")
         connection.executemany("INSERT INTO src VALUES (?)", [[v] for v in values])
@@ -80,7 +80,7 @@ def test_without_a_format_only_iso_dates_read() -> None:
 )
 def test_a_date_format_is_a_plain_layout_on_a_date_column(kind, layout) -> None:
     with pytest.raises(ValueError, match="dateFormat"):
-        Property.model_validate(_property(kind, dateFormat=layout))
+        column(_property(kind, dateFormat=layout))
 
 
 def test_numbers_are_plain_and_never_rounded() -> None:
@@ -117,19 +117,18 @@ def test_an_unknown_flag_is_left_empty() -> None:
 # The list of unreadable values ---------------------------------------------------
 
 
-def _contract(**tolerated) -> Contract:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    table = document["schema"][0]
-    table["quality"] = []
-    table["properties"] = [
+def _contract(**tolerated) -> Table:
+    changed = document("massive_splits")
+    listed = changed["schema"][0]
+    listed["quality"] = []
+    listed["properties"] = [
         _property("VARCHAR", "id", required=True) | {"primaryKey": True},
         _property("DOUBLE", "price", required=True),
         _property("BIGINT", "trades", **tolerated),
         _property("VARCHAR", "note"),
     ]
-    table["properties"][0]["primaryKeyPosition"] = 1
-    return Contract.model_validate(document)
+    listed["properties"][0]["primaryKeyPosition"] = 1
+    return table(changed)
 
 
 ROWS = [
@@ -140,7 +139,7 @@ ROWS = [
 ]
 
 
-def _problems(contract: Contract, tolerated: bool = False) -> list[tuple]:
+def _problems(contract: Table, tolerated: bool = False) -> list[tuple]:
     listing = problem_select(contract, tolerated)
     with duckdb.connect() as connection:
         connection.execute("CREATE SCHEMA raw")
@@ -155,14 +154,13 @@ def _problems(contract: Contract, tolerated: bool = False) -> list[tuple]:
 
 
 def test_each_unreadable_value_is_listed_with_its_reason_and_file() -> None:
-    needed = (
-        "a value is always expected here, and the publisher sent none that can be read"
-    )
+    needed = "a value is always expected here, and the publisher sent none"
+    number = f"{needed} that is a number"
     whole = "the publisher sent something here that isn't a whole number"
     assert _problems(_contract()) == [
         ("id", needed, "", "sha", "p1"),
-        ("price", needed, "", "sha", "p1"),
-        ("price", needed, "ten", "sha", "p1"),
+        ("price", number, "", "sha", "p1"),
+        ("price", number, "ten", "sha", "p1"),
         ("trades", whole, "1.5", "sha", "p1"),
     ]
 
@@ -171,7 +169,7 @@ def test_a_written_reason_turns_one_column_into_a_warning() -> None:
     contract = _contract(tolerateUnreadable="The vendor sends 1.5 for a half lot.")
     assert [row[0] for row in _problems(contract, tolerated=True)] == ["trades"]
     assert {row[0] for row in _problems(contract)} == {"id", "price"}
-    found = {c.name: c.severity for c in checks(contract) if c.listing}
+    found = {c.name: c.severity for c in checks(contract, tables()) if c.listing}
     assert found == {"values_are_read": "error", "values_are_read_tolerated": "warning"}
 
 
@@ -181,23 +179,22 @@ def test_a_tolerated_column_needs_a_reason(reason) -> None:
         _contract(tolerateUnreadable=reason)
     prop = _property("DOUBLE", required=True, tolerateUnreadable="Because.")
     with pytest.raises(ValueError, match="written reason"):
-        Property.model_validate(prop)
+        column(prop)
 
 
 def test_no_shipped_column_tolerates_unreadable_values() -> None:
-    for path in (CHECKOUT / "contracts").rglob("*.odcs.yaml"):
+    for path in CONTRACTS.rglob("*.odcs.yaml"):
         assert "tolerateUnreadable" not in path.read_text()
 
 
 def test_only_raw_columns_can_be_unreadable() -> None:
-    path = CHECKOUT / "contracts" / "models" / "fct_daily_bars.odcs.yaml"
-    document = copy.deepcopy(yaml.safe_load(path.read_text()))
-    prop = next(p for p in document["schema"][0]["properties"] if not p.get("required"))
+    changed = document("fct_daily_bars")
+    prop = next(p for p in changed["schema"][0]["properties"] if not p.get("required"))
     prop.setdefault("customProperties", []).append(
         {"property": "tolerateUnreadable", "value": "No."}
     )
-    with pytest.raises(ValueError, match="unreadable"):
-        Contract.model_validate(document)
+    with pytest.raises(ValueError, match="tolerateUnreadable reads raw text"):
+        table(changed)
 
 
 # A build ---------------------------------------------------------------------
@@ -212,6 +209,7 @@ def test_one_unreadable_price_holds_the_build_and_is_named(tmp_path: Path) -> No
         build(tmp_path, NOW)
     message = str(held.value)
     assert "massive_daily_bars.values_are_read" in message
-    assert "close: 1 value(s), such as 'n/a', first in 2026-04-06" in message
+    # Massive's terms: private. A log may be public, so it holds no value of theirs.
+    assert "close: 1 value(s), first in 2026-04-06" in message and "n/a" not in message
     found = latest_build(tmp_path)
     assert found is not None and found[0].build_id == first.build_id

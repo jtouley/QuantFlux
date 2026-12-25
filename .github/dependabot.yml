@@ -16,7 +16,8 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
 
-  # Python: pyproject.toml + uv.lock (the uv ecosystem updates the lock file too).
+  # Python: pyproject.toml + uv.lock (the uv ecosystem updates the lock file too). covenant chooses the versions of dbt,
+  # DuckDB, Python and the tools for every repository on it, so this moves the rest, and covenant itself.
   - package-ecosystem: "uv"
     directory: "/"
     schedule:

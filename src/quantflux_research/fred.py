@@ -8,30 +8,19 @@ request URL without it.
 
 import json
 import re
-from collections.abc import Mapping
 from datetime import UTC, date
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any
 
-from pydantic import Field, HttpUrl
-
-from quantflux_research.registry import (
-    AdapterType,
-    Get,
-    Request,
-    Scope,
-    Source,
-    Strict,
-    register,
-)
-from quantflux_research.store import (
-    VERSION_PATTERN,
+from covenant.lake.sources import AdapterType, Context, Get, Request, Scope, register
+from covenant.lake.store import (
+    Accepted,
     RawFetch,
-    RawPayload,
     new_version,
     save_manifest,
 )
+from covenant.project import Strict
+from pydantic import Field, HttpUrl
 
 _KEY = re.compile(r"^[a-z0-9]{32}$")
 
@@ -40,39 +29,36 @@ class FredConfig(Strict):
     series_id: str = Field(pattern=r"^[A-Z0-9]{1,32}$")
 
 
-class SeriesSnapshot(RawPayload):
+class SeriesSnapshot(Accepted):
     series_id: str = Field(pattern=r"^[A-Z0-9]{1,32}$")
-    dataset_version: str = Field(pattern=VERSION_PATTERN)
 
 
-def _request(source: Source, env: Mapping[str, str]) -> Request:
-    key = env.get("QUANTFLUX_FRED_API_KEY", "")
+def _request(context: Context) -> Request:
+    key = context.env.get("QUANTFLUX_FRED_API_KEY", "")
     if not _KEY.fullmatch(key):
         raise ValueError("Set QUANTFLUX_FRED_API_KEY to a 32-character FRED API key")
     return Request(headers={"Accept-Encoding": "identity"}, secret={"api_key": key})
 
 
-def _jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+def _jobs(_context: Context, _asked: Any) -> list[Scope]:
     return [{}]
 
 
-def _pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
-    return [get(source.endpoint_template)]
+def _pages(context: Context, _scope: Scope, get: Get) -> list[RawFetch]:
+    return [get(context.source.endpoint_template)]
 
 
-def _accept(
-    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
-) -> SeriesSnapshot:
+def _accept(context: Context, _scope: Scope, fetches: list[RawFetch]) -> SeriesSnapshot:
     (fetch,) = fetches
     observations(fetch.content)  # refuse a payload the regime reader could not use
     snapshot = SeriesSnapshot(
         source_url=HttpUrl(fetch.url),
         retrieved_at=fetch.retrieved_at.astimezone(UTC),
         raw_sha256=fetch.sha256,
-        series_id=source.source.series_id,
+        series_id=context.config.series_id,
         dataset_version=new_version(fetch.retrieved_at),
     )
-    return save_manifest(root, source.id, snapshot)
+    return save_manifest(context.lake, context.source.id, snapshot)
 
 
 register(

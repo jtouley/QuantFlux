@@ -9,15 +9,18 @@ A label is a limit on risk, not a tested signal (hard rule 10).
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
 import yaml
+from covenant.lake.store import Load, held_at
+from covenant.lake.typed import typed
+from covenant.quality import relation
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
 from quantflux_research.calendar import EXCHANGE, sessions
-from quantflux_research.csv_file import held_at, series
+from quantflux_research.project import context, project
+from quantflux_research.registry import load_catalog
 
 
 class Component(BaseModel):
@@ -66,8 +69,21 @@ class RegimeResult(BaseModel):
 
 
 def load_rule() -> RegimeRule:
-    text = files("quantflux_research").joinpath("semantic/regime.yaml").read_text()
+    text = (project().root / "semantic/regime.yaml").read_text()
     return RegimeRule.model_validate(yaml.safe_load(text))
+
+
+def series(root: Path, entry: Load, component: Component) -> list[tuple[date, Decimal]]:
+    """The component's column of an accepted load by day, in day order, read from the
+    same typed table its contract was judged on (catalog: `judged: true`)."""
+    given = context(load_catalog()[component.source_id], root)
+    (table,) = given.tables
+    (key,), column = table.key, table.column(component.column)
+    with typed(given, entry) as con:
+        rows = con.execute(
+            f"select {key.name}, {column.name} from {relation(table)} order by 1"
+        ).fetchall()
+    return [(day, Decimal(str(value))) for day, value in rows]
 
 
 def _sessions_behind(observed: date, today: date) -> int:
@@ -96,7 +112,7 @@ def query_regime(
         age = as_of - snapshot.retrieved_at
         if age > timedelta(hours=rule.max_snapshot_age_hours):
             raise ValueError(f"{component.source_id} snapshot is too old. Refresh it.")
-        values = series(root, snapshot, component.source_id, component.column)
+        values = series(root, snapshot, component)
         observed, value = values[-1]
         behind = _sessions_behind(observed, as_of_date)
         if behind > component.max_sessions_behind:

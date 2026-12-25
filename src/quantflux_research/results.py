@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from quantflux_research.store import publish
+from covenant.lake.store import publish
 
 
 def record_result(root: Path, tool: str, result: dict[str, Any]) -> str:

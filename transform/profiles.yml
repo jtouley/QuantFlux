@@ -1,23 +1,23 @@
-# One local DuckDB file; nothing here is a secret. quantflux-build sets every
-# variable. QUANTFLUX_WAREHOUSE is the file dbt writes; QUANTFLUX_LAKE the lake
-# the raw sources are read from; QUANTFLUX_BUILD_PIN the build's pin, without
-# which the plugin reads the newest file of each period and warns.
+# One local DuckDB file; nothing here is a secret. The build sets every variable:
+# COVENANT_WAREHOUSE is the file dbt writes, COVENANT_LAKE the lake the raw
+# sources are read from, and COVENANT_BUILD_PIN the build's pin, without which
+# the plugin reads the newest file of each period and warns.
 quantflux:
   target: local
   outputs:
     local:
       type: duckdb
-      path: "{{ env_var('QUANTFLUX_WAREHOUSE', 'target/warehouse.duckdb') }}"
+      path: "{{ env_var('COVENANT_WAREHOUSE', 'target/warehouse.duckdb') }}"
       threads: 4
       settings:
         TimeZone: UTC  # a build never depends on where it runs
-        # A 13F mart of 116 million lines took over 12 GB without these two and was killed; with them it takes 6 GB
-        # and as long, spilling the rest to disk. No model or digest depends on the order of rows.
-        memory_limit: 6GB
+        # covenant.yaml's build.memory_limit. No model or digest depends on the order of rows.
+        memory_limit: "{{ env_var('COVENANT_MEMORY_LIMIT', '6GB') }}"
         preserve_insertion_order: false
       plugins:
-        - module: quantflux_research.dbt_raw
-          alias: qf_raw
+        - module: covenant.dbt_plugin
+          alias: covenant_raw
           config:
-            lake: "{{ env_var('QUANTFLUX_LAKE', '../lake') }}"
-            pin: "{{ env_var('QUANTFLUX_BUILD_PIN', '') }}"
+            project: "{{ env_var('COVENANT_PROJECT', '..') }}"
+            lake: "{{ env_var('COVENANT_LAKE', '') }}"
+            pin: "{{ env_var('COVENANT_BUILD_PIN', '') }}"

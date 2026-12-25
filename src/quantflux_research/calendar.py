@@ -3,7 +3,7 @@
 calendars/nyse.yaml is a reviewed declaration of every full closure and early
 close over a stated range. A day outside that range raises: nothing here guesses
 a holiday. quantflux-contracts writes the sessions into the dbt project
-(transform_gen), so the quality rules on daily bars read the same calendar.
+(generate), so the quality rules on daily bars read the same calendar.
 """
 
 from datetime import date, datetime, time, timedelta
@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+
+from quantflux_research.project import project
 
 # The exchange's own clock: sessions, closing times and bars are dated by it.
 EXCHANGE = ZoneInfo("America/New_York")
@@ -85,19 +87,9 @@ class TradingCalendar(Strict):
         return self.early_close if early else self.regular_close
 
 
-def calendars_dir() -> Path:
-    """calendars/ in a checkout, else the copy packaged with the wheel."""
-    from importlib.resources import files
-
-    checkout = Path(__file__).resolve().parents[2] / "calendars"
-    if checkout.is_dir():
-        return checkout
-    return Path(str(files("quantflux_research").joinpath("calendars")))
-
-
 @cache
 def load_calendar(directory: Path | None = None) -> TradingCalendar:
-    path = (directory or calendars_dir()) / "nyse.yaml"
+    path = (directory or project().root / "calendars") / "nyse.yaml"
     return TradingCalendar.model_validate(yaml.safe_load(path.read_text()))
 
 

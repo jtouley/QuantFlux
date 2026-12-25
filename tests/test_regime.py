@@ -12,6 +12,10 @@ import duckdb
 import httpx
 import pytest
 import yaml
+from covenant.lake import store
+from covenant.lake.ingest import Refused
+from covenant.lake.sources import refuse_barred
+from covenant.lake.store import held_at
 from exec_fixtures import LIMITS, STRATEGY, order
 from fsi_fixtures import fsi_csv, held_since, load_fsi, today, wave
 from ingest_fixtures import landing_docs, no_pause
@@ -21,14 +25,17 @@ from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import Quote
 from quantflux_exec.server import Gateway
-from quantflux_research import fred, ingest, server, store
-from quantflux_research.backup import backup
+from quantflux_research import fred, ingest, server
 from quantflux_research.build import build
 from quantflux_research.calendar import EXCHANGE, load_calendar, sessions
-from quantflux_research.contracts import load_contracts
-from quantflux_research.csv_file import held_at, series
-from quantflux_research.regime import _sessions_behind, load_rule, query_regime
-from quantflux_research.registry import load_catalog, refuse_barred
+from quantflux_research.project import project, tables
+from quantflux_research.regime import (
+    _sessions_behind,
+    load_rule,
+    query_regime,
+    series,
+)
+from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
 
 KEY = "0123456789abcdef0123456789abcdef"
@@ -119,7 +126,7 @@ def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
     respond = lambda request: httpx.Response(200, stream=httpx.ByteStream(b"[]"))  # noqa: E731
     with (
         httpx.Client(transport=httpx.MockTransport(respond)) as client,
-        pytest.raises(ingest.Refused, match="missing observations"),
+        pytest.raises(Refused, match="missing observations"),
     ):
         fetch_series(tmp_path, "fred-vixcls", client)
     (doc,) = landing_docs(tmp_path, load_catalog()["fred-vixcls"])
@@ -171,7 +178,7 @@ def test_the_rule_ships_and_reads_only_what_may_be_stored() -> None:
     rule = load_rule()
     assert [c.source_id for c in rule.components] == ["ofr-fsi"]
     refuse_barred(load_catalog()[c.source_id] for c in rule.components)
-    assert load_contracts()["ofr_fsi"].column(rule.components[0].column)
+    assert tables()["ofr_fsi"].column(rule.components[0].column)
 
 
 TUESDAY = date(2026, 3, 10)
@@ -285,15 +292,18 @@ def test_missing_stale_or_thin_data_is_an_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("spoil", "said"),
     [
-        (lambda b: b.replace(b"OFR FSI", b"FSI", 1), "cannot be read"),
+        (lambda b: b.replace(b"OFR FSI", b"FSI", 1), "lacks the field OFR FSI"),
         (lambda b: b.replace(b"3.000,3.000", b"3.000,30.00"), "categories_add_up"),
         (lambda b: b.replace(b"3.000,3.000", b"n/a,3.000"), "values_are_read"),
         (lambda b: b + b.splitlines()[-1] + b"\n", "one_row_per_day"),
-        (lambda b: b.splitlines()[0] + b"\n", "has_rows"),
-        (lambda b: b"<html>busy</html>", "cannot be read"),
+        (lambda b: b.splitlines()[0] + b"\n", "holds no rows"),
+        (lambda b: b"<html>busy</html>", "lacks the field"),
         # A second column of the same name: which one is the index?
-        (lambda b: b.replace(b"markets\n", b"markets,OFR FSI\n"), "a column twice"),
-        (lambda b: b.replace(b"Date,", b"ofr fsi,Date,"), "a column twice"),
+        (
+            lambda b: b.replace(b"markets\n", b"markets,OFR FSI\n"),
+            "names a column twice",
+        ),
+        (lambda b: b.replace(b"Date,", b"ofr fsi,Date,"), "names a column twice"),
         (lambda b: fsi_csv(today(), last=today()), "two_business_days_behind"),
     ],
 )
@@ -301,7 +311,7 @@ def test_a_file_that_breaks_its_contract_is_never_read(
     tmp_path: Path, spoil, said: str
 ) -> None:
     good = load_fsi(tmp_path, fsi_csv(today()))
-    with pytest.raises(ingest.Refused, match=said) as refused:
+    with pytest.raises(Refused, match=said) as refused:
         load_fsi(tmp_path, spoil(fsi_csv(today())))
     assert "3.000" not in str(refused.value)  # the refresh's log is public
     assert held_at(tmp_path, "ofr-fsi", datetime.now(UTC)) == good
@@ -323,7 +333,7 @@ def test_what_is_read_is_what_was_judged(tmp_path: Path, spoil) -> None:
     rows = fsi_csv(today(), latest=4.9).decode().splitlines()
     load_fsi(tmp_path, "\n".join(spoil(rows)).encode())
     entry = held_at(tmp_path, "ofr-fsi", datetime.now(UTC))
-    values = series(tmp_path, entry, "ofr-fsi", "ofr_fsi")
+    values = series(tmp_path, entry, load_rule().components[0])
     assert len(values) == 2600 and values[-1][1] == Decimal("4.9")
 
 
@@ -331,7 +341,7 @@ def test_an_older_file_never_replaces_a_newer_one(tmp_path: Path) -> None:
     newest = fsi_csv(today())
     load_fsi(tmp_path, newest)
     load_fsi(tmp_path, newest)  # the same file again, as on a weekend
-    with pytest.raises(ingest.Refused, match="ends before the accepted copy"):
+    with pytest.raises(Refused, match="ends before the accepted copy"):
         load_fsi(tmp_path, fsi_csv(today() - timedelta(days=7)))
 
 
@@ -339,9 +349,7 @@ def test_a_rejection_counts_from_when_it_was_made(tmp_path: Path) -> None:
     good = load_fsi(tmp_path, fsi_csv(today()))
     bad = load_fsi(tmp_path, fsi_csv(today(), latest=4.9))
     held_then = held_at(tmp_path, "ofr-fsi", bad.retrieved_at)
-    store.decide(
-        tmp_path, "ofr-fsi", bad.dataset_version, type(bad), "reject", "a test"
-    )
+    store.decide(tmp_path, "ofr-fsi", bad.dataset_version, "reject", "a test")
     now = datetime.now(UTC)
     assert held_then == bad and held_at(tmp_path, "ofr-fsi", now) == good
     log = tmp_path / "rejected" / "ofr-fsi.jsonl"
@@ -353,7 +361,7 @@ def test_a_rejection_counts_from_when_it_was_made(tmp_path: Path) -> None:
 
 def test_a_file_that_lost_most_of_its_days_is_refused(tmp_path: Path) -> None:
     load_fsi(tmp_path, fsi_csv(today()))
-    with pytest.raises(ingest.Refused, match="rows may be missing"):
+    with pytest.raises(Refused, match="rows may be missing"):
         load_fsi(tmp_path, fsi_csv(today(), count=1000))
 
 
@@ -405,9 +413,21 @@ def test_the_refresh_covers_each_regime_source_every_day() -> None:
         assert set(crons) <= {c["cron"] for c in flow[True]["schedule"]}
         if any(cron.endswith(" * * *") for cron in crons):
             daily |= sources
-    kept = {source for part in backup().datasets.values() for source in part.sources}
+    datasets = project().config.remote.datasets.values()
+    kept = {source for part in datasets for source in part.sources}
     assert fetched <= kept
     assert {c.source_id for c in load_rule().components} <= daily
+
+
+def test_no_step_of_the_refresh_is_skipped_for_want_of_a_secret() -> None:
+    """A job that skips its work and ends green hides a lake that no longer grows."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/refresh.yml").read_text())
+    for name, job in flow["jobs"].items():
+        steps = job["steps"]
+        pulls = [i for i, step in enumerate(steps) if "pull" in step.get("run", "")]
+        assert pulls, name
+        assert not [step for step in steps[: pulls[0] + 1] if "if" in step], name
+        assert not [step for step in steps if "continue-on-error" in step], name
 
 
 def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:

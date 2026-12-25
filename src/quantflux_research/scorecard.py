@@ -170,7 +170,8 @@ def _judged(
     It is judged over the first 40 days, so going on until it looks right does not
     help, and over every day since, so what came after does not hide.
     """
-    first, problems = whole, []
+    first: Comparison | None = whole
+    problems: list[str] = []
     if end < whole.end:
         early = {day: close for day, close in closes.items() if day <= end}
         first, problems = _compared(lake, strategy, sha, early, evidence)

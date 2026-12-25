@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import yaml
+from covenant.lake.store import publish
 from pydantic import Field
 
 from quantflux_exec.broker import BrokerError
@@ -55,7 +56,6 @@ from quantflux_research.decide import (
 from quantflux_research.regime import load_rule as regime_rule
 from quantflux_research.regime import query_regime
 from quantflux_research.results import record_result
-from quantflux_research.store import publish
 
 EVENT_DIGITS = 20
 # A split of at least this much, either way, must show in the price it is listed for:

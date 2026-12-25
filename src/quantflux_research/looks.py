@@ -13,9 +13,10 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from covenant.lake.store import publish
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from quantflux_research.store import lake_root, publish
+from quantflux_research.project import lake_root
 
 
 class OutsideLooks(BaseModel):

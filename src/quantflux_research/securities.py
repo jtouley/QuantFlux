@@ -14,7 +14,7 @@ from typing import Any
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field
 
-from quantflux_research.contracts import load_contracts
+from quantflux_research.project import tables
 
 TICKERS, CHANGES = "fct_security_tickers", "fct_cusip_changes"
 MODELS = (TICKERS, CHANGES)
@@ -172,7 +172,7 @@ def _chain(
 
 
 def _meanings() -> dict[str, str]:
-    column = load_contracts()[CHANGES].column("verdict")
+    column = tables()[CHANGES].column("verdict")
     return {item.value: item.label or item.value for item in column.enum}
 
 

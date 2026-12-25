@@ -31,26 +31,13 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       QUANTFLUX_MASSIVE_API_KEY: ${{ secrets.QUANTFLUX_MASSIVE_API_KEY }}
     steps:
-      - id: ready
-        name: Stop here unless the owner has added both secrets
-        run: |
-          if [ -n "$HF_TOKEN" ] && [ -n "$QUANTFLUX_MASSIVE_API_KEY" ]; then
-            echo "yes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Nothing was fetched: add the HF_TOKEN and QUANTFLUX_MASSIVE_API_KEY secrets to turn this on"
-          fi
-      - if: steps.ready.outputs.yes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
+          sync: --no-dev --extra backup
       - id: pull
-        if: steps.ready.outputs.yes
         run: uv run --no-sync quantflux-backup pull quantflux-lake-massive
       - name: Fetch what is due
         if: steps.pull.outcome == 'success'
@@ -82,29 +69,16 @@ jobs:
       QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
-      - id: ready
-        name: Stop here unless the owner has added the secret
-        run: |
-          if [ -n "$HF_TOKEN" ]; then
-            echo "yes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::The loop did not run: add the HF_TOKEN secret to turn this on"
-          fi
-      - if: steps.ready.outputs.yes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
-      - if: steps.ready.outputs.yes
-        run: uv run --no-sync quantflux-backup pull quantflux-lake-loop-owner quantflux-lake-loop
+          sync: --no-dev --extra backup
+      # Until the owner sets the loop up, neither dataset is there.
+      - run: uv run --no-sync quantflux-backup pull --if-there quantflux-lake-loop-owner quantflux-lake-loop
       - id: set_up
         name: Stop here unless the owner has set the loop up
-        if: steps.ready.outputs.yes
         run: |
           if [ -d "$QUANTFLUX_LAKE/loop" ]; then
             echo "yes=true" >> "$GITHUB_OUTPUT"
@@ -135,26 +109,13 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       QUANTFLUX_SEC_USER_AGENT: ${{ secrets.QUANTFLUX_SEC_USER_AGENT }}
     steps:
-      - id: ready
-        name: Stop here unless the owner has added both secrets
-        run: |
-          if [ -n "$HF_TOKEN" ] && [ -n "$QUANTFLUX_SEC_USER_AGENT" ]; then
-            echo "yes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Nothing was fetched: add the HF_TOKEN and QUANTFLUX_SEC_USER_AGENT secrets to turn this on"
-          fi
-      - if: steps.ready.outputs.yes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
+          sync: --no-dev --extra backup
       - id: pull
-        if: steps.ready.outputs.yes
         run: uv run --no-sync quantflux-backup pull quantflux-lake-sec
       - name: Fetch the files the lake does not hold
         if: steps.pull.outcome == 'success'
@@ -176,26 +137,13 @@ jobs:
       QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
-      - id: ready
-        name: Stop here unless the owner has added the secret
-        run: |
-          if [ -n "$HF_TOKEN" ]; then
-            echo "yes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Nothing was fetched: add the HF_TOKEN secret to turn this on"
-          fi
-      - if: steps.ready.outputs.yes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: jtouley/covenant/.github/actions/setup@d6c853e687f87bd6a1f23ee8e62f5c108f78946f
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
+          sync: --no-dev --extra backup
       - id: pull
-        if: steps.ready.outputs.yes
         run: uv run --no-sync quantflux-backup pull quantflux-lake-regime
       - name: Fetch the day's file
         if: steps.pull.outcome == 'success'

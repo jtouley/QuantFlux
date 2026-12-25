@@ -47,6 +47,8 @@ from typing import Any, Literal
 
 import duckdb
 import yaml
+from covenant.build.run import latest_build
+from covenant.lake.store import publish
 from pydantic import AwareDatetime, Field, model_validator
 
 from quantflux_research.backtest import (
@@ -63,8 +65,6 @@ from quantflux_research.backtest import (
     rebalance_days,
     strategies_dir,
 )
-from quantflux_research.build import latest_build
-from quantflux_research.contracts import load_contracts
 from quantflux_research.features import (
     FEATURES,
     Bar,
@@ -74,8 +74,8 @@ from quantflux_research.features import (
     close_of,
 )
 from quantflux_research.looks import counted
+from quantflux_research.project import lake_root, tables
 from quantflux_research.query import _check_warehouse, upstream_sources
-from quantflux_research.store import lake_root, publish
 
 MART = "fct_daily_bars"
 HORIZONS = (5, 21, 63)
@@ -340,7 +340,7 @@ def _provenance(lake: Path) -> tuple[Provenance, Path]:
             built_at=manifest.built_at,
             warehouse_sha256=manifest.warehouse_sha256,
             model=MART,
-            model_contract_version=load_contracts()[MART].version,
+            model_contract_version=tables()[MART].version,
             sources=sources,
         ),
         path,

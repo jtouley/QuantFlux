@@ -13,49 +13,33 @@ by month, or a symbol and adjustment for Alpaca's per-symbol bars. A build
 reads the newest manifest of each period.
 """
 
-import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import urlencode
 
-from pydantic import Field, HttpUrl, model_validator
-
-from quantflux_research import store
-from quantflux_research.calendar import EXCHANGE, sessions
-from quantflux_research.landing import ingestion
-from quantflux_research.registry import (
+from covenant.lake.accept import check_drop, save_load
+from covenant.lake.sources import (
     AdapterType,
+    Asked,
+    Context,
     Get,
     Request,
     Scope,
     Source,
-    Strict,
     register,
 )
-from quantflux_research.store import (
-    VERSION_PATTERN,
-    RawFetch,
-    RawPayload,
-    new_version,
-    publish,
-    save_manifest,
-)
+from covenant.lake.store import Load, RawFetch, newest_per_period
+from covenant.project import Strict
+from pydantic import model_validator
+
+from quantflux_research.calendar import EXCHANGE, sessions
 
 MAX_PAGES = 500
 ACCEPT = {"Accept": "application/json", "Accept-Encoding": "identity"}
-
-
-class JsonFile(RawPayload):
-    """One fetch: its first page's provenance, plus every page in order."""
-
-    period: str = Field(pattern=r"^[0-9A-Za-z._-]{1,64}$")
-    dataset_version: str = Field(pattern=VERSION_PATTERN)
-    pages: tuple[RawPayload, ...] = Field(min_length=1)
-    records: int = Field(ge=0)
 
 
 def _body(source: Source, raw: bytes) -> dict:
@@ -81,70 +65,18 @@ def fetch_all(
     return pages
 
 
-def save(
-    root: Path,
-    source: Source,
-    period: str,
-    pages: list[tuple[str, bytes, datetime]],
-    records: int,
-) -> JsonFile:
-    payloads = []
-    for url, raw, retrieved_at in pages:
-        digest = hashlib.sha256(raw).hexdigest()
-        publish(root / "raw" / digest, raw)
-        payloads.append(
-            RawPayload(
-                source_url=HttpUrl(url), retrieved_at=retrieved_at, raw_sha256=digest
-            )
-        )
-    first = payloads[0]
-    entry = JsonFile(
-        source_url=first.source_url,
-        retrieved_at=first.retrieved_at,
-        raw_sha256=first.raw_sha256,
-        period=period,
-        dataset_version=new_version(first.retrieved_at),
-        pages=tuple(payloads),
-        records=records,
-    )
-    return save_manifest(root, source.id, entry)
-
-
-def check_drop(
-    root: Path,
-    source_id: str,
-    period: str,
-    records: int,
-    model: type[RawPayload] = JsonFile,
-) -> None:
-    """Refuse a load that lost most of what the accepted copy of its period holds."""
-    found = store.newest_per_period(root, source_id, model)
-    held = {e.period: e.records for e in found}
-    before = held.get(period, 0)
-    if records < before * ingestion().row_drop_refuse_fraction:
-        raise ValueError(
-            f"{period} holds {records:,} rows and the accepted copy {before:,}; "
-            "rows may be missing. If the drop is right, take it with "
-            "--reparse and --accept-drop WHY"
-        )
-
-
 def _accept(
-    root: Path,
-    source: Source,
+    context: Context,
     scope: Scope,
     period: str,
     fetches: list[RawFetch],
     records: int,
-) -> JsonFile:
+) -> Load:
+    """A vendor's own checks have passed. A day may hold no rows: it was asked for
+    before the vendor had it, and stays due."""
     if "accept_drop" not in scope:
-        check_drop(root, source.id, period, records)
-    pages = [(f.url, f.content, f.retrieved_at) for f in fetches]
-    return save(root, source, period, pages, records)
-
-
-def newest_per_period(root: Path, source_id: str) -> list[JsonFile]:
-    return store.newest_per_period(root, source_id, JsonFile)
+        check_drop(context, period, records)
+    return save_load(context, period, fetches, records=records)
 
 
 def _results(body: dict, key: str) -> list:
@@ -185,11 +117,13 @@ class MassiveConfig(Strict):
 
     def complete(self, day: date, retrieved_at: datetime) -> bool:
         """Whether a file of `day` retrieved then can hold the whole day."""
+        if self.complete_at is None:
+            raise ValueError("Only a daily source says when its day is whole")
         return retrieved_at >= datetime.combine(day, self.complete_at, EXCHANGE)
 
 
-def _massive_request(source: Source, env: Mapping[str, str]) -> Request:
-    key = env.get("QUANTFLUX_MASSIVE_API_KEY")
+def _massive_request(context: Context) -> Request:
+    key = context.env.get("QUANTFLUX_MASSIVE_API_KEY")
     auth = {"Authorization": f"Bearer {key}"} if key else {}
     return Request(headers=ACCEPT | auth)
 
@@ -203,8 +137,8 @@ def _bars_held(root: Path, source: Source) -> dict[str, int]:
     """How many bars the newest accepted file of each day holds. A file from
     before its day was whole counts as holding none."""
     return {
-        e.period: e.records
-        if source.source.complete(date.fromisoformat(e.period), e.retrieved_at)
+        e.period: e.records or 0
+        if source.config.complete(date.fromisoformat(e.period), e.retrieved_at)
         else 0
         for e in newest_per_period(root, source.id)
     }
@@ -250,8 +184,8 @@ def months_due(root: Path, source_id: str, since: date, until: date) -> list[dat
     return due
 
 
-def _massive_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
-    config = source.source
+def _massive_jobs(context: Context, asked: Asked) -> list[Scope]:
+    config, source, root = context.config, context.source, context.lake
     if config.period == "snapshot":
         return [{"period": "snapshot"}]
     if config.period == "month":
@@ -271,13 +205,14 @@ def _massive_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
     ]
 
 
-def _massive_missing(source: Source, root: Path, until: date) -> list[str]:
+def _massive_missing(context: Context, until: date) -> list[str]:
     """What the lake lacks between the first period held and `until`: each session
     with no whole file, or each month past its last week with no settled one."""
+    source, root = context.source, context.lake
     held = [e.period for e in newest_per_period(root, source.id)]
-    if source.source.period == "snapshot" or not held:
+    if source.config.period == "snapshot" or not held:
         return []
-    if source.source.period == "day":
+    if source.config.period == "day":
         first = date.fromisoformat(min(held))
         due = days_due(first, until, _bars_held(root, source))
         return [day.isoformat() for day in due]
@@ -291,7 +226,7 @@ def _massive_missing(source: Source, root: Path, until: date) -> list[str]:
 
 
 def _massive_url(source: Source, period: str) -> str:
-    config = source.source
+    config = source.config
     url = source.endpoint_template
     if config.period == "day":
         url = url.replace("{day}", date.fromisoformat(period).isoformat())
@@ -306,9 +241,10 @@ def _massive_url(source: Source, period: str) -> str:
     return url
 
 
-def _massive_pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+def _massive_pages(context: Context, scope: Scope, get: Get) -> list[RawFetch]:
+    source = context.source
     url = _massive_url(source, scope["period"])
-    if source.source.period == "day":
+    if source.config.period == "day":
         return [get(url)]
     return fetch_all(source, url, get, _massive_next)
 
@@ -332,27 +268,25 @@ def _whole_day(config: MassiveConfig, period: str, fetch: RawFetch, body: dict) 
         raise ValueError(f"Massive says {period} has {said} bars and sent {got}")
 
 
-def _massive_accept(
-    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
-) -> JsonFile:
+def _massive_accept(context: Context, scope: Scope, fetches: list[RawFetch]) -> Load:
+    source = context.source
     bodies = [_body(source, f.content) for f in fetches]
-    if source.source.period == "day":
+    if source.config.period == "day":
         _unadjusted(bodies[0])
-        _whole_day(source.source, scope["period"], fetches[0], bodies[0])
+        _whole_day(source.config, scope["period"], fetches[0], bodies[0])
     count = sum(len(_results(body, "results")) for body in bodies)
-    return _accept(root, source, scope, scope["period"], fetches, count)
+    return _accept(context, scope, scope["period"], fetches, count)
 
 
 register(
     AdapterType(
         name="massive",
         config_model=MassiveConfig,
-        manifest=JsonFile,
         request=_massive_request,
         jobs=_massive_jobs,
         pages=_massive_pages,
         accept=_massive_accept,
-        expected=lambda source: 1 if source.source.period == "day" else None,
+        expected=lambda source: 1 if source.config.period == "day" else None,
         missing=_massive_missing,
     )
 )
@@ -370,20 +304,20 @@ class AlpacaConfig(Strict):
     since: date
 
 
-def _alpaca_request(source: Source, env: Mapping[str, str]) -> Request:
-    key_id = env.get("QUANTFLUX_ALPACA_KEY_ID")
-    secret = env.get("QUANTFLUX_ALPACA_SECRET_KEY")
+def _alpaca_request(context: Context) -> Request:
+    key_id = context.env.get("QUANTFLUX_ALPACA_KEY_ID")
+    secret = context.env.get("QUANTFLUX_ALPACA_SECRET_KEY")
     auth = {}
     if key_id and secret:
         auth = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
     return Request(headers=ACCEPT | auth)
 
 
-def _alpaca_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
+def _alpaca_jobs(context: Context, asked: Asked) -> list[Scope]:
     """Each symbol twice: unadjusted (raw) and adjusted (all)."""
     if not asked.items:
-        raise ValueError(f"{source.id} needs symbols")
-    start = asked.start or source.source.since
+        raise ValueError(f"{context.source.id} needs symbols")
+    start = asked.start or context.config.since
     end = asked.end or date.today() - timedelta(days=1)
     return [
         {
@@ -397,8 +331,9 @@ def _alpaca_jobs(source: Source, root: Path, asked: Any) -> list[Scope]:
     ]
 
 
-def _alpaca_pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
+def _alpaca_pages(context: Context, scope: Scope, get: Get) -> list[RawFetch]:
     """One symbol's daily bars, every page."""
+    source = context.source
     if not SYMBOL.fullmatch(scope["symbol"]):
         raise ValueError("Not a symbol")
     if scope["adjustment"] not in ("raw", "all"):
@@ -422,24 +357,21 @@ def _alpaca_pages(source: Source, scope: Scope, get: Get) -> list[RawFetch]:
     return fetch_all(source, f"{base}?{urlencode(query)}", get, following)
 
 
-def _alpaca_accept(
-    root: Path, source: Source, scope: Scope, fetches: list[RawFetch]
-) -> JsonFile:
+def _alpaca_accept(context: Context, scope: Scope, fetches: list[RawFetch]) -> Load:
     count = 0
     for fetch in fetches:
-        body = _body(source, fetch.content)
+        body = _body(context.source, fetch.content)
         if body.get("symbol") != scope["symbol"]:
             raise ValueError("Alpaca answered for another symbol")
         count += len(_results(body, "bars"))
     period = f"{scope['symbol']}-{scope['adjustment']}"
-    return _accept(root, source, scope, period, fetches, count)
+    return _accept(context, scope, period, fetches, count)
 
 
 register(
     AdapterType(
         name="alpaca",
         config_model=AlpacaConfig,
-        manifest=JsonFile,
         request=_alpaca_request,
         jobs=_alpaca_jobs,
         pages=_alpaca_pages,

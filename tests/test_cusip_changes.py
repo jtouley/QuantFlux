@@ -6,33 +6,30 @@ June 2026. All of it is synthetic (hard rule 11).
 """
 
 import csv
+import hashlib
 import io
-from dataclasses import replace
+import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
 import httpx
 import pytest
+from covenant.lake.accept import accept_load
+from covenant.lake.store import Load, RawFetch
+from covenant.lake.typed import typed
+from covenant.quality import relation
 from dataset_fixtures import COVER, INFO, SUB13F, form345, store, tsv, zipped
-from ingest_fixtures import (
-    SEC_ENV,
-    Recording,
-    crawl,
-    landing_docs,
-    no_pause,
-    response,
-)
+from ingest_fixtures import SEC_ENV, landing_docs, no_pause
 
 from quantflux_research import ingest, sec_datasets, securities
 from quantflux_research.build import build
+from quantflux_research.project import context
 from quantflux_research.query import MetricResult, load_metrics, run_metric
 from quantflux_research.registry import load_catalog
-from quantflux_research.sec_datasets import check_archive, table_text
 from quantflux_research.securities import as_listed
 
 SOURCE = "sec-fails-to-deliver"
-CONFIG = load_catalog()[SOURCE].source
 Q1, Q2 = "31-MAR-2026", "30-JUN-2026"
 JANUARY = date(2026, 1, 1)
 CHANGE, EVE = date(2026, 5, 12), date(2026, 5, 11)
@@ -88,7 +85,7 @@ def fails(rows: list[list[str]], said: int | None = None) -> bytes:
     lines += [f"Trailer record count {count}", "Trailer total quantity of shares 1"]
     text = "\r\n".join(lines) + "\r\n"
     archive = io.BytesIO()
-    with sec_datasets.zipfile.ZipFile(archive, "w") as out:
+    with zipfile.ZipFile(archive, "w") as out:
         out.writestr("cnsfails", text.encode("latin-1"))
     return archive.getvalue()
 
@@ -133,22 +130,20 @@ def _on(day: date) -> list[list[str]]:
 MODIFIED = {"cnsfails202605a.zip": datetime(2026, 7, 9, 15, tzinfo=UTC)}
 
 
+def _kept(root: Path, period: str, raw: bytes, at: datetime, modified=None) -> Load:
+    """One file as a load that passed ingestion's own check of it."""
+    given = context(load_catalog()[SOURCE], root)
+    url = f"https://www.sec.gov/files/data/test/{period}"
+    file = RawFetch(url, raw, hashlib.sha256(raw).hexdigest(), at, modified)
+    return accept_load(given, {"period": period}, [file], given.config)
+
+
 def _store_fails(root: Path) -> None:
-    fields = {"cnsfails.txt": ["CUSIP", "file:last_modified"]}
+    at, unknown = datetime(2026, 11, 1, tzinfo=UTC), datetime(1970, 1, 1, tzinfo=UTC)
     for period, start, end in _halves():
         days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
         raw = fails([row for day in days for row in _on(day)])
-        members = check_archive(raw, fields, CONFIG)
-        sec_datasets.save(
-            root,
-            load_catalog()[SOURCE],
-            period,
-            sec_datasets.HttpUrl(f"https://www.sec.gov/files/data/test/{period}"),
-            datetime(2026, 11, 1, tzinfo=UTC),
-            raw,
-            members,
-            MODIFIED.get(period, datetime(1970, 1, 1, tzinfo=UTC)),
-        )
+        _kept(root, period, raw, at, MODIFIED.get(period, unknown))
 
 
 def _held(quarter: str, manager: int) -> list[tuple[str, int, float]]:
@@ -393,32 +388,36 @@ def _one(name: str = "SYNTHETIC", symbol: str = "SYNA") -> list[str]:
     return _row(JANUARY, FILLER[0], symbol, 9.0, name)
 
 
-def test_a_file_is_checked_against_the_count_it_carries() -> None:
-    fields = {"cnsfails.txt": ["CUSIP"]}
-    check_archive(fails([_one()]), fields, CONFIG)
-    with pytest.raises(ValueError, match="has 1 rows and says it has 2"):
-        check_archive(fails([_one()], said=2), fields, CONFIG)
-    bare = zipped({"cnsfails.txt": "CUSIP|SYMBOL|DESCRIPTION\nx|y|z\n"})
-    with pytest.raises(ValueError, match="does not say how many"):
-        check_archive(bare, fields, CONFIG)
-    two = zipped({"a": "CUSIP\nx\n", "b": "CUSIP\nx\n"})
-    with pytest.raises(ValueError, match="holds 2 files, not one"):
-        check_archive(two, fields, CONFIG)
+JANUARY_FILE, FETCHED = "cnsfails202601a.zip", datetime(2026, 3, 20, tzinfo=UTC)
 
 
-def test_an_odd_name_never_moves_a_column() -> None:
+@pytest.mark.parametrize(
+    ("raw", "said"),
+    [
+        (fails([_one()], said=2), "has 1 rows and says it has 2"),
+        (zipped({"cnsfails.txt": "CUSIP|SYMBOL\nx|y\n"}), "does not say how many"),
+        (zipped({"a": "CUSIP\nx\n", "b": "CUSIP\nx\n"}), "holds 2 files, not one"),
+    ],
+)
+def test_a_file_is_checked_against_the_count_it_carries(
+    tmp_path: Path, raw: bytes, said: str
+) -> None:
+    assert _kept(tmp_path, JANUARY_FILE, fails([_one()]), FETCHED).records == 1
+    with pytest.raises(ValueError, match=said):
+        _kept(tmp_path, JANUARY_FILE, raw, FETCHED)
+
+
+def test_an_odd_name_never_moves_a_column(tmp_path: Path) -> None:
     sent = [_one("CORP IV | |"), _one("ENEL AM\xc9RICAS"), _one(symbol="SYNZZZZ\0\0")]
-    head = "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\r\n"
-    raw = head + "\r\n".join("|".join(row) for row in sent)
-    raw += "\r\nTrailer record count 3\r\n"
-    rows = [
-        line.strip("\r").split("|")
-        for line in table_text(raw.encode("latin-1"), CONFIG).strip().split("\n")
-    ]
-    assert {len(row) for row in rows} == {6}
-    assert rows[1][4].split() == ["CORP", "IV"] and rows[1][5] == "9.0"
-    assert rows[2][4] == "ENEL AM\xc9RICAS"
-    assert rows[3][2] == "SYNZZZZ"
+    entry = _kept(tmp_path, JANUARY_FILE, fails(sent), FETCHED)
+    given = context(load_catalog()[SOURCE], tmp_path)
+    with typed(given, entry) as con:
+        rows = con.execute(
+            f"select issuer_name, price, symbol from {relation(given.tables[0])}"  # noqa: S608
+        ).fetchall()
+    assert rows[0][0].split() == ["CORP", "IV"] and rows[0][1] == "9.0"
+    assert rows[1][0] == "ENEL AM\xc9RICAS"
+    assert rows[2][2] == "SYNZZZZ"
 
 
 def test_a_half_month_that_should_be_out_is_missed(tmp_path: Path) -> None:
@@ -431,10 +430,8 @@ def test_a_half_month_that_should_be_out_is_missed(tmp_path: Path) -> None:
     )
     assert sec_datasets.covered("cnsfails202308b_0.zip")[1] == date(2023, 8, 31)
     raw = fails([_one()])
-    for period in ("cnsfails202601a.zip", "cnsfails202602a.zip"):
-        url = sec_datasets.HttpUrl(f"https://www.sec.gov/files/data/test/{period}")
-        at = datetime(2026, 3, 20, tzinfo=UTC)
-        sec_datasets.save(tmp_path, source, period, url, at, raw, {})
+    for period in (JANUARY_FILE, "cnsfails202602a.zip"):
+        _kept(tmp_path, period, raw, FETCHED)
     gap = "no file covers 2026-01-15 to 2026-01-31"
     assert status.overdue(tmp_path, source, datetime(2026, 3, 30, tzinfo=UTC)) == gap
     late = status.overdue(tmp_path, source, datetime(2026, 4, 2, tzinfo=UTC))
@@ -444,7 +441,7 @@ def test_a_half_month_that_should_be_out_is_missed(tmp_path: Path) -> None:
 def test_when_the_sec_changed_a_file_is_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source, period = load_catalog()[SOURCE], "cnsfails202601a.zip"
+    source, period = load_catalog()[SOURCE], JANUARY_FILE
     link = f"/files/data/fails-deliver-data/{period}"
     said = {"Last-Modified": "Fri, 30 Jan 2026 14:00:00 GMT"}
     changed = datetime(2026, 1, 30, 14, tzinfo=UTC)
@@ -466,8 +463,3 @@ def test_when_the_sec_changed_a_file_is_kept(
     (doc,) = landing_docs(tmp_path, source)
     assert doc["fetches"][1]["last_modified"] == changed.isoformat()
     assert "last_modified" not in doc["fetches"][0]
-    # So does the checkpoint a broken load goes on from.
-    sent = replace(response("https://www.sec.gov/files/x.zip"), last_modified=changed)
-    first = crawl(tmp_path)
-    first.wrap(Recording(lambda _url: sent))(sent.url)
-    assert crawl(tmp_path).saved(sent.url) == sent

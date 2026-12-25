@@ -7,8 +7,9 @@ from pathlib import Path
 
 import duckdb
 import pyarrow
+from covenant.build.manifest import sha256_file
+from covenant.build.run import BuildManifest
 
-from quantflux_research.build import BuildManifest, file_sha256
 from quantflux_research.features import Bar, close_of
 
 BUILD_ID = "20200101T000000Z-0123456789ab"
@@ -84,7 +85,7 @@ def write_mart(lake: Path, rows: list[Row]) -> Path:
         built_at=datetime(2020, 1, 1, tzinfo=UTC),
         contracts={},
         inputs={},
-        warehouse_sha256=file_sha256(warehouse),
+        warehouse_sha256=sha256_file(warehouse),
     )
     (directory / "manifest.json").write_text(manifest.model_dump_json())
     (lake / "builds" / "LATEST").write_text(BUILD_ID + "\n")

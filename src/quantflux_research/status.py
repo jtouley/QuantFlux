@@ -13,28 +13,24 @@ not have: `weekdays`, judged by the exchange's calendar.
 """
 
 import argparse
-import json
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from covenant import status as shared
+from covenant.build.run import latest_build
+from covenant.lake.sources import adapter_type, barred
+from covenant.lake.store import manifests
+from covenant.project import Strict
+from pydantic import AwareDatetime
 
-from quantflux_research import calendar, release
-from quantflux_research.build import latest_build, raw_sources
-from quantflux_research.contracts import load_contracts, stale_contracts
-from quantflux_research.dbt_raw import newest_per_period
-from quantflux_research.landing import landings
-from quantflux_research.registry import Source, adapter_type, barred, load_catalog
-from quantflux_research.store import lake_root, manifests
+from quantflux_research import calendar
+from quantflux_research.project import context, lake_root, tables
+from quantflux_research.registry import Source, load_catalog
 
 # How long after a load the next is due, for the sources not judged by session.
 CADENCE = {"quarterly": timedelta(days=92), "twice-monthly": timedelta(days=31)}
 DAILY = timedelta(hours=36)  # a day, and half of one for a late run
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class SourceStatus(Strict):
@@ -85,7 +81,9 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
     loaded = f"last loaded {newest.retrieved_at:%Y-%m-%d %H:%M} UTC"
     if source.refresh in CADENCE:
         # Loaded today says nothing about which periods were loaded.
-        missing = kind.missing(source, lake, now.astimezone(calendar.EXCHANGE).date())
+        missing = kind.missing(
+            context(source, lake), now.astimezone(calendar.EXCHANGE).date()
+        )
         if missing:
             return f"no file covers {', '.join(missing)}"
         late = now - newest.retrieved_at > CADENCE[source.refresh]
@@ -96,7 +94,7 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
         session = last_full_session(now)
     except ValueError as exc:  # past the calendar's declared range
         return f"{loaded}; cannot be judged: {exc}"
-    missing = kind.missing(source, lake, session)
+    missing = kind.missing(context(source, lake), session)
     if missing:
         return f"{len(missing)} missing up to {session}, the first {missing[0]}"
     closed = datetime.combine(
@@ -105,23 +103,6 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
     if newest.retrieved_at < closed:
         return f"{loaded}, before the {session} close"
     return None
-
-
-def load_problems(lake: Path, source: Source) -> tuple[str, ...]:
-    """Each scope whose newest load has no manifest, and why."""
-    newest: dict[str, dict] = {}
-    for name, doc in landings(lake, source.id):
-        if "list" in doc["scope"]:  # the publisher's index, fetched to be read
-            continue
-        # A symbol asked for over another range is the same thing to load.
-        asked = {k: v for k, v in doc["scope"].items() if k not in ("start", "end")}
-        newest[json.dumps(asked, sort_keys=True)] = {**doc, "load": name}
-    return tuple(
-        f"{' '.join(doc['scope'].values())}: {doc['problem'] or 'never finished'} "
-        f"(load {doc['load']})"
-        for doc in newest.values()
-        if doc["manifest"] is None
-    )
 
 
 def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
@@ -133,7 +114,7 @@ def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
         return SourceStatus(
             source_id=source.id,
             refresh=source.refresh,
-            last_load=newest and newest.retrieved_at,
+            last_load=newest.retrieved_at if newest else None,
             overdue=None,
             problems=held,
             barred=why,
@@ -141,62 +122,22 @@ def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
     return SourceStatus(
         source_id=source.id,
         refresh=source.refresh,
-        last_load=newest and newest.retrieved_at,
+        last_load=newest.retrieved_at if newest else None,
         overdue=overdue(lake, source, now),
-        problems=load_problems(lake, source),
+        problems=tuple(shared.load_problems(lake, source)),
     )
 
 
-def _failed_since(lake: Path, passed: str) -> list[str]:
-    """The newest failed build, unless one has passed or been served since."""
-    failures = [
-        json.loads(path.read_text())
-        for path in (lake / "builds").glob("*/failure.json")
-    ]
-    newest = max(failures, key=lambda doc: doc["failed_at"], default=None)
-    if newest is None or datetime.fromisoformat(
-        newest["failed_at"]
-    ) <= datetime.fromisoformat(passed):
-        return []
-    why = "; ".join(newest.get("why", ["see its failure.json"]))
-    return [f"the last build, {newest['build_id']}, failed: {why}"]
-
-
 def build_status(lake: Path) -> BuildStatus:
-    problems = []
-    log = release.serving_log(lake / "builds")
-    if log and log[-1]["action"] == "hold":
-        problems.append(f"{log[-1]['build_id']} is held: {log[-1]['reason']}")
-    problems += _failed_since(lake, log[-1]["at"] if log else "0001-01-01T00:00Z")
     found = latest_build(lake)
-    if found is None:
-        problems.append("no build has passed; run quantflux-build")
-        return BuildStatus(
-            build_id=None, built_at=None, problems=tuple(problems), warnings=()
-        )
-    manifest = found[0]
-    stale = stale_contracts(manifest.contracts, load_contracts().values())
-    if stale:
-        problems.append(
-            f"LATEST was built under other contracts; run quantflux-build "
-            f"({len(stale)}: {stale[0]})"
-        )
-    for source in raw_sources():
-        held = {entry.dataset_version for entry in manifest.inputs.get(source, [])}
-        newer = {e.dataset_version for e in newest_per_period(lake, source)} - held
-        if newer:
-            problems.append(
-                f"LATEST lacks {len(newer)} newer file(s) of {source}; "
-                "run quantflux-build"
-            )
+    warned = [r for r in found[0].quality if r.broken] if found else []
     return BuildStatus(
-        build_id=manifest.build_id,
-        built_at=manifest.built_at,
-        problems=tuple(problems),
+        build_id=found[0].build_id if found else None,
+        built_at=found[0].built_at if found else None,
+        problems=tuple(shared.build_problems(tables(), lake)),
         warnings=tuple(
             f"{rule.contract}.{rule.rule}: {rule.value}, expected {rule.condition}"
-            for rule in manifest.quality
-            if rule.status != "pass"
+            for rule in warned
         ),
     )
 
