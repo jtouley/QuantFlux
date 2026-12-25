@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
 name: 'Daily bars: total-return index, dollar volume, volatility and distance from high'
-version: 2.0.0
+version: 2.1.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
@@ -42,6 +42,20 @@ schema:
     description: The last trade price as traded.
     customProperties:
     - {property: expression, value: src.close}
+  - name: raw_high
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The highest trade price as traded. A backtest checks a short position's margin at it.
+    customProperties:
+    - {property: expression, value: src.high}
+  - name: raw_low
+    physicalType: DOUBLE
+    logicalType: number
+    required: true
+    description: The lowest trade price as traded.
+    customProperties:
+    - {property: expression, value: src.low}
   - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
   - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
   - name: dollar_volume_63

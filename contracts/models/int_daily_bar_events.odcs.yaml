@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'
-version: 1.2.0
+version: 1.4.0
 status: active
 description:
   purpose: Put each day's corporate actions beside its bar, so returns can account for them.
@@ -62,12 +62,26 @@ schema:
     logicalType: number
     required: false
     description: >-
-      USD per share gone ex where the vendor's dividend list lacks the payment (read 2026-12-25). ARI 2026-10-30,
+      USD per share gone ex where the vendor's dividend list lacks the payment or has it wrong (read 2026-12-25).
+      ARI 2026-10-30,
       a first liquidating distribution of 4.10: the company's release of 9 October 2026 on apollocref.com, "Apollo
-      Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating Distribution".
+      Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating Distribution". BBUC 2026-03-23, 0.0625:
+      its dividend history, bbuc.brookfield.com/stock-information/dividends. SITC 2025-09-02, 3.25: the company's
+      release of 1 August 2025, images.sitecenters.com/web/pdf/press-releases/08012025.pdf. VISN 2026-08-28, 5.00:
+      8-K exhibit 99.1, sec.gov/Archives/edgar/data/1517228/000119312526336699. XFLT 2026-03-16, 0.06 before its reverse
+      split: the trust's release of 6 March 2026, "XAI Octagon Floating Rate & Alternative Income Trust Announces
+      1-for-5 Reverse Stock Split and Effective Date".
     logicalTypeOptions: {minimum: 0}
     customProperties:
-    - {property: expression, value: "case when src.symbol = 'ARI' and src.day = DATE '2026-10-30' then 4.10 end"}
+    - property: expression
+      value: >-
+        case
+        when src.symbol = 'ARI' and src.day = DATE '2026-10-30' then 4.10
+        when src.symbol = 'BBUC' and src.day = DATE '2026-03-23' then 0.0625
+        when src.symbol = 'SITC' and src.day = DATE '2025-09-02' then 3.25
+        when src.symbol = 'VISN' and src.day = DATE '2026-08-28' then 5.00
+        when src.symbol = 'XFLT' and src.day = DATE '2026-03-16' then 0.06
+        end
   - name: starts_series
     physicalType: BOOLEAN
     logicalType: boolean
@@ -106,3 +120,41 @@ schema:
     dimension: accuracy
     severity: error
     businessImpact: The event would be applied twice, a false loss or gain as large as the one it mends.
+  - name: large_payment_without_a_fall
+    description: >-
+      At most three payments of over 20% of the price come on a day the price fell by less than half of them. Of 101
+      such payments in two years, 94 show the fall. SITC and VISN were dated too early and CYCC's and GNS's were not
+      paid on every common share, all four mended since. Left are CPIX (2026-08-03, right by its options notice: the stock
+      rose) and two funds' last payments (AMDS, NERD), all thinly traded. A new one is
+      either a wrong date, whose real fall comes days later, or a wrong amount: read the company's release.
+    type: sql
+    query: >-
+      select count(*) from (select close, starts_series, coalesce(dividend, declared_cash) as paid,
+      coalesce(split_ratio, declared_ratio, 1) as ratio,
+      lag(close) over (partition by symbol order by day) as before from {object})
+      where not starts_series and paid > 0.2 * before and before - close * ratio < 0.5 * paid
+    mustBeLessOrEqualTo: 3
+    dimension: accuracy
+    severity: error
+    businessImpact: Holders seem to gain the whole payment one day and lose it on another, and a short the reverse.
+  - name: payment_restated_for_a_later_split
+    description: >-
+      At most one payment, within 60 days before a split of 3 or more either way, is within 10% of the payment
+      before it once multiplied by the split's ratio: an amount stated in shares after a split that had not
+      happened. Of 323 such payments in two years (December 2024 to December 2026, splits of 3 or more), two are
+      within 2%, the next is 28% off. One was XFLT (2026-03-16), mended since. Left is MST (2025-12-03, a 1-for-4
+      reverse split six days later), no source read. Smaller splits are left out, as an ordinary change of the
+      payment can match them: BITI's, at 1-for-2, is within 10%. For a new one, read the company's release.
+    type: sql
+    query: >-
+      with paid as (select symbol, day, cash, lag(cash) over (partition by symbol order by day) as before
+      from (select symbol, day, coalesce(dividend, declared_cash) as cash from {object}) where cash > 0),
+      split as (select symbol, day, coalesce(split_ratio, declared_ratio) as ratio from {object}
+      where coalesce(split_ratio, declared_ratio) >= 3 or coalesce(split_ratio, declared_ratio) <= 0.334)
+      select count(*) from paid where exists (select 1 from split where split.symbol = paid.symbol
+      and split.day > paid.day and split.day <= paid.day + 60
+      and paid.cash * split.ratio between paid.before / 1.1 and paid.before * 1.1)
+    mustBeLessOrEqualTo: 1
+    dimension: accuracy
+    severity: warning
+    businessImpact: Holders seem to be paid several times what they were, or a fraction of it.

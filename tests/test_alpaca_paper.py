@@ -9,18 +9,14 @@ import pytest
 from alpaca_fake import PRIVATE, Paper, buy, flatten, sell
 from exec_fixtures import TODAY, YES, arguments, contract, leg, order, place, refusals
 from exec_fixtures import run as run_mcp
+from paper_desk import posts
 
 from quantflux_exec.broker import BrokerError, OrderRefused
 from quantflux_exec.reconcile import SETTLE_AFTER, run_reconciliation
-from quantflux_exec.server import PAPER_AUTOCONFIRM_VAR, WITHHELD
+from quantflux_exec.server import WITHHELD
 
 PROPOSAL = "20260304150000000000-" + "a" * 32
 OTHER = "20260304150000000000-" + "b" * 32
-
-
-@pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
 
 
 def reconcile(paper: Paper):
@@ -32,10 +28,6 @@ def reconcile(paper: Paper):
 
 def kinds(paper: Paper) -> set[tuple[str, str]]:
     return {(item.kind, item.what) for item in reconcile(paper).findings}
-
-
-def posts(paper: Paper) -> list[dict]:
-    return [json.loads(item.content) for item in paper.fake.sent("POST")]
 
 
 # The whole way through ---------------------------------------------------------
@@ -80,10 +72,11 @@ def test_a_confirmed_order_reaches_the_paper_account_once(paper) -> None:
     assert set(result.matched) == {entry["id"], stop["id"]}
 
 
-def test_the_confirmation_cannot_be_skipped_on_the_paper_account(
+def test_no_variable_skips_the_confirmation_on_the_paper_account(
     paper, monkeypatch
 ) -> None:
-    monkeypatch.setenv(PAPER_AUTOCONFIRM_VAR, "1")
+    monkeypatch.setenv("QUANTFLUX_EXEC_PAPER_AUTOCONFIRM", "1")
+    monkeypatch.setenv("QUANTFLUX_UNATTENDED_PAPER_ORDERS", "true")
 
     async def journey(session, asked) -> None:
         proposed = await session.call_tool(
@@ -223,7 +216,7 @@ def test_an_old_equity_snapshot_fails_entries_only(paper) -> None:
     [
         {"status": "a new state"},
         {"asset_class": "crypto", "symbol": "BTC/USD"},
-        {"asset_class": "us_option", "symbol": "ACME260417C00100000"},
+        {"asset_class": "us_option", "symbol": "ACME260417X00100000"},
         {"side": None},
         {"qty": None, "notional": "500"},
         {"filled_qty": None},
@@ -277,8 +270,9 @@ def test_a_position_nobody_can_follow_stops_entries(paper, changes) -> None:
 
 def test_fills_that_sell_more_than_was_bought_stop_entries(paper) -> None:
     paper.fake.fill(paper.fake.add(side="sell"))
+    paper.fake.fills[-1]["side"] = "sell"  # not what Alpaca calls a short sale
     assert "reconciliation" in refusals(paper.gateway, paper.regime, buy())
-    assert "sell more than" in paper.gateway.unexplained["ACME"]
+    assert "close more than" in paper.gateway.unexplained["ACME"]
 
 
 def test_long_histories_are_read_to_the_end(paper, monkeypatch) -> None:
@@ -308,10 +302,13 @@ def test_a_fill_that_is_not_listed_yet_is_waited_for(paper) -> None:
 @pytest.mark.parametrize(
     ("asked", "why"),
     [
-        (order(leg(option=contract(100)), limit_price="5"), "option orders"),
+        (
+            order(leg(option=contract(100)), limit_price="5", quantity="1.5"),
+            "a fraction of a contract",
+        ),
         (order(leg(asset_class="crypto"), underlying="BTC/USD"), "crypto orders"),
-        (order(leg("sell"), attached_stop="105"), "short sales"),
-        (order(leg("buy"), purpose="exit"), "buying back a short"),
+        (order(leg("sell")), "a short without a stop"),
+        (order(leg("sell"), quantity="1.5", attached_stop="105"), "sold short"),
         (buy("1.0000000001"), "9 decimals"),
         (buy(limit_price="100.001"), "finer than a cent"),
         (buy(attached_stop="95.001"), "finer than a cent"),
@@ -461,6 +458,7 @@ def test_the_same_id_is_never_sent_twice(paper) -> None:
 
 
 def test_a_duplicate_refusal_finds_the_order(paper) -> None:
+    paper.fake.moved["ACME"] = Decimal(10)
     paper.fake.fail("GET", "/v2/orders:by_client_order_id", 404)
     held = paper.fake.add(client_order_id=PROPOSAL, side="sell", limit_price="101")
     paper.fake.fail("GET", "/v2/orders:by_client_order_id", 500, times=3)

@@ -32,9 +32,15 @@ from quantflux_exec.models import (
     StopOut,
     Strategy,
     instrument_key,
+    order_quantities,
 )
+from quantflux_exec.options import capped as _capped
+from quantflux_exec.options import intrinsic as _intrinsic
+from quantflux_exec.options import read_key
 
 CLOCK_SKEW_SECONDS = 5
+# Longer than any run of days the market has been closed in living memory.
+LONGEST_CLOSURE_SECONDS = 7 * 24 * 3600
 HUNDRED = Decimal(100)
 
 
@@ -44,8 +50,22 @@ class Check(Frozen):
     detail: str
 
 
+class RestingStop(Frozen):
+    """An open stop that an order would take the place of."""
+
+    broker_order_id: str
+    instrument: str
+    # What it would trade, signed: negative sells.
+    quantity: Decimal
+    stop_price: Decimal
+    # A part of it has filled: the broker replaces no such stop.
+    part_filled: bool = False
+
+
 class GateContext(Frozen):
     now: AwareDatetime
+    # When the market last closed, for orders that wait for the next open.
+    closed_since: AwareDatetime | None
     limits: RiskLimits
     strategy: Strategy | None
     portfolio: Portfolio
@@ -64,6 +84,10 @@ class GateContext(Frozen):
     last_exits: dict[str, AwareDatetime] | None
     stop_outs: tuple[StopOut, ...] | None
     reconciliation: ReconciliationState | None
+    # The stop this order says it moves, and what the broker shows of it: None when it
+    # shows no such stop at rest.
+    moves: str | None = None
+    moved_stop: RestingStop | None = None
 
 
 def _pass(name: str, detail: str = "Within limits") -> Check:
@@ -223,7 +247,8 @@ def premium_at_risk(order: Order) -> Decimal | None:
     """
     longs = [leg for leg in order.legs if leg.option and leg.side == "buy"]
     if not longs:
-        return Decimal(0)
+        # One sold option is covered or refused. Several at once are no such thing.
+        return Decimal(0) if len(order.legs) == 1 else None
     if order.limit_price is None:
         return None
     legs = [leg for leg in order.legs if leg.option]
@@ -238,17 +263,16 @@ def premium_at_risk(order: Order) -> Decimal | None:
     return max(Decimal(0), loss) * HUNDRED * order.quantity
 
 
-def _intrinsic(option: OptionContract, spot: Decimal) -> Decimal:
-    strike = option.strike
-    gain = spot - strike if option.right == "call" else strike - spot
-    return max(Decimal(0), gain)
-
-
 def max_loss(order: Order) -> Decimal | None:
     """Worst-case loss of an entry, or None when it is not defined by the order."""
     if order.purpose != "entry" or _is_short_stock(order):
         return None
-    if any(leg.option for leg in order.legs):
+    first = order.legs[0]
+    if first.option and len(order.legs) == 1 and first.side == "sell":
+        if first.option.right == "call" or order.limit_price is None:
+            return None  # the shares that cover it lose what shares lose
+        return units(order, first) * HUNDRED * (first.option.strike - order.limit_price)
+    if first.option:
         return premium_at_risk(order)
     if order.limit_price is None:
         return None
@@ -409,39 +433,6 @@ def _net(
     return net
 
 
-Cap = tuple[OptionContract, OptionContract, Decimal]
-
-
-def _capped(
-    net: dict[OptionContract, Decimal],
-) -> tuple[list[Cap], list[tuple[OptionContract, Decimal]]]:
-    """Which long option caps which short one, among options of one right.
-
-    A long option caps a short one when it expires no earlier. Returns the
-    (short, long, contracts) pairs, then the (short, contracts) left uncapped.
-    """
-    longs = sorted(
-        ([option, quantity] for option, quantity in net.items() if quantity > 0),
-        key=lambda item: item[0].expiry,
-    )
-    shorts = sorted(
-        ((option, -quantity) for option, quantity in net.items() if quantity < 0),
-        key=lambda item: item[0].expiry,
-        reverse=True,
-    )
-    caps, left = [], []
-    for option, short in shorts:
-        for long in longs:
-            used = min(long[1], short)
-            if long[0].expiry >= option.expiry and used > 0:
-                caps.append((option, long[0], used))
-                long[1] -= used
-                short -= used
-        if short > 0:
-            left.append((option, short))
-    return caps, left
-
-
 def _uncovered(holdings: list[Holding], underlying: str, right: str) -> list:
     """The (contract, contracts) of one right with no long option to cap them."""
     return _capped(_net(holdings, underlying, right))[1]
@@ -459,6 +450,81 @@ def _call_shortfall(holdings: list[Holding], underlying: str) -> Decimal:
         if name == underlying and asset_class == "stock"
     )
     return max(Decimal(0), short - max(Decimal(0), shares) / HUNDRED)
+
+
+def _bare_above(holdings: list[Holding], underlying: str) -> Decimal:
+    """Contracts' worth of a rise that nothing held stops, short stock included."""
+    net = Decimal(0)
+    for name, kind, option, quantity in holdings:
+        if name == underlying and kind == "stock":
+            net += quantity / HUNDRED
+        elif name == underlying and option is not None and option.right == "call":
+            net += quantity
+    return max(Decimal(0), -net)
+
+
+# More resting orders than this on one stock are taken to sell all they can.
+RESTING_SETS = 8
+
+
+def _resting(order: Order, ctx: GateContext) -> list[list[Holding]]:
+    """What each resting order would still add to the book. A flatten's rivals go
+    before it is sent, so they are left out."""
+    gone = {item.broker_order_id for item in rivals(order, ctx)}
+    if order.purpose != "flatten":
+        gone = set()
+    found = []
+    for item in ctx.open_orders or ():
+        if item.broker_order_id in gone:
+            continue
+        legs = []
+        for key, quantity in item.remaining.items():
+            name, option = read_key(key)
+            legs.append((name, "option" if option else "stock", option, quantity))
+        found.append(legs)
+    if len(found) > RESTING_SETS:
+        return [[leg for legs in found for leg in legs if leg[3] < 0]]
+    return found
+
+
+def _worst_of(
+    measure: Callable[[list[Holding]], Decimal],
+    book: list[Holding],
+    resting: list[list[Holding]],
+) -> Decimal:
+    """The most a measure comes to, whichever of the resting orders fill."""
+    books = [book]
+    for legs in resting:
+        books += [found + legs for found in books]
+    return max(measure(found) for found in books)
+
+
+def _bares_a_call(order: Order, before, after, resting) -> str | None:
+    """Why an order would leave a loss without a ceiling, or None."""
+    name = order.underlying
+
+    def rises(measure: Callable[[list[Holding], str], Decimal]) -> bool:
+        now, then = (
+            _worst_of(lambda book: measure(book, name), book, resting)
+            for book in (before, after)
+        )
+        return then > now
+
+    now = _call_shortfall(after, name) > _call_shortfall(before, name)
+    if now or rises(_call_shortfall):
+        text = "Short calls would exceed long calls and held shares"
+        return text if now else f"{text}, with the orders that rest here filled"
+    short = any(kind == "stock" and n == name and q < 0 for n, kind, _, q in before)
+    if order.purpose != "entry" and short and rises(_bare_above):
+        return (
+            "This bought call caps the loss of the short stock beside it: buy the "
+            "shares back first"
+        )
+    if order.purpose == "entry" and any(
+        _call_shortfall(before, held) for held in {item[0] for item in before}
+    ):
+        return "A call is sold here without cover. Buy it back before anything else"
+    return None
 
 
 def _put_obligation(holdings: list[Holding]) -> Decimal:
@@ -497,41 +563,51 @@ def order_debit(order: Order, ctx: GateContext) -> Decimal | None:
     return units(order, leg) * leg.multiplier * price
 
 
+def _wrong_expiry(order: Order, ctx: GateContext) -> str | None:
+    """Why the last day of an option entry does not do, or None."""
+    expiries = {leg.option.expiry for leg in order.legs if leg.option}
+    if order.purpose != "entry" or not expiries:
+        return None
+    if len(expiries) > 1:
+        return "Legs with different expiries have no defined risk here"
+    days = (expiries.pop() - trading_date(ctx)).days
+    allowed = ctx.strategy is not None and ctx.strategy.allow_short_expiry
+    # Alpaca stops new positions during that day and closes others by itself.
+    if days <= 0 or (days < ctx.limits.options.min_days_to_expiry and not allowed):
+        return f"Expiry is {days} days away"
+    return None
+
+
 def check_options_defined_risk(order: Order, ctx: GateContext) -> Check:
     """Every short option stays capped, on the book as it would be after a fill.
 
     Runs for exits too: selling the long leg of a spread or the shares under a
     covered call would leave a naked short. An order may leave a shortfall
-    only if it makes no shortfall worse.
+    only if it makes no shortfall worse. A closing order that does not
+    raise what short puts need is never refused for what it costs. Otherwise a short
+    put, whose loss has a ceiling, could lock in a short stock, whose loss has none.
     """
     name = "options_defined_risk"
-    legs = [leg for leg in order.legs if leg.option]
-    if order.purpose == "entry" and legs:
-        expiries = {leg.option.expiry for leg in legs}
-        if len(expiries) > 1:
-            return _fail(name, "Legs with different expiries have no defined risk here")
-        days = (expiries.pop() - trading_date(ctx)).days
-        allowed = ctx.strategy is not None and ctx.strategy.allow_short_expiry
-        if days < 0 or (days < ctx.limits.options.min_days_to_expiry and not allowed):
-            return _fail(name, f"Expiry is {days} days away")
-
+    wrong = _wrong_expiry(order, ctx)
+    if wrong is not None:
+        return _fail(name, wrong)
     before = _book(ctx)
     after = _projected(order, ctx)
-    if _call_shortfall(after, order.underlying) > _call_shortfall(
-        before, order.underlying
-    ):
-        return _fail(name, "Short calls would exceed long calls and held shares")
+    if ctx.open_orders is None and any(option for _, _, option, _ in before + after):
+        return _fail(name, "Open orders are not known, so what covers what is not")
+    resting = _resting(order, ctx)
+    bare = _bares_a_call(order, before, after, resting)
+    if bare is not None:
+        return _fail(name, bare)
 
-    def put_shortfall(holdings: list[Holding], cash: Decimal) -> Decimal:
-        return max(Decimal(0), _put_obligation(holdings) - cash)
-
+    owed, owes = (_worst_of(_put_obligation, book, resting) for book in (before, after))
+    if order.purpose != "entry" and owes <= owed:
+        return _pass(name, "Closes a position and asks no more of short puts")
     debit = order_debit(order, ctx)
     cash = ctx.portfolio.cash
     if debit is None:
-        if _put_obligation(after) > _put_obligation(before):
-            return _fail(name, "No price to measure the cash short puts need")
-        debit = Decimal(0)
-    if put_shortfall(after, cash - debit) > put_shortfall(before, cash):
+        return _fail(name, "No price to measure the cash short puts need")
+    if max(Decimal(0), owes - cash + debit) > max(Decimal(0), owed - cash):
         return _fail(name, _cash_reason(after))
     return _pass(name, "Every short option stays covered after the order")
 
@@ -621,6 +697,69 @@ def check_options_size(order: Order, ctx: GateContext) -> Check:
     )
 
 
+def check_option_quotes(order: Order, ctx: GateContext) -> Check:
+    """An option is opened only where it can be sold again at a known, near price.
+
+    The middle of a wide quote is a price nobody pays, and what lies between bid and ask
+    is the first loss of the position.
+    """
+    name = "option_quotes"
+    if order.purpose != "entry" or not any(leg.option for leg in order.legs):
+        return _pass(name, "No option opened")
+    limits, widest, indicative = ctx.limits.options, Decimal(0), False
+    for leg in order.legs:
+        quote = leg_quote(order, leg, ctx)
+        if quote is None or quote.bid is None or quote.ask is None:
+            return _fail(name, "An option has no bid and ask")
+        if not 0 <= quote.bid <= quote.ask or quote.ask == 0:
+            return _fail(name, "An option's bid and ask do not make sense")
+        middle = (quote.bid + quote.ask) / 2
+        widest = max(widest, (quote.ask - quote.bid) / middle * HUNDRED)
+        indicative = indicative or quote.indicative
+    if indicative and not limits.indicative_quotes:
+        return _fail(
+            name,
+            "These quotes are indicative, not the exchanges' own. The owner allows "
+            "that on paper with options.indicative_quotes in the risk limits",
+        )
+    detail = f"The widest quote is {widest:.1f}% against {limits.max_spread_pct}%"
+    if widest > limits.max_spread_pct:
+        return _fail(name, detail)
+    if indicative:
+        detail += ". THE QUOTES ARE INDICATIVE, not the exchanges' own"
+        return Check(name=name, status="warn", detail=detail)
+    return _pass(name, detail)
+
+
+def check_stop_move(order: Order, ctx: GateContext) -> Check:
+    """A stop moves only where it lowers risk, for the same shares.
+
+    Up under a long, down over a short, and not past the last price, where it would
+    trigger at once.
+    """
+    name = "stop_move"
+    if ctx.moves is None:
+        return _pass(name, "Moves no stop")
+    stop = ctx.moved_stop
+    if stop is None or stop.broker_order_id != ctx.moves:
+        return _fail(name, "The stop to move does not rest at the broker")
+    if order.purpose != "exit" or order.order_type != "stop":
+        return _fail(name, "Only a stop takes the place of a stop")
+    if stop.part_filled:
+        return _fail(name, "The stop is filling. Flatten what is left instead")
+    if order_quantities(order) != {stop.instrument: stop.quantity}:
+        return _fail(name, "The moved stop must be for the same shares")
+    sign = 1 if stop.quantity < 0 else -1
+    if (order.stop_price - stop.stop_price) * sign <= 0:
+        return _fail(name, "A stop only moves up under a long, or down over a short")
+    quote = leg_quote(order, order.legs[0], ctx)
+    if quote is None:
+        return _fail(name, "No quote to compare the new stop with")
+    if (quote.price - order.stop_price) * sign <= 0:
+        return _fail(name, "The new stop would trigger at once")
+    return _pass(name, f"Moves from {stop.stop_price:f} to {order.stop_price:f}")
+
+
 def check_shorts(order: Order, ctx: GateContext) -> Check:
     name = "shorts"
     if order.purpose != "entry" or not _is_short_stock(order):
@@ -703,6 +842,13 @@ def check_crypto(order: Order, ctx: GateContext) -> Check:
     return _cap(name, held + bought, ctx.limits.crypto_max_pct, ctx, "Crypto")
 
 
+def _waits_for_better(order: Order, reference: Decimal) -> bool:
+    """An exit that rests, and can only fill at a better price than the last one."""
+    if order.purpose != "exit" or len(order.legs) != 1:
+        return False
+    return (order.limit_price - reference) * -order.legs[0].sign > 0
+
+
 def check_order_type(order: Order, ctx: GateContext) -> Check:
     name = "order_type"
     if order.order_type == "market" and order.purpose != "flatten":
@@ -719,23 +865,140 @@ def check_order_type(order: Order, ctx: GateContext) -> Check:
         reference += (leg.sign if len(order.legs) > 1 else 1) * leg.ratio * quote.price
     if reference == 0:
         return _fail(name, "Net reference price is zero")
+    if _waits_for_better(order, reference):
+        return _pass(name, "A target that waits for a better price")
     distance = abs(order.limit_price - reference) / abs(reference) * HUNDRED
     limit = ctx.limits.order.max_limit_distance_pct
     detail = f"Limit is {distance:.2f}% from the last price against {limit}%"
     return _fail(name, detail) if distance > limit else _pass(name, detail)
 
 
+def _covers_short_stock(order: Order) -> bool:
+    leg = order.legs[0]
+    return order.purpose != "entry" and leg.asset_class == "stock" and leg.side == "buy"
+
+
+def _always_closes(order: Order, ctx: GateContext) -> bool:
+    """Whether a close may end over the cap, because what it leaves is bounded.
+
+    Buying back options that were sold: whatever the price does, that changes the result
+    by what they pay out, which is never below zero, less what is paid now. So the most
+    the book can lose grows by no more than the debit.
+
+    Selling held stock: the risk may rise. But no sold call is left bare, which
+    `check_options_defined_risk` sees to, and a bought option loses no more than it is
+    worth. And a book that nobody can close is worse: stock and a bought put can each
+    hold the other in.
+
+    Flattening bought options, when only bought options are left: those lose no more
+    than they are worth. Among many of them no single step may lower the exposure.
+    """
+    if order.purpose == "entry":
+        return False
+    only_bought = all(
+        option and quantity > 0 for _, _, option, quantity in _left_over(order, ctx)
+    )
+    if order.purpose == "flatten" and only_bought:
+        return True
+    return order.legs[0].asset_class == "stock" or all(
+        leg.side == "buy" for leg in order.legs
+    )
+
+
+def _most_left(left: list[Holding], ctx: GateContext) -> str:
+    """The most the rest of a book in one underlying can lose from here, in words."""
+    if not left:
+        return "nothing"
+    if any(kind == "stock" and quantity < 0 for _, kind, _, quantity in left):
+        return "NO LIMIT: short stock is left"
+    if _call_shortfall(left, left[0][0]):
+        return "NO LIMIT: a sold call is left without cover"
+    total = _put_obligation(left) + sum(
+        _intrinsic(short, long.strike) * contracts * HUNDRED
+        for right in ("call", "put")
+        for short, long, contracts in _capped(_net(left, left[0][0], right))[0]
+    )
+    for name, _, option, quantity in left:
+        if quantity > 0:
+            quote = ctx.quotes.get(instrument_key(name, option))
+            if quote is None:
+                return f"NOT MEASURED: no quote for {instrument_key(name, option)}"
+            total += quantity * (HUNDRED if option else 1) * quote.price
+    return f"{total.normalize():f}"
+
+
+def _left_over(order: Order, ctx: GateContext) -> list[Holding]:
+    """What an order leaves of a book in its underlying."""
+    sums: dict[tuple, Decimal] = {}
+    for name, kind, option, quantity in _projected(order, ctx):
+        if name == order.underlying:
+            place = (name, kind, option)
+            sums[place] = sums.get(place, Decimal(0)) + quantity
+    return [(*place, quantity) for place, quantity in sums.items() if quantity]
+
+
+# Names shown of a longer list. The person's text has room for no more.
+NAMES_SHOWN = 4
+
+
+def _names(holdings: Iterable[Holding]) -> str:
+    names = sorted(instrument_key(name, option) for name, _, option, _ in holdings)
+    more = len(names) - NAMES_SHOWN
+    text = ", ".join(names[:NAMES_SHOWN])
+    return f"{text} and {more} more" if more > 0 else text
+
+
+def _over_the_cap(
+    order: Order, after: Decimal, found: Check, ctx: GateContext
+) -> Check:
+    """A close that goes on although it ends over the cap, and what it leaves."""
+    left = _left_over(order, ctx)
+    # A sold call stands on what is left, so it goes before that.
+    sold = [h for h in left if h[2] and h[2].right == "call" and h[3] < 0]
+    same_side = [
+        (name, kind, option, quantity)
+        for name, kind, option, quantity in left
+        if quantity * (-1 if option and option.right == "put" else 1) * after > 0
+    ]
+    detail = (
+        f"{found.detail}. It closes a position, so it goes on. Left: {_names(left)}. "
+        f"The most that can lose now: {_most_left(left, ctx)}. "
+        f"Close next: {_names(sold or same_side)}"
+    )
+    return Check(name=found.name, status="warn", detail=detail)
+
+
+def _close_first(order: Order, after: Decimal, parts: dict[str, Decimal]) -> str:
+    """What to close before a hedge, so that the rest does not stand bare."""
+    if order.purpose == "entry":
+        return ""
+    same_side = sorted(key for key, value in parts.items() if value * after > 0)
+    return f". This would close a hedge: first close some of {', '.join(same_side)}"
+
+
 def check_position_size(order: Order, ctx: GateContext) -> Check:
+    """Exposure to one underlying, also when a close would lay it bare.
+
+    Buying back short stock always passes: its loss has no ceiling. So does a flatten
+    nobody can measure, as in a halted stock: it is the way out.
+    """
     name = "position_size"
+    if _covers_short_stock(order):
+        return _pass(name, "Buys back short stock, whose loss has no ceiling")
     underlying = ctx.quotes.get(order.underlying)
     added = order_exposure(order, ctx)
     if underlying is None or added is None:
-        return _fail(name, "No underlying quote or option delta")
-    current = sum(
-        _position_exposure(position, underlying.price)
+        missing = "No underlying quote or option delta"
+        if order.purpose == "flatten":
+            detail = f"NOT MEASURED: {missing}. A flatten does not wait"
+            return Check(name=name, status="warn", detail=detail)
+        return _fail(name, missing)
+    parts = {
+        position.key: _position_exposure(position, underlying.price)
         for position in ctx.portfolio.positions
         if position.underlying == order.underlying
-    )
+    }
+    current = sum(parts.values(), Decimal(0))
     after = current + added
     if abs(after) <= abs(current):
         return _pass(name, "Reduces exposure to this underlying")
@@ -747,7 +1010,17 @@ def check_position_size(order: Order, ctx: GateContext) -> Check:
     label = "Delta-adjusted exposure"
     if times > 1:
         label += f", counted {times:f} times for the fund's leverage,"
-    return _cap(name, abs(after) * times, limit, ctx, label)
+    found = _cap(name, abs(after) * times, limit, ctx, label)
+    if found.status != "fail":
+        return found
+    unread = order.purpose == "exit" and ctx.limits.unattended_paper_orders
+    if unread and order.legs[0].asset_class == "stock":
+        # Nobody reads the warning, so nobody closes what is left.
+        detail = f"{found.detail}. No person is asked, so only a flatten may do this"
+        return _fail(name, detail)
+    if _always_closes(order, ctx):
+        return _over_the_cap(order, after, found, ctx)
+    return _fail(name, found.detail + _close_first(order, after, parts))
 
 
 def _decline(
@@ -866,6 +1139,8 @@ def check_day_trades(order: Order, ctx: GateContext) -> Check:
     name = "day_trades"
     if order.purpose == "flatten":
         return _pass(name, "Flattening is never blocked")
+    if ctx.moves is not None:
+        return _pass(name, "Moving a stop trades nothing")
     broker = route(order, ctx)
     limits = ctx.limits.day_trades
     if broker is None or broker in limits.exempt_brokers:
@@ -887,6 +1162,18 @@ def check_day_trades(order: Order, ctx: GateContext) -> Check:
     return _fail(name, detail) if opened_today else _pass(name, detail)
 
 
+def _since_the_close(quote: Quote, ctx: GateContext) -> float:
+    """How old a closing price may be while its market stays closed, else 0.
+
+    For an order that waits for the next open there is no newer price than the last
+    close. No holiday keeps the market shut for longer than the cap.
+    """
+    if ctx.closed_since is None or quote.as_of < ctx.closed_since:
+        return 0
+    shut = (ctx.now - ctx.closed_since).total_seconds()
+    return shut if shut <= LONGEST_CLOSURE_SECONDS else 0
+
+
 def check_freshness(order: Order, ctx: GateContext) -> Check:
     name = "data_freshness"
     if order.purpose == "flatten":
@@ -903,7 +1190,7 @@ def check_freshness(order: Order, ctx: GateContext) -> Check:
         if quote is None:
             return _fail(name, f"No quote for {key}")
         age = (ctx.now - quote.as_of).total_seconds()
-        if not -CLOCK_SKEW_SECONDS <= age <= limit:
+        if not -CLOCK_SKEW_SECONDS <= age <= max(limit, _since_the_close(quote, ctx)):
             return _fail(name, f"Quote for {key} is {age:.0f} s old against {limit} s")
     if order.purpose == "entry":
         if ctx.regime is None:
@@ -963,6 +1250,8 @@ CHECKS: tuple[Callable[[Order, GateContext], Check], ...] = (
     check_leverage,
     check_options_defined_risk,
     check_options_size,
+    check_option_quotes,
+    check_stop_move,
     check_shorts,
     check_margin,
     check_crypto,

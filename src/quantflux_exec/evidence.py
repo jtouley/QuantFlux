@@ -19,22 +19,34 @@ Its texts are ours. They name order IDs and dates, never what a broker or a mode
 wrote.
 """
 
+import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import accumulate, groupby
 from typing import Any, Literal
 
+import yaml
 from pydantic import AwareDatetime
 
 from quantflux_exec.history import LedgerAdjustment, recorded_adjustments
 from quantflux_exec.ledger import Ledger
-from quantflux_exec.models import EXCHANGE_TIME, Finite, Frozen, Order
+from quantflux_exec.models import (
+    EXCHANGE_TIME,
+    Finite,
+    Frozen,
+    Order,
+    key_multiplier,
+)
 from quantflux_exec.reconcile import unsettled
 
 # The one answer that comes from a person.
 BY_A_PERSON = "elicitation"
+# Nobody was asked. It counts only where the owner's limits, as recorded at that start
+# of the gateway, said that paper orders go without a question.
+UNATTENDED = "unattended"
 # The one that follows from it: the entry's own prompt said a stop would be sent.
 WITH_THE_ENTRY = "agreed_with_entry"
 # Money that no fill explains, as a share of the opening cash. Paper trading has no
@@ -43,9 +55,17 @@ WITH_THE_ENTRY = "agreed_with_entry"
 UNEXPLAINED_SHARE = Decimal("0.001")
 # A fill this near to a reading may be in it or not.
 READING_SLACK = timedelta(minutes=2)
+EVENT_SLACK = timedelta(hours=36)
 LOSS_CHECKS = frozenset({"daily_loss", "drawdown", "stoploss_guard"})
 CENT = Decimal("0.01")
-UNREADABLE = (ArithmeticError, AttributeError, KeyError, TypeError, ValueError)
+UNREADABLE = (
+    ArithmeticError,
+    AttributeError,
+    KeyError,
+    TypeError,
+    ValueError,
+    yaml.YAMLError,
+)
 
 
 class Reading(Frozen):
@@ -74,6 +94,8 @@ class Trade(Frozen):
     quantity: Finite
     price: Finite
     filled_at: AwareDatetime
+    # What became of an option, when no order made this.
+    event: str | None = None
 
 
 class Start(Frozen):
@@ -85,6 +107,8 @@ class Start(Frozen):
     strategies: dict[str, str]
     code: str
     follow_up: str
+    # Whether its limits let paper orders go without a question to a person.
+    unattended: bool
 
 
 class Evidence(Frozen):
@@ -100,6 +124,8 @@ class Evidence(Frozen):
     lost: int
     found: int
     kills: int
+    # Orders that went out with nobody asked.
+    unattended: int
     # Facts that change no verdict.
     notes: tuple[str, ...]
     lowest_cash: Decimal | None
@@ -172,8 +198,17 @@ def _reading(event: dict[str, Any]) -> Reading:
 
 def _trade(event: dict[str, Any]) -> tuple[str, Trade]:
     payload = event["payload"]
-    fields = {name: payload[name] for name in Trade.model_fields}
+    fields = {name: payload.get(name) for name in Trade.model_fields}
     return payload["fill_id"], Trade.model_validate(fields)
+
+
+def _allowed_unattended(limits: dict[str, str]) -> bool:
+    """What the limits said, read from their own recorded text."""
+    if hashlib.sha256(limits["text"].encode()).hexdigest() != limits["sha256"]:
+        raise ValueError("the text is not the one that was hashed")
+    said = yaml.safe_load(limits["text"])
+    allowed = said.get("unattended_paper_orders", False) is True
+    return allowed and said.get("mode") == "paper"
 
 
 def _start(event: dict[str, Any]) -> Start:
@@ -185,6 +220,7 @@ def _start(event: dict[str, Any]) -> Start:
         strategies={k: v["sha256"] for k, v in payload["strategies"].items()},
         code=payload["code_sha256"],
         follow_up=payload["follow_up"],
+        unattended=_allowed_unattended(payload["limits"]),
     )
 
 
@@ -193,7 +229,9 @@ class _Chain:
 
     def __init__(self, reader: _Reader, strategy: str, starts: Iterable[Start]) -> None:
         self.strategy = strategy
+        starts = tuple(starts)
         self.sentences = {start.id: start.follow_up for start in starts}
+        self.unattended = {start.id for start in starts if start.unattended}
         self.proposals = {event["id"]: event for event in reader.events("proposal")}
         self.intents = {event["id"]: event for event in reader.events("intent")}
         self.checks = self._by_proposal(reader.events("check"))
@@ -233,48 +271,73 @@ class _Chain:
             return "no proposal"
         if order.strategy_id != self.strategy:
             return "a proposal of another strategy"
-        sent = self._sent(proposal_id)
+        sent = self.sent(proposal_id)
         if sent is None:
             return "no mark that the gateway sent it"
-        answers = self._by_a_person(proposal_id, sent)
+        answers = self._agreed(proposal_id, sent)
         if not answers:
             return "no person's confirmation before it was sent"
         return self._check_gap(proposal_id, answers[-1], sent, records)
 
-    def _sent(self, proposal_id: str) -> datetime | None:
+    def sent(self, proposal_id: str) -> datetime | None:
         intent = self.intents.get(proposal_id)
         if intent is None or intent["payload"].get("proposal_id") != proposal_id:
             return None
         return _at(intent)
 
-    def _by_a_person(self, proposal_id: str, sent: datetime) -> list[dict[str, Any]]:
-        """Every yes a person gave to a prompt they were shown, before the send."""
+    def _allowed(self, proposal_id: str, answer: dict[str, Any]) -> bool:
+        """Whether a person said yes, or the limits in force needed nobody to."""
+        method = answer["payload"].get("method")
+        if method != UNATTENDED:
+            return method == BY_A_PERSON
+        named = answer["payload"].get("check_id")
+        ran = [c for c in self.checks.get(proposal_id, []) if c["id"] == named]
+        return bool(ran) and ran[0]["payload"].get("start") in self.unattended
+
+    def went_unasked(self) -> int:
+        """Orders sent on no person's word."""
+        return sum(
+            any(answer["payload"].get("method") == UNATTENDED for answer in answers)
+            for proposal_id, answers in self.answers.items()
+            if proposal_id in self.intents
+        )
+
+    def _agreed(self, proposal_id: str, sent: datetime) -> list[dict[str, Any]]:
+        """Every yes to a text as it was shown, before the send."""
         return [
             answer
             for answer in self.answers.get(proposal_id, [])
             if answer["payload"].get("confirmed") is True
-            and answer["payload"].get("method") == BY_A_PERSON
+            and self._allowed(proposal_id, answer)
             and answer["payload"].get("shown")
             and _at(answer) <= sent
         ]
 
     def follow_gap(
-        self, proposal_id: str, records: Iterable[dict[str, Any]], filled: Decimal
+        self,
+        proposal_id: str,
+        records: Iterable[dict[str, Any]],
+        filled: Decimal,
+        moves: Mapping[str, Decimal],
     ) -> str | None:
         """What is missing between a follow-up stop and the prompt that promised it.
 
-        The entry's own chain is judged apart. `filled` is what the entry bought.
+        The entry's own chain is judged apart. `filled` is what the entry bought, and
+        `moves` are the prices a person has moved its stop to. The follow-up names the
+        one it took, so that a move the broker turned down counts for nothing.
         """
         entry_id = self.follows(proposal_id)
         stop, entry = self.order(proposal_id), self.order(entry_id)
         if stop is None or entry is None or self.follows(entry_id) is not None:
             return "a stop that follows no entry"
-        if not _is_the_stop_of(stop, entry, filled):
+        sent, entered = self.sent(proposal_id), self.sent(entry_id)
+        source = self.proposals[proposal_id]["payload"].get("price_from")
+        price = entry.attached_stop if source is None else moves.get(source)
+        if not _is_the_stop_of(stop, entry, filled, price):
             return "a stop that is not the one its entry carried, for what filled"
-        sent, entered = self._sent(proposal_id), self._sent(entry_id)
         if sent is None or entered is None:
             return "no mark that the gateway sent it"
-        promised = {a["id"]: a for a in self._by_a_person(entry_id, entered)}
+        promised = {a["id"]: a for a in self._agreed(entry_id, entered)}
         for answer in reversed(self.answers.get(proposal_id, [])):
             said = answer["payload"]
             agreed = promised.get(said.get("agreed_in"))
@@ -325,7 +388,9 @@ class _Chain:
         return self._named_otherwise(ours | {"follows": None}, records)
 
 
-def _is_the_stop_of(stop: Order, entry: Order, filled: Decimal) -> bool:
+def _is_the_stop_of(
+    stop: Order, entry: Order, filled: Decimal, price: Decimal | None
+) -> bool:
     """Whether an order is the stop an entry carried, for the part that filled."""
     if entry.purpose != "entry" or entry.attached_stop is None or filled == 0:
         return False
@@ -336,7 +401,7 @@ def _is_the_stop_of(stop: Order, entry: Order, filled: Decimal) -> bool:
         "quantity": abs(filled),
         "order_type": "stop",
         "limit_price": None,
-        "stop_price": entry.attached_stop,
+        "stop_price": price,
         "purpose": "exit",
         "attached_stop": None,
     }
@@ -359,7 +424,7 @@ class _Orders:
         self.stops = {item.get("stop_order_id") for item in self.records} | {
             item.get("broker_order_id")
             for item in self.records
-            if chain.follows(item.get("proposal_id"))
+            if chain.follows(item.get("proposal_id")) or item.get("moves")
         }
         self.stops.discard(None)
         # Stops the gateway cancelled itself to send a flatten.
@@ -391,7 +456,9 @@ class _Orders:
 
     def known(self) -> list[str]:
         ids = set(self.proposal_of)
-        ids |= {trade.broker_order_id for trade in self.fills.values()}
+        # An option that expires or is exercised has no order to be judged by.
+        traded = [trade for trade in self.fills.values() if trade.event is None]
+        ids |= {trade.broker_order_id for trade in traded}
         for _, seen, _ in self.runs:
             ids |= seen
         return sorted(ids)
@@ -412,9 +479,25 @@ class _Orders:
             if entry_id is None:
                 return self.chain.gap(proposal_id, records)
             filled = self._filled(self.entry_ids.get(entry_id, ()))
-            return self.chain.follow_gap(proposal_id, records, filled)
+            moves = self._moves_of(entry_id)
+            return self.chain.follow_gap(proposal_id, records, filled, moves)
         except UNREADABLE:
             return "a record that cannot be read"
+
+    def _moves_of(self, entry_id: str) -> dict[str, Decimal]:
+        """Proposals that moved an entry's stop with a person's yes, and to what."""
+        ids, found = set(), {}
+        for record in self.records:
+            proposal_id = record.get("proposal_id")
+            if self.chain.follows(proposal_id) == entry_id:
+                ids.add(record.get("broker_order_id"))
+            elif record.get("moves") in ids - {None} and record.get("broker_order_id"):
+                order = self.chain.order(proposal_id)
+                own = [r for r in self.records if r.get("proposal_id") == proposal_id]
+                if order is not None and self.chain.gap(proposal_id, own) is None:
+                    ids.add(record.get("broker_order_id"))
+                    found[proposal_id] = order.stop_price
+        return found
 
     def _filled(self, order_ids: Iterable[str]) -> Decimal:
         wanted = set(order_ids)
@@ -511,9 +594,10 @@ class _Orders:
         if order is None or not parents:
             return False
         filled = self._filled(parents[:1])
-        confirmed = {order.underlying: f"{-order.quantity.normalize():f}"}
+        size = order.quantity if order.legs[0].side == "buy" else -order.quantity
+        confirmed = {order.underlying: f"{-size.normalize():f}"}
         whole = json.loads(item["at_broker"]) == confirmed
-        return whole and 0 < filled < order.quantity
+        return whole and filled * size > 0 and abs(filled) < order.quantity
 
     @staticmethod
     def _words(item: dict[str, str]) -> str:
@@ -526,6 +610,62 @@ class _Orders:
             "price_mismatch": "its price differs at the broker",
             "unrecorded": "at the broker, and its record is missing here",
         }.get(item["kind"], "a difference this version does not know")
+
+
+def _cash_of(trade: Trade) -> Decimal:
+    return -trade.quantity * trade.price * key_multiplier(trade.instrument)
+
+
+# More of them than this around one reading are taken to have happened together.
+EVENTS_APART = 10
+
+
+def _sums(parts: Sequence[Decimal]) -> list[Decimal]:
+    """What some of these can come to, whichever they are."""
+    parts = [part for part in parts if part]
+    apart, rest = parts[:EVENTS_APART], parts[EVENTS_APART:]
+    found = [Decimal(0)]
+    for cash in [*apart, sum(rest, Decimal(0))]:
+        found += [some + cash for some in found]
+    return sorted(set(found))
+
+
+class _EventCash:
+    """What options by themselves can have moved by a reading, after the first one.
+
+    An exercise is dated by its day. Alpaca posts it that evening, on paper the day
+    after, and the cash can move before either. So the first reading may hold the cash
+    of its own day already, or not. Which it was is the same for every later one.
+    """
+
+    def __init__(self, events: Iterable[Trade], opening: datetime) -> None:
+        moved = [(event.filled_at, _cash_of(event)) for event in events]
+        day = new_york_day(opening)
+        self.early = [item for item in moved if new_york_day(item[0]) <= day]
+        self.later = [item for item in moved if new_york_day(item[0]) > day]
+        self.missing = _sums([cash for _, cash in self.early])
+
+    def explains(self, at: datetime, differences: Sequence[Decimal], allowed) -> bool:
+        """Whether one of these differences is what options can have moved by then."""
+
+        def near(when: datetime) -> bool:
+            return abs(when - at) <= EVENT_SLACK
+
+        sure = [cash for when, cash in self.later if when < at and not near(when)]
+        maybe = _sums([cash for when, cash in self.later if near(when)])
+        done = sum(sure, Decimal(0))
+        fits = [
+            early
+            for early in self.missing
+            if any(
+                abs(difference - done - some - early) <= allowed
+                for difference in differences
+                for some in maybe
+            )
+        ]
+        if fits and not any(near(when) for when, _ in self.early):
+            self.missing = fits
+        return bool(fits)
 
 
 def _money(
@@ -541,16 +681,24 @@ def _money(
         return [], None
     opening = readings[0].cash
     allowed = abs(opening) * UNEXPLAINED_SHARE
-    path = [opening]
-    for trade in trades:
-        path.append(path[-1] - trade.quantity * trade.price)
+    # What options move in one day is settled together: a spread is no loan.
+    moments = groupby(trades, lambda t: new_york_day(t.filled_at) if t.event else t)
+    steps = [sum(map(_cash_of, moment), Decimal(0)) for _, moment in moments]
+    path = list(accumulate(steps, initial=opening))
+    # What options did by themselves is dated by the day alone, and shows in the cash
+    # some time around that.
+    events = [trade for trade in trades if trade.event]
+    trades = tuple(trade for trade in trades if not trade.event)
+    plain = list(accumulate(map(_cash_of, trades), initial=opening))
     times = [trade.filled_at for trade in trades]
+    moved = _EventCash(events, readings[0].at)
     found: dict[str, list[date]] = {}
     for reading in readings:
         problems = []
         first = sum(at <= reading.at - READING_SLACK for at in times)
         last = sum(at <= reading.at + READING_SLACK for at in times)
-        if all(abs(reading.cash - path[k]) > allowed for k in range(first, last + 1)):
+        differences = [reading.cash - plain[k] for k in range(first, last + 1)]
+        if not moved.explains(reading.at, differences, allowed):
             problems.append("the cash is not what the recorded fills leave")
         if reading.cash < 0:
             problems.append("the account had borrowed money")
@@ -707,6 +855,46 @@ def _open_questions(readings: tuple[Reading, ...]) -> list[str]:
     ]
 
 
+def _short_costs(orders: _Orders, readings: Iterable[Reading]) -> list[str]:
+    """What a paper account leaves out of a short's result, when there was one."""
+    names = {
+        key
+        for reading in readings
+        for key, size in reading.held.items()
+        if size < 0 and key_multiplier(key) == 1
+    }
+    for proposal_id in orders.entry_ids:
+        order = orders.chain.order(proposal_id)
+        if order is not None and order.purpose == "entry":
+            sold = any(
+                leg.side == "sell" and leg.asset_class == "stock" for leg in order.legs
+            )
+            names |= {order.underlying} if sold else set()
+    if not names:
+        return []
+    return [
+        f"SHORTS WERE HELD OR SENT ({', '.join(sorted(names))}). The paper account "
+        "charges no borrowing fee and no dividend that went ex, so their profit here "
+        "is higher than a real account's would have been",
+    ]
+
+
+def _indicative(orders: _Orders) -> list[str]:
+    """Whether an option was ever judged on quotes that were not the exchanges' own."""
+    checks = [check for found in orders.chain.checks.values() for check in found]
+    seen = any(
+        quote.get("indicative")
+        for check in checks
+        for quote in (check["payload"].get("quotes") or {}).values()
+    )
+    if not seen:
+        return []
+    return [
+        "OPTIONS WERE TRADED ON INDICATIVE QUOTES, not the exchanges' own: what they "
+        "cost and brought here is not what they would have in a real account"
+    ]
+
+
 def _notes(
     orders: _Orders,
     readings: tuple[Reading, ...],
@@ -720,6 +908,8 @@ def _notes(
         if not any(at <= look and (after is None or look < after) for look in looks)
     ]
     found = [_told(change) for change in changes]
+    found += _short_costs(orders, readings)
+    found += _indicative(orders)
     seen = _bare(readings, "gateway", set())
     found += [f"{text} (seen between two runs)" for text in seen]
     if blind:
@@ -774,6 +964,7 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
         lost=len(lost),
         found=len(lost & orders.entry_ids.keys()),
         kills=kills,
+        unattended=chain.went_unasked(),
         notes=tuple(_notes(orders, readings, changes)),
         lowest_cash=lowest,
         trades=trades,

@@ -1,47 +1,17 @@
 """Splits, name changes and part fills on the Alpaca paper account."""
 
-import json
 from datetime import timedelta
 from decimal import Decimal
 
 import httpx
 import pytest
 from alpaca_fake import Paper, buy, flatten, sell
-from exec_fixtures import TODAY, place, refusals, result_file
+from exec_fixtures import TODAY, place, refusals
+from paper_desk import findings, next_day, posts, split
 
 from quantflux_exec.alpaca import FOLLOW_UP
 from quantflux_exec.broker import BrokerError
 from quantflux_exec.history import recorded_adjustments
-from quantflux_exec.reconcile import run_reconciliation
-
-
-@pytest.fixture
-def paper(tmp_path, monkeypatch) -> Paper:
-    return Paper(tmp_path, monkeypatch)
-
-
-def posts(paper: Paper) -> list[dict]:
-    return [json.loads(item.content) for item in paper.fake.sent("POST")]
-
-
-def findings(paper: Paper) -> set[tuple[str, str]]:
-    _, result = run_reconciliation(
-        paper.ledger, {"alpaca": paper.broker}, paper.clock(), paper.clock
-    )
-    return {(item.kind, item.what) for item in result.findings}
-
-
-def next_day(paper: Paper) -> None:
-    paper.clock.now += timedelta(days=1)
-    at = (paper.clock.now - timedelta(hours=1)).isoformat()
-    paper.regime = result_file(paper.root, "get_regime", {"state": "calm", "as_of": at})
-
-
-def split(paper: Paper, old: str, new: str, price: str, **changes) -> None:
-    kind = "FSPLIT" if Decimal(new) > Decimal(old) else "RSPLIT"
-    paper.fake.post("SPLIT", kind, ("ACME", f"-{old}"), ("ACME", new), **changes)
-    paper.fake.prices["ACME"] = Decimal(price)
-
 
 # Corporate actions that are followed ----------------------------------------------
 

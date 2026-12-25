@@ -1,0 +1,16 @@
+# Buys a fall in a fixed list and sells the recovery. Invented numbers: write your own.
+id: my-dip
+asset_classes: [stock]
+universe: [SPY, QQQ, IWM]
+runner_orders_per_day: 20
+research:
+  kind: threshold
+  symbols: [SPY, QQQ, IWM]
+  fall_pct: 7           # buy when the close is 7% under the highest close ...
+  high_days: 30         # ... of the last 30 sessions, today included
+  target_pct: 5         # sell at 5% over the average price paid
+  stop_pct: 12          # optional: sell at 12% under an entry's limit
+  max_days: 60          # optional: sell after this many sessions
+  max_adds: 1           # buy the same fall once more ...
+  add_fall_pct: 6       # ... when it is 6% under the last price paid
+  max_held: 2           # at most two stocks at once

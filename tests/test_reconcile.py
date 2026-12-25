@@ -13,7 +13,6 @@ from exec_fixtures import (
     YES,
     admin,
     arguments,
-    build_world,
     contract,
     environment,
     leg,
@@ -40,11 +39,6 @@ from quantflux_exec.server import gateway_from_environment
 
 EXIT = order(leg("sell"), purpose="exit")
 OUTSIDE = order(quantity=3)
-
-
-@pytest.fixture
-def world(tmp_path: Path):
-    return build_world(tmp_path)
 
 
 def sent(order_id: str | None, an_order=None, **fields) -> PlacedOrder:
@@ -534,6 +528,18 @@ def test_a_stop_bought_after_a_split_must_rest() -> None:
         at="2026-03-02T00:00:00Z",
     )
     fills = [fill(1, "10"), fill(3, "-40"), fill(4, "5")]
-    steps = _steps("ACME", fills, [split])
-    assert _stop_after(Decimal(-5), "o4", "stop", steps) == (-5, True)
-    assert _stop_after(Decimal(-10), "o1", "stop", steps) == (-10, False)
+    for size, entry, expected in ((-5, "o4", (-5, True)), (-10, "o1", (-10, False))):
+        steps = _steps(entry, fills, [split])
+        assert _stop_after(Decimal(size), entry, ["stop"], steps) == expected
+
+
+def test_a_reviewed_position_takes_the_place_of_the_sum() -> None:
+    """Shares arrived that no fill shows, and were sold: the fills add up to -4.
+
+    The owner accepted that nothing is held. The next entry of 5 keeps its whole stop.
+    """
+    from quantflux_exec.reconcile import _Step, _stop_after
+
+    steps = [_Step("o1", Decimal(10), NOW), _Step("exit", Decimal(-14), NOW)]
+    steps += [_Step(None, Decimal(0), NOW, Decimal(0)), _Step("o2", Decimal(5), NOW)]
+    assert _stop_after(Decimal(-5), "o2", ["stop"], steps) == (-5, True)

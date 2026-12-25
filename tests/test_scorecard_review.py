@@ -369,10 +369,10 @@ def test_a_stop_that_fills_while_the_day_is_read(tmp_path, monkeypatch) -> None:
         gateway, real = weeks.gateway, weeks.gateway._working_stops
         stop = weeks.fake.orders[1]
 
-        def between() -> dict:
+        def between(*but) -> dict:
             if stop["status"] == "new":
                 weeks.fake.fill(stop)
-            return real()
+            return real(*but)
 
         monkeypatch.setattr(gateway, "_working_stops", between)
         assert weeks.reconcile()[0]

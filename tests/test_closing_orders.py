@@ -2,7 +2,6 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from exec_fixtures import (
@@ -12,7 +11,6 @@ from exec_fixtures import (
     TODAY,
     YES,
     arguments,
-    build_world,
     leg,
     move_price,
     order,
@@ -25,11 +23,6 @@ from quantflux_exec.broker import SimBroker, open_orders
 
 TARGET = order(leg("sell"), purpose="exit", limit_price="100.5")
 FLATTEN = order(leg("sell"), purpose="flatten", order_type="market")
-
-
-@pytest.fixture
-def world(tmp_path: Path):
-    return build_world(tmp_path)
 
 
 def held(broker: SimBroker) -> Decimal:

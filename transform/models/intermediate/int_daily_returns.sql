@@ -3,6 +3,8 @@ select
   CAST(src."symbol" AS VARCHAR) AS "symbol",
   CAST(src."day" AS DATE) AS "day",
   CAST(src."close" AS DOUBLE) AS "close",
+  CAST(src."high" AS DOUBLE) AS "high",
+  CAST(src."low" AS DOUBLE) AS "low",
   CAST(src."volume" AS DOUBLE) AS "volume",
   CAST((max(case when src.starts_series then src.day end) over (partition by src.symbol order by src.day rows between unbounded preceding and current row)) AS DATE) AS "series_start",
   CAST((case when not src.starts_series then (src.close * coalesce(src.split_ratio, src.declared_ratio, 1) + coalesce(src.dividend, src.declared_cash, 0)) / lag(src.close) over (partition by symbol order by day) - 1 end) AS DOUBLE) AS "total_return"

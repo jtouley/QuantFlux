@@ -25,10 +25,10 @@ from pydantic import (
     Field,
     StrictBool,
     ValidationError,
+    model_validator,
 )
 
 from quantflux_exec.broker import BrokerError
-from quantflux_exec.models import Symbol
 
 _NUMBER = re.compile(r"-?\d+(\.\d+)?", re.ASCII)
 
@@ -71,6 +71,12 @@ class Account(Shape):
     balance_asof: date | None = None
     maintenance_margin: AtLeastZero
     non_marginable_buying_power: Number
+    # Without these two a short is refused, and without the third any entry.
+    shorting_enabled: StrictBool | None = None
+    multiplier: Number | None = None
+    short_market_value: Number | None = None
+    # Which option orders the account may send. Without it none.
+    options_trading_level: int | None = None
     account_blocked: StrictBool
     trading_blocked: StrictBool
     trade_suspended_by_user: StrictBool
@@ -86,7 +92,8 @@ class Holding(Shape):
     # Shares no open order has reserved.
     qty_available: Number
     cost_basis: Number
-    current_price: Above
+    # An option nobody quotes can come without one.
+    current_price: AtLeastZero | None = None
 
 
 class OrderStub(Shape):
@@ -96,6 +103,8 @@ class OrderStub(Shape):
     status: str
     group_id: str | None = None
     group_role: str | None = None
+    # "mleg" for an order of several options. Its legs are parts of it.
+    order_class: str | None = None
     symbol: str | None = None
     side: str | None = None
     stop_price: Number | None = None
@@ -112,11 +121,19 @@ class PlacedOrder(OrderStub):
     # Null for an order given in dollars.
     qty: Above | None
     filled_qty: AtLeastZero
-    limit_price: Above | None
+    # Below zero only for several options at once: a credit.
+    limit_price: Number | None
     stop_price: Above | None
     submitted_at: AwareDatetime
     replaces: str | None = None
     legs: tuple["PlacedOrder", ...] | None = None
+
+    @model_validator(mode="after")
+    def only_spreads_pay(self) -> "PlacedOrder":
+        price = self.limit_price
+        if price is not None and price <= 0 and self.order_class != "mleg":
+            raise ValueError("a limit price that is not above zero")
+        return self
 
 
 class Execution(Shape):
@@ -125,7 +142,8 @@ class Execution(Shape):
     activity_type: Literal["FILL"]
     id: Annotated[str, Field(pattern=r"^[0-9]{17}::[0-9a-f-]{36}$")]
     order_id: Uuid
-    symbol: Symbol
+    # A stock, or an option as the exchanges write it.
+    symbol: Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9./-]{0,20}$")]
     side: Literal["buy", "sell", "sell_short"]
     qty: Above
     price: Above
@@ -153,6 +171,8 @@ class OtherActivity(Shape):
     status: str | None = None
     symbol: str | None = None
     qty: Number | None = None
+    # What an exercise or an assignment paid for its shares, signed.
+    net_amount: Number | None = None
     # When it takes effect.
     date: Annotated[date_type | None, BeforeValidator(_day)] = None
 
@@ -200,6 +220,50 @@ class LastTrades(Shape):
     currency: str | None = None
 
 
+class OptionQuote(Shape):
+    """The best bid and ask of one contract, in a snapshot."""
+
+    bp: AtLeastZero
+    ap: AtLeastZero
+    t: AwareDatetime
+
+
+class Greeks(Shape):
+    delta: Number
+
+
+class OptionSnapshot(Shape):
+    """One contract of GET /v1beta1/options/snapshots on the market data host."""
+
+    latest_quote: OptionQuote = Field(alias="latestQuote")
+    greeks: Greeks | None = None
+
+
+class OptionSnapshots(Shape):
+    # Left unread here, as with trades.
+    snapshots: dict[str, Any]
+
+
+class Deliverable(Shape):
+    type: str
+    symbol: str
+    amount: Number
+
+
+class Contract(Shape):
+    """GET /v2/options/contracts/{symbol}."""
+
+    symbol: str
+    status: str
+    tradable: StrictBool
+    root_symbol: str
+    underlying_symbol: str
+    size: Number
+    multiplier: Number
+    # Left out unless it is asked for. What it delivers is then in the two above.
+    deliverables: tuple[Deliverable, ...] | None = None
+
+
 def read_json(body: bytes) -> Any:
     """Parse a body with exact decimals. Raises ValueError on anything malformed."""
 
@@ -245,12 +309,14 @@ SHAPES: Mapping[str, type[Shape]] = {
     "/v2/clock": MarketClock,
     "/v2/calendar": MarketDay,
     "/v2/stocks/trades/latest": LastTrades,
+    "/v1beta1/options/snapshots": OptionSnapshots,
+    "/v2/options/contracts": Contract,
 }
 _FIELDS = frozenset(
     field.alias or name
     for shape in SHAPES.values()
     for name, field in shape.model_fields.items()
-) | {"p", "t", "u"}
+) | {"p", "t", "u", "bp", "ap", "delta", "latestQuote", "greeks", "type", "amount"}
 
 
 def check_recording(endpoint: str, body: bytes) -> int:
@@ -263,4 +329,7 @@ def check_recording(endpoint: str, body: bytes) -> int:
         if isinstance(item, LastTrades):
             for trade in item.trades.values():
                 read(LastTrade, trade)
+        if isinstance(item, OptionSnapshots):
+            for snapshot in item.snapshots.values():
+                read(OptionSnapshot, snapshot)
     return len(items)
