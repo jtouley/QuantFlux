@@ -413,6 +413,15 @@ class AlpacaPaperBroker:
 
     name: BrokerName = "alpaca"
     simulated = False
+
+    @property
+    def paper(self) -> bool:
+        """Whether this account has identified itself as paper (`_account`)."""
+        return self._identity is not None and self._identity[0].startswith("PA")
+
+    def closed_since(self) -> datetime | None:
+        return None  # it sends while the market trades, on the last trade's price
+
     # Alpaca's market data agreement, section 9(i): no prices through an MCP server.
     prices_to_model = False
     follow_up = FOLLOW_UP

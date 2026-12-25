@@ -13,12 +13,15 @@ dataset holds what.
   brought up to date by its new lines, so a rejection reaches every machine. A build
   checks each raw file against its manifest's hash, wherever the file came from.
 - A log that only grows is refused when the copy there holds lines this one lacks:
-  pull on a fresh lake first.
+  pull on a fresh lake first. So is a ledger of files that never change (`fixed`),
+  when a file there is missing here or is another one. Its new files go in one commit,
+  so a push that breaks off never leaves half an evening.
 
 Ported from health-data-registry (naming.assert_private and ingest.Storage).
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -50,10 +53,12 @@ class Strict(BaseModel):
 class Dataset(Strict):
     sources: tuple[str, ...] = ()
     files: tuple[str, ...] = ()
+    # Files that are written once and never changed or lost, such as a ledger's.
+    fixed: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def one_kind(self) -> "Dataset":
-        if bool(self.sources) == bool(self.files):
+        if bool(self.sources) == bool(self.files or self.fixed):
             raise ValueError("A dataset holds sources or files, one of the two")
         return self
 
@@ -120,6 +125,7 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
     growing = [f"landing/{s}/*.json" for s in dataset.sources]
     growing += [f"rejected/{s}.jsonl" for s in dataset.sources]
     fixed = _raw_named(lake, dataset.sources) | manifests
+    fixed |= _under(lake, dataset.fixed)
     return fixed, _under(lake, [*growing, *dataset.files])
 
 
@@ -134,6 +140,26 @@ def _refuse_lost_lines(
         if not (lake / name).read_bytes().startswith(copy.read_bytes()):
             raise ValueError(
                 f"{repo} holds lines of {name} that this lake lacks; nothing was sent"
+            )
+
+
+def _git_id(body: bytes) -> str:
+    """The ID Git, and so Hugging Face, gives a small file."""
+    head = f"blob {len(body)}\0".encode()
+    return hashlib.sha1(head + body, usedforsecurity=False).hexdigest()
+
+
+def _refuse_another_ledger(api: Any, repo: str, lake: Path, dataset: Dataset) -> None:
+    """Two runs that did not know of each other wrote two ledgers. One stays."""
+    if not dataset.fixed:
+        return
+    for item in api.list_repo_tree(repo, recursive=True, repo_type="dataset"):
+        if not hasattr(item, "blob_id") or not _matches(item.path, dataset.fixed):
+            continue
+        path = lake / item.path
+        if not path.is_file() or _git_id(path.read_bytes()) != item.blob_id:
+            raise ValueError(
+                f"{repo} holds records that this lake lacks; nothing was sent"
             )
 
 
@@ -158,8 +184,10 @@ def push(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
     if gone:
         raise ValueError(f"{len(gone)} raw files are missing here, such as {gone[0]}")
     _refuse_lost_lines(api, repo, lake, growing, there)
+    _refuse_another_ledger(api, repo, lake, dataset)
     sending = (fixed - there) | growing
-    for batch in _batches(sending):
+    whole = [sorted(sending)] if dataset.fixed and sending else _batches(sending)
+    for batch in whole:
         api.create_commit(
             repo,
             [CommitOperationAdd(name, str(lake / name)) for name in batch],
@@ -169,13 +197,17 @@ def push(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
     return len(sending)
 
 
+def _matches(name: str, patterns: Iterable[str]) -> bool:
+    # fnmatch's * also crosses folders, as ** does for Path.glob.
+    return any(fnmatch(name, pattern.replace("**/", "")) for pattern in patterns)
+
+
 def _belongs(name: str, dataset: Dataset) -> bool:
     """Whether a file there is one this dataset keeps, so nothing else lands here."""
     if Path(name).is_absolute() or ".." in Path(name).parts:
         return False
-    if dataset.files:
-        # fnmatch's * also crosses folders, as ** does for Path.glob.
-        return any(fnmatch(name, p.replace("**/", "")) for p in dataset.files)
+    if dataset.files or dataset.fixed:
+        return _matches(name, (*dataset.files, *dataset.fixed))
     folder, _, rest = name.partition("/")
     if folder == "raw":
         return len(rest) == 64 and rest.isalnum()
@@ -235,6 +267,11 @@ def _elsewhere(lake: Path, config: Backup) -> list[str]:
     return sorted(found - listed)
 
 
+def public_log() -> bool:
+    """Whether what is printed can be read by anyone: this repository is public."""
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("push", "pull"))
@@ -245,7 +282,6 @@ def main() -> None:
     args = parser.parse_args()
     try:
         from huggingface_hub import HfApi
-        from huggingface_hub.errors import HfHubHTTPError
     except ImportError:
         sys.exit("Install the backup extra first: uv sync --extra backup")
     try:
@@ -261,8 +297,11 @@ def main() -> None:
             print(f"{name}: {args.action} {done} file(s)")
         if args.action == "push" and (left := _elsewhere(lake, config)):
             print(f"Not backed up, as backup.yaml lists no dataset: {', '.join(left)}")
-    except (OSError, ValueError, HfHubHTTPError) as exc:
-        sys.exit(f"Backup stopped: {exc}")
+    except Exception as exc:
+        if isinstance(exc, ValueError) or not public_log():
+            sys.exit(f"Backup stopped: {exc}")
+        # Its text can hold a file's path, and so a strategy's name.
+        sys.exit(f"Backup stopped: {type(exc).__name__}")
 
 
 if __name__ == "__main__":

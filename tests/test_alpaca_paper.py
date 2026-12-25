@@ -12,7 +12,7 @@ from exec_fixtures import run as run_mcp
 
 from quantflux_exec.broker import BrokerError, OrderRefused
 from quantflux_exec.reconcile import SETTLE_AFTER, run_reconciliation
-from quantflux_exec.server import PAPER_AUTOCONFIRM_VAR, WITHHELD
+from quantflux_exec.server import WITHHELD
 
 PROPOSAL = "20260304150000000000-" + "a" * 32
 OTHER = "20260304150000000000-" + "b" * 32
@@ -80,10 +80,11 @@ def test_a_confirmed_order_reaches_the_paper_account_once(paper) -> None:
     assert set(result.matched) == {entry["id"], stop["id"]}
 
 
-def test_the_confirmation_cannot_be_skipped_on_the_paper_account(
+def test_no_variable_skips_the_confirmation_on_the_paper_account(
     paper, monkeypatch
 ) -> None:
-    monkeypatch.setenv(PAPER_AUTOCONFIRM_VAR, "1")
+    monkeypatch.setenv("QUANTFLUX_EXEC_PAPER_AUTOCONFIRM", "1")
+    monkeypatch.setenv("QUANTFLUX_UNATTENDED_PAPER_ORDERS", "true")
 
     async def journey(session, asked) -> None:
         proposed = await session.call_tool(

@@ -14,3 +14,11 @@ datasets:
     # What cannot be fetched or built again: the trials and looks counted against each test, the sealed scores, and
     # which build was served when. Account records (the order ledger) are never backed up here.
     files: ["eval/**/*", "builds/serving_log.jsonl"]
+  quantflux-lake-loop-owner:
+    # The daily loop's settings, limits and strategies: the owner's alone, and written by the owner alone. The job
+    # that runs the loop only reads them.
+    files: ["loop/owner/**/*"]
+  quantflux-lake-loop:
+    # What the loop did: a simulated account for each strategy, with no broker's data. Its records hold the prices each
+    # session was settled at, so Massive's terms hold here too: private, and deleted within 30 days of the licence ending.
+    fixed: ["loop/accounts/**/*.json", "loop/results/*.json", "loop/evenings/*.json"]

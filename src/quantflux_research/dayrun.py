@@ -1,0 +1,196 @@
+"""From a decision to orders, and the same strategy run over past days.
+
+`evening_orders` turns what a strategy wants into orders the gate can judge. The loop
+sends them through the gateway; `backtest` hands them straight to the same day book. A
+backtest here and a loop over the same bars therefore make the same trades, unless the
+gate refuses one (tested in `test_loop`).
+
+An entry is a limit at the close plus the room the owner's limits allow, good for the
+next session only. It is sized in whole shares and paid from cash held now, never from
+a sale still to come: a swap sells one day and buys the next.
+"""
+
+from collections.abc import Iterable, Mapping
+from datetime import date
+from decimal import ROUND_DOWN, Decimal
+from typing import NamedTuple
+
+from quantflux_exec.daybook import DayBook, Sent, Session
+from quantflux_exec.models import Leg, Order
+from quantflux_research.decide import Held, Plan, Rule, View, next_session
+from quantflux_research.features import Bars
+
+CENT = Decimal("0.01")
+PENNY_TICK = Decimal("0.0001")
+
+
+class Terms(NamedTuple):
+    """What every order of one account carries."""
+
+    strategy_id: str
+    account_alias: str
+    # How far over the close an entry may pay, in percent (the gate's own limit).
+    room_pct: Decimal
+
+
+class Evening(NamedTuple):
+    cancel: tuple[str, ...]
+    orders: tuple[Order, ...]
+
+
+def tick(price: Decimal) -> Decimal:
+    """A price US stocks trade in, never rounded up."""
+    return price.quantize(CENT if price >= 1 else PENNY_TICK, rounding=ROUND_DOWN)
+
+
+def view_of(
+    book: DayBook,
+    bars: Bars,
+    day: date,
+    memory: tuple[str, ...] | None,
+    decided_on: date | None,
+) -> View:
+    """The account and the prices as they were known at a close."""
+    known = bars.until(day)
+    held = {
+        name: Held(item.opened_on, float(item.last_entry), item.entries)
+        for name, item in book.held.items()
+    }
+    traded = {
+        name: float(book.closes[name])
+        for name in book.closes
+        if known.on(name, day) is not None
+    }
+    stopped = {
+        name for on, name in book.stopped if decided_on is None or on > decided_on
+    }
+    return View(day, known, held, traded, stopped, memory, decided_on)
+
+
+def _order(terms: Terms, symbol: str, side: str, **fields: object) -> Order:
+    leg = Leg(
+        asset_class="stock", side=side, effect="open" if side == "buy" else "close"
+    )
+    base = {
+        "strategy_id": terms.strategy_id,
+        "account_alias": terms.account_alias,
+        "underlying": symbol,
+        "legs": (leg,),
+        "source": "runner",
+    }
+    return Order.model_validate(base | fields)
+
+
+def _entries(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> list[Order]:
+    cash, equity, found = book.cash, book.equity, []
+    cost = 1 + book.cost_bps / 10_000
+    for symbol, share in plan.buy:
+        if symbol not in book.closes:
+            continue
+        limit = tick(book.closes[symbol] * (1 + terms.room_pct / 100))
+        money = min(equity * Decimal(str(share)), cash)
+        shares = (money / (limit * cost)).to_integral_value(rounding=ROUND_DOWN)
+        if limit <= 0 or shares < 1:
+            continue
+        cash -= shares * limit * cost
+        stop = None
+        if rule.stop_pct is not None:
+            stop = tick(limit * (1 - Decimal(str(rule.stop_pct)) / 100))
+        found.append(
+            _order(
+                terms,
+                symbol,
+                "buy",
+                quantity=shares,
+                order_type="limit",
+                limit_price=limit,
+                attached_stop=stop,
+                purpose="entry",
+            )
+        )
+    return found
+
+
+def _targets(
+    rule: Rule, book: DayBook, leaving: Iterable[str], terms: Terms
+) -> tuple[list[str], list[Order]]:
+    """One target for each position that stays, for all of it. An old one makes way."""
+    resting = {item.symbol: item for item in book.open("target")}
+    gone, found = [], []
+    for symbol, holding in sorted(book.held.items()):
+        if rule.target_pct is None or symbol in set(leaving):
+            continue
+        price = tick(holding.average * (1 + Decimal(str(rule.target_pct)) / 100))
+        old = resting.get(symbol)
+        if old and (old.quantity, tick(old.price)) == (holding.quantity, price):
+            continue
+        if old:
+            gone.append(old.order_id)
+        found.append(
+            _order(
+                terms,
+                symbol,
+                "sell",
+                quantity=holding.quantity,
+                order_type="limit",
+                limit_price=price,
+                purpose="exit",
+            )
+        )
+    return gone, found
+
+
+def evening_orders(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> Evening:
+    """The orders of one evening: what leaves, what enters, then the targets."""
+    leaves = [
+        _order(
+            terms,
+            symbol,
+            "sell",
+            quantity=book.held[symbol].quantity,
+            order_type="market",
+            purpose="flatten",
+        )
+        for symbol in plan.sell
+        if symbol in book.held
+    ]
+    entries = _entries(plan, rule, book, terms)
+    old, targets = _targets(rule, book, plan.sell, terms)
+    if plan.sell:  # a target of a position that leaves would sell it twice
+        leaving = set(plan.sell)
+        old += [i.order_id for i in book.open("target") if i.symbol in leaving]
+    return Evening(tuple(old), (*leaves, *entries, *targets))
+
+
+def backtest(
+    rule: Rule,
+    bars: Bars,
+    days: Mapping[date, Session],
+    cash: Decimal,
+    cost_bps: Decimal,
+    terms: Terms,
+) -> DayBook:
+    """A strategy over past sessions, through the loop's own decision and day book.
+
+    It decides after the first session and has nothing to settle in it.
+    """
+    book = DayBook(cash=cash, cost_bps=cost_bps)
+    memory: tuple[str, ...] | None = None
+    since: date | None = None
+    for number, (day, session) in enumerate(sorted(days.items())):
+        book.settle(session)
+        plan = rule.plan(view_of(book, bars, day, memory, since))
+        evening = evening_orders(plan, rule, book, terms)
+        for order_id in evening.cancel:
+            book.cancel(order_id)
+        for place, order in enumerate(evening.orders):
+            sent = Sent(
+                order_id=f"{number:05}-{place:03}",
+                proposal_id=f"{number:05}-{place:03}",
+                order=order,
+                at=session.closes_at,
+                for_session=None if order.purpose == "exit" else next_session(day),
+            )
+            book.send(sent)
+        memory, since = plan.memory, day
+    return book

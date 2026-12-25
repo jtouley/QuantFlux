@@ -98,6 +98,7 @@ schedule only from `main`, so nothing runs until this branch is merged there.
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 - **The stress index behind `get_regime`, every day:** fetch it, check it against its
   contract and push. Needs `HF_TOKEN`.
+- **The daily loop, after the prices:** see "The daily loop". Needs `HF_TOKEN`.
 
 A job without its secrets says so and stops. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
@@ -610,9 +611,13 @@ uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> 
 uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. For the simulator
-only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
-prompt and records that in the ledger.
+A client that cannot show an elicitation prompt is refused. On paper only, you can
+let orders go without the question: `unattended_paper_orders: true` in
+`config/risk.yaml`. No tool, prompt or environment variable can set it. Both gate
+checks, the stops, the kill switch, reconciliation and the ledger stay. The ledger
+records such an order as `unattended`, never as your yes, and the scorecard counts
+them. The gateway does not start with it unless `mode` is `paper` and every account is
+the simulator or proven to be a paper one, and it checks again at each order.
 
 ## Trade an Alpaca paper account
 
@@ -819,3 +824,84 @@ last close, cash, margin requirement, holdings and shares without their stop
 (`start`). They are in `lake/ledger/paper-<alias>/`, like the rest of the ledger, and
 `quantflux-backup` never sends the ledger. **Copy that folder somewhere safe yourself:
 if it is lost, the eight weeks are lost.**
+
+## The daily loop: strategies that trade by themselves, simulated
+
+`quantflux-loop evening` runs every strategy you gave it, once, after the evening's
+prices are built. Each has a simulated account of its own, with the same cash. For each
+it settles the last session, works out what the account is worth, decides, and sends the
+orders for the next session through the exec gateway and your limits. Nobody is asked,
+and no language model runs in it. It reaches no broker.
+
+**What fills.** An order written to the ledger before a session opens can fill in it, and
+one written later never does. Entries are limits, one session long. At the open come the
+sales, then stops and targets the open has already passed, at the open's price. During the
+day a stop comes before a target when both were touched. Every fill pays `cost_bps`.
+A swap sells one day and buys the next, because the gate counts only cash held now. A
+target works from the session after its entry on.
+
+**What it keeps.** The account is worked out from its ledger alone: the cash it opened
+with, every order, and every session with the prices it was settled at. Any machine gets
+the same account, and a price the vendor corrects later changes nothing that happened. A
+second run in one evening changes nothing. An evening nobody ran is settled later, takes
+no decision, and is counted. Splits and dividends are followed. A held stock without a
+price for five sessions is sold at its last close, as in the backtester.
+
+**When it stops.** A strategy halts, and no other does, when its file has changed (give
+the new one an ID of its own), a held stock's prices have a break, the prices do not reach
+the last close, or its orders and fills disagree. It is `locked` when your drawdown limit
+has set its kill switch. Entries wait when `get_regime` has no reading.
+
+**Kinds of strategy** (`research` in its file):
+
+- Ranked: the backtester's own. The loop trades one variant, so take the `grid` out and
+  write the one you chose as the `signal`. Signals made from prices only: the job loads
+  no SEC data, and `insider_flow` would read its absence as zero.
+- `kind: threshold`: a fixed list. Buy at so much under the highest close of the last
+  days, sell at a target, with an optional stop and time limit, a cap on buying the same
+  fall again and a cap on how many are held.
+- `kind: hold`: buy a list once and keep it, such as an index fund to beat.
+
+A decision is one function for the backtest (`dayrun.backtest`), for the book a paper
+account is compared with, and for the loop. The tests replay a synthetic past through the
+loop, each evening on a build that ends that evening, and get the backtest's trades.
+
+**Who wins.** Every strategy is measured against an index fund and against your own rule,
+on the same sessions, after costs. Nobody is judged before 126 sessions, and then every
+63, with a 99% interval. `compete.py` has the measurements behind that: forty days cannot
+tell two strategies apart, and after a year only a difference of about 67% a year to the
+index shows four times in five. A strategy that has lost `drop_loss_pct` of its cash, or
+is worse than your rule at a look, sells and buys no more. One that beats both has earned
+more money: the loop says so, and moves none itself.
+
+**What you do once.** The job in `refresh.yml` does the rest every weekday evening, once
+this is on `main` and `HF_TOKEN` is a secret there.
+
+1. Copy `examples/loop/` to `lake/loop/owner/` and write your own numbers in it. Put your
+   ranked strategies in its `strategies/` folder too.
+2. Add `lake/loop/owner/risk.yaml`, from `config/risk.example.yaml`, with
+   `unattended_paper_orders: true`. These limits hold for the loop only. An index fund held
+   whole needs `position_max_per_underlying_pct: 100`, and `leverage` must name every
+   stock (1 for an ordinary one).
+3. Send it: `uv run --no-sync quantflux-backup push quantflux-lake-loop-owner`.
+
+The same files can be made and edited on huggingface.co in that private dataset, with the
+paths `loop/owner/...`. The job reads them and never writes them.
+
+**When GitHub mails you that the job failed**, the log holds only counts. Then:
+
+```sh
+uv run --no-sync quantflux-backup pull quantflux-lake-loop-owner quantflux-lake-loop
+ls lake/loop/evenings                    # the newest says which strategy, and why
+uv run --no-sync quantflux-loop standings
+```
+
+To let a locked strategy buy again, clear its kill switch and send the ledger back:
+
+```sh
+QUANTFLUX_LAKE="$PWD/lake/loop/accounts/<id>" uv run --no-sync quantflux-exec-admin clear-kill-switch --reason "reviewed"
+uv run --no-sync quantflux-backup push quantflux-lake-loop
+```
+
+Do that while the job is not running. A push is refused when the dataset holds records
+your copy lacks: pull into a fresh lake and start again.

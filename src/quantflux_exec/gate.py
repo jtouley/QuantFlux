@@ -35,6 +35,8 @@ from quantflux_exec.models import (
 )
 
 CLOCK_SKEW_SECONDS = 5
+# Longer than any run of days the market has been closed in living memory.
+LONGEST_CLOSURE_SECONDS = 7 * 24 * 3600
 HUNDRED = Decimal(100)
 
 
@@ -46,6 +48,8 @@ class Check(Frozen):
 
 class GateContext(Frozen):
     now: AwareDatetime
+    # When the market last closed, for orders that wait for the next open.
+    closed_since: AwareDatetime | None
     limits: RiskLimits
     strategy: Strategy | None
     portfolio: Portfolio
@@ -703,6 +707,13 @@ def check_crypto(order: Order, ctx: GateContext) -> Check:
     return _cap(name, held + bought, ctx.limits.crypto_max_pct, ctx, "Crypto")
 
 
+def _waits_for_better(order: Order, reference: Decimal) -> bool:
+    """An exit that rests, and can only fill at a better price than the last one."""
+    if order.purpose != "exit" or len(order.legs) != 1:
+        return False
+    return (order.limit_price - reference) * -order.legs[0].sign > 0
+
+
 def check_order_type(order: Order, ctx: GateContext) -> Check:
     name = "order_type"
     if order.order_type == "market" and order.purpose != "flatten":
@@ -719,6 +730,8 @@ def check_order_type(order: Order, ctx: GateContext) -> Check:
         reference += (leg.sign if len(order.legs) > 1 else 1) * leg.ratio * quote.price
     if reference == 0:
         return _fail(name, "Net reference price is zero")
+    if _waits_for_better(order, reference):
+        return _pass(name, "A target that waits for a better price")
     distance = abs(order.limit_price - reference) / abs(reference) * HUNDRED
     limit = ctx.limits.order.max_limit_distance_pct
     detail = f"Limit is {distance:.2f}% from the last price against {limit}%"
@@ -887,6 +900,18 @@ def check_day_trades(order: Order, ctx: GateContext) -> Check:
     return _fail(name, detail) if opened_today else _pass(name, detail)
 
 
+def _since_the_close(quote: Quote, ctx: GateContext) -> float:
+    """How old a closing price may be while its market stays closed, else 0.
+
+    For an order that waits for the next open there is no newer price than the last
+    close. No holiday keeps the market shut for longer than the cap.
+    """
+    if ctx.closed_since is None or quote.as_of < ctx.closed_since:
+        return 0
+    shut = (ctx.now - ctx.closed_since).total_seconds()
+    return shut if shut <= LONGEST_CLOSURE_SECONDS else 0
+
+
 def check_freshness(order: Order, ctx: GateContext) -> Check:
     name = "data_freshness"
     if order.purpose == "flatten":
@@ -903,7 +928,7 @@ def check_freshness(order: Order, ctx: GateContext) -> Check:
         if quote is None:
             return _fail(name, f"No quote for {key}")
         age = (ctx.now - quote.as_of).total_seconds()
-        if not -CLOCK_SKEW_SECONDS <= age <= limit:
+        if not -CLOCK_SKEW_SECONDS <= age <= max(limit, _since_the_close(quote, ctx)):
             return _fail(name, f"Quote for {key} is {age:.0f} s old against {limit} s")
     if order.purpose == "entry":
         if ctx.regime is None:

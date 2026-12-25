@@ -13,6 +13,7 @@ from quantflux_research.backup import (
     Dataset,
     NotPrivate,
     backup,
+    main,
     pull,
     push,
 )
@@ -20,6 +21,10 @@ from quantflux_research.backup import (
 PRICES = Dataset(sources=("massive-splits",))
 RECORDS = Dataset(files=("eval/**/*", "builds/serving_log.jsonl"))
 REPO = "owner/quantflux-lake-prices"
+
+
+def _blob(body: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
 
 
 class Hub:
@@ -42,6 +47,13 @@ class Hub:
 
     def list_repo_files(self, repo: str, repo_type: str) -> list[str]:
         return sorted(self.repos[repo])
+
+    def list_repo_tree(self, repo: str, recursive: bool, repo_type: str) -> list[Any]:
+        assert recursive is True
+        return [
+            SimpleNamespace(path=name, blob_id=_blob(body))
+            for name, body in self.repos[repo].items()
+        ]
 
     def create_commit(self, repo: str, operations: list[Any], **more: Any) -> None:
         self.commits.append([op.path_in_repo for op in operations])
@@ -195,3 +207,72 @@ def test_the_config_names_each_source_once() -> None:
         Backup.model_validate({"datasets": {"a": {"sources": ["fred-nfci"]}}})
     with pytest.raises(ValueError, match="one of the two"):
         Dataset()
+
+
+LOOP = Dataset(fixed=("loop/accounts/**/*.json",))
+
+
+def _event(lake: Path, name: str, text: str = "{}") -> str:
+    path = f"loop/accounts/one/ledger/{name}.json"
+    _write(lake / path, text)
+    return path
+
+
+def test_an_evening_goes_whole_or_not_at_all(
+    tmp_path: Path, hub: Hub, monkeypatch
+) -> None:
+    lake = tmp_path / "lake"
+    names = [_event(lake, name) for name in ("intent/5", "order/1", "proposal/9")]
+    monkeypatch.setattr("quantflux_research.backup.PER_COMMIT", 1)
+    assert push(hub, lake, REPO, LOOP) == 3
+    assert hub.commits == [names]
+    assert push(hub, lake, REPO, LOOP) == 0
+    assert len(hub.commits) == 1
+
+
+@pytest.mark.parametrize("other", ["missing", "changed"])
+def test_two_ledgers_never_become_one(tmp_path: Path, hub: Hub, other: str) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    _event(here, "session/1", "one")
+    push(hub, here, REPO, LOOP)
+    held = dict(hub.repos[REPO])
+    if other == "changed":
+        _event(there, "session/1", "two")
+    _event(there, "session/2", "three")
+    with pytest.raises(ValueError, match="records that this lake lacks"):
+        push(hub, there, REPO, LOOP)
+    assert hub.repos[REPO] == held
+    fresh = tmp_path / "fresh"
+    assert pull(hub, fresh, REPO, LOOP) == 1
+    _event(fresh, "session/2", "three")
+    assert push(hub, fresh, REPO, LOOP) == 1
+
+
+def test_the_job_never_sends_what_the_owner_wrote() -> None:
+    held = backup().datasets
+    owner = held["quantflux-lake-loop-owner"]
+    assert owner.files == ("loop/owner/**/*",) and not owner.fixed
+    assert not any("owner" in p for p in held["quantflux-lake-loop"].fixed)
+    text = Path(".github/workflows/refresh.yml").read_text()
+    assert "push quantflux-lake-loop\n" in text
+    assert "push quantflux-lake-loop-owner" not in text
+
+
+def test_a_public_log_never_shows_a_path(tmp_path: Path, monkeypatch) -> None:
+    def fails(api: Any, *args: Any) -> int:
+        raise OSError("no route to loop/accounts/secret-idea/x.json")
+
+    class Api:
+        def whoami(self) -> dict[str, str]:
+            return {"name": "owner"}
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+    monkeypatch.setattr("quantflux_research.backup.push", fails)
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["quantflux-backup", "push"])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with pytest.raises(SystemExit, match="^Backup stopped: OSError$"):
+        main()
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    with pytest.raises(SystemExit, match="secret-idea"):
+        main()

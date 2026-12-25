@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from quantflux_research.backtest import Costs, Targets
+from quantflux_research.decide import rotate
 from quantflux_research.features import Bars
 
 # What each trade costs besides the strategy's own slippage. Flat, because the spread in
@@ -78,11 +79,13 @@ class _Book:
 
 
 def _trade(book: _Book, day: date, wanted: Mapping[str, float], locked: bool) -> None:
-    for symbol in sorted(book.held.keys() - wanted.keys()):
+    """Sell and buy as `decide.rotate` says: the loop's own rule."""
+    sell, buy = rotate(wanted, book.held.keys())
+    for symbol in sell:
         book.sell(symbol, day)
     if not locked:
         worth = book.worth
-        for symbol, weight in wanted.items():
+        for symbol, weight in buy:
             book.buy(symbol, day, worth * weight)
 
 

@@ -318,6 +318,8 @@ def render(card: Scorecard) -> str:
     cash = "-" if seen.lowest_cash is None else f"{seen.lowest_cash:,.2f}"
     dates = ", ".join(str(day) for day in absent[:5]) + (", ..." * (len(absent) > 5))
     named = f" ({dates})" if absent else ""
+    allowed = ", as the limits allowed. For those this shows no person's confirmation"
+    unasked = allowed if seen.unattended else ""
     lines = [
         f"Paper account {card.account}, strategy {card.strategy}: {card.verdict}",
         "",
@@ -325,6 +327,7 @@ def render(card: Scorecard) -> str:
         f"{card.first_day or 'no fill yet'}",
         f"Days without a reconciliation: {len(absent)}{named}",
         f"Orders with the whole chain behind them: {seen.proven} of {seen.orders}",
+        f"Orders sent with nobody asked: {seen.unattended}{unasked}",
         f"Lowest cash: {cash} (below zero is borrowed money)",
         f"Entries: {seen.entries}, {seen.entries_without_stop} of them without a stop",
         f"Orders rejected: {seen.rejected}. Answers lost: {seen.lost}, later found: "

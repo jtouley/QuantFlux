@@ -4,6 +4,7 @@
 # No MCP tool can change this file. The gateway records its SHA-256 with every
 # check, so the ledger shows which limits each order was held to.
 mode: paper                 # live is refused until a live broker adapter exists
+unattended_paper_orders: false  # true: paper orders go without asking you. Never possible with live
 accounts:                   # our aliases only, never a broker account number
   alpaca: qf-alpaca-paper
 options:

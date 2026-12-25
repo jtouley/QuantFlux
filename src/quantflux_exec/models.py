@@ -7,7 +7,14 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    model_validator,
+)
 
 BrokerName = Literal["alpaca", "robinhood"]
 AssetClass = Literal["stock", "option", "crypto"]
@@ -315,6 +322,9 @@ class RiskLimits(Frozen):
     """Owner limits. Every field is required, so a partial file fails closed."""
 
     mode: Mode
+    # Orders go without a question to a person. Off unless the owner writes it here.
+    # The one field with a default, because leaving it out must mean off.
+    unattended_paper_orders: StrictBool = False
     accounts: dict[BrokerName, Alias] = Field(min_length=1)
     options: OptionLimits
     shorts: ShortLimits
@@ -333,6 +343,12 @@ class RiskLimits(Frozen):
     freshness: FreshnessLimits
     wash_sale: WashSaleLimits
     near_limit_fraction: Annotated[Decimal, Field(gt=0, le=1)]
+
+    @model_validator(mode="after")
+    def a_person_confirms_live_orders(self) -> "RiskLimits":
+        if self.unattended_paper_orders and self.mode != "paper":
+            raise ValueError("Only paper orders may go without a person's confirmation")
+        return self
 
 
 def load_limits(path: Path) -> tuple[RiskLimits, bytes]:

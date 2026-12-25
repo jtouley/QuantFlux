@@ -1,0 +1,8 @@
+# Buys a list once, in equal parts, and keeps it. Something to beat.
+id: index-fund
+asset_classes: [stock]
+universe: [SPY]
+runner_orders_per_day: 5
+research:
+  kind: hold
+  symbols: [SPY]

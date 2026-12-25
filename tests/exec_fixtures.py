@@ -199,6 +199,7 @@ def context(*positions: Position, **fields) -> GateContext:
         "quotes": QUOTES,
         "borrow": {},
         "leverage": dict.fromkeys(("ACME", "OTHER", "BTC/USD"), Decimal(1)),
+        "closed_since": None,
         "regime": Regime(state="calm", as_of=NOW - timedelta(hours=1)),
         "orders_today": 0,
         "day_trades_5d": {},

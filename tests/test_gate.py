@@ -573,6 +573,20 @@ def test_order_types() -> None:
     assert status(check, flat, ctx) == "fail"
 
 
+def test_a_target_may_wait_far_from_the_price_and_only_on_its_better_side() -> None:
+    check, ctx = gate.check_order_type, context(HELD)
+    target = order(leg("sell"), purpose="exit", limit_price=150)
+    assert status(check, target, ctx) == "pass"
+    below = target.model_copy(update={"limit_price": Decimal(50)})
+    assert status(check, below, ctx) == "fail"
+    entry = target.model_copy(update={"purpose": "entry"})
+    assert status(check, entry, ctx) == "fail"
+    cover = order(leg("buy"), purpose="exit", limit_price=50)
+    assert status(check, cover, ctx) == "pass"
+    dear = cover.model_copy(update={"limit_price": Decimal(150)})
+    assert status(check, dear, ctx) == "fail"
+
+
 def test_position_size_counts_stock_and_option_delta_together() -> None:
     check = gate.check_position_size
     assert status(check, order(), context()) == "pass"
@@ -666,6 +680,23 @@ def test_stale_or_missing_data_fails() -> None:
     assert status(check, EXIT, context(HELD, regime=None)) == "pass"
     flatten = EXIT.model_copy(update={"purpose": "flatten"})
     assert status(check, flatten, context(quotes={})) == "pass"
+
+
+def test_a_close_stays_fresh_while_its_market_is_closed() -> None:
+    check = gate.check_freshness
+    days = 3 * 24 * 3600
+    closed = NOW - timedelta(seconds=days)
+
+    def judged(age: int, since) -> str:
+        quotes = {"ACME": quote("100", age=age)}
+        return status(check, order(), context(quotes=quotes, closed_since=since))
+
+    assert judged(days, closed) == "pass"
+    assert judged(days, None) == "fail"  # the market is open, or nobody knows
+    assert judged(days + 1, closed) == "fail"  # from before the close
+    longest = gate.LONGEST_CLOSURE_SECONDS
+    assert judged(longest, NOW - timedelta(seconds=longest)) == "pass"
+    assert judged(longest + 1, NOW - timedelta(seconds=longest + 1)) == "fail"
 
 
 def test_wash_sales() -> None:

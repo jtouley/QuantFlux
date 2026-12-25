@@ -19,6 +19,7 @@ Its texts are ours. They name order IDs and dates, never what a broker or a mode
 wrote.
 """
 
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -26,6 +27,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
+import yaml
 from pydantic import AwareDatetime
 
 from quantflux_exec.history import LedgerAdjustment, recorded_adjustments
@@ -35,6 +37,9 @@ from quantflux_exec.reconcile import unsettled
 
 # The one answer that comes from a person.
 BY_A_PERSON = "elicitation"
+# Nobody was asked. It counts only where the owner's limits, as recorded at that start
+# of the gateway, said that paper orders go without a question.
+UNATTENDED = "unattended"
 # The one that follows from it: the entry's own prompt said a stop would be sent.
 WITH_THE_ENTRY = "agreed_with_entry"
 # Money that no fill explains, as a share of the opening cash. Paper trading has no
@@ -45,7 +50,14 @@ UNEXPLAINED_SHARE = Decimal("0.001")
 READING_SLACK = timedelta(minutes=2)
 LOSS_CHECKS = frozenset({"daily_loss", "drawdown", "stoploss_guard"})
 CENT = Decimal("0.01")
-UNREADABLE = (ArithmeticError, AttributeError, KeyError, TypeError, ValueError)
+UNREADABLE = (
+    ArithmeticError,
+    AttributeError,
+    KeyError,
+    TypeError,
+    ValueError,
+    yaml.YAMLError,
+)
 
 
 class Reading(Frozen):
@@ -85,6 +97,8 @@ class Start(Frozen):
     strategies: dict[str, str]
     code: str
     follow_up: str
+    # Whether its limits let paper orders go without a question to a person.
+    unattended: bool
 
 
 class Evidence(Frozen):
@@ -100,6 +114,8 @@ class Evidence(Frozen):
     lost: int
     found: int
     kills: int
+    # Orders that went out with nobody asked.
+    unattended: int
     # Facts that change no verdict.
     notes: tuple[str, ...]
     lowest_cash: Decimal | None
@@ -176,6 +192,15 @@ def _trade(event: dict[str, Any]) -> tuple[str, Trade]:
     return payload["fill_id"], Trade.model_validate(fields)
 
 
+def _allowed_unattended(limits: dict[str, str]) -> bool:
+    """What the limits said, read from their own recorded text."""
+    if hashlib.sha256(limits["text"].encode()).hexdigest() != limits["sha256"]:
+        raise ValueError("the text is not the one that was hashed")
+    said = yaml.safe_load(limits["text"])
+    allowed = said.get("unattended_paper_orders", False) is True
+    return allowed and said.get("mode") == "paper"
+
+
 def _start(event: dict[str, Any]) -> Start:
     payload = event["payload"]
     return Start(
@@ -185,6 +210,7 @@ def _start(event: dict[str, Any]) -> Start:
         strategies={k: v["sha256"] for k, v in payload["strategies"].items()},
         code=payload["code_sha256"],
         follow_up=payload["follow_up"],
+        unattended=_allowed_unattended(payload["limits"]),
     )
 
 
@@ -193,7 +219,9 @@ class _Chain:
 
     def __init__(self, reader: _Reader, strategy: str, starts: Iterable[Start]) -> None:
         self.strategy = strategy
+        starts = tuple(starts)
         self.sentences = {start.id: start.follow_up for start in starts}
+        self.unattended = {start.id for start in starts if start.unattended}
         self.proposals = {event["id"]: event for event in reader.events("proposal")}
         self.intents = {event["id"]: event for event in reader.events("intent")}
         self.checks = self._by_proposal(reader.events("check"))
@@ -236,7 +264,7 @@ class _Chain:
         sent = self._sent(proposal_id)
         if sent is None:
             return "no mark that the gateway sent it"
-        answers = self._by_a_person(proposal_id, sent)
+        answers = self._agreed(proposal_id, sent)
         if not answers:
             return "no person's confirmation before it was sent"
         return self._check_gap(proposal_id, answers[-1], sent, records)
@@ -247,13 +275,30 @@ class _Chain:
             return None
         return _at(intent)
 
-    def _by_a_person(self, proposal_id: str, sent: datetime) -> list[dict[str, Any]]:
-        """Every yes a person gave to a prompt they were shown, before the send."""
+    def _allowed(self, proposal_id: str, answer: dict[str, Any]) -> bool:
+        """Whether a person said yes, or the limits in force needed nobody to."""
+        method = answer["payload"].get("method")
+        if method != UNATTENDED:
+            return method == BY_A_PERSON
+        named = answer["payload"].get("check_id")
+        ran = [c for c in self.checks.get(proposal_id, []) if c["id"] == named]
+        return bool(ran) and ran[0]["payload"].get("start") in self.unattended
+
+    def went_unasked(self) -> int:
+        """Orders sent on no person's word."""
+        return sum(
+            any(answer["payload"].get("method") == UNATTENDED for answer in answers)
+            for proposal_id, answers in self.answers.items()
+            if proposal_id in self.intents
+        )
+
+    def _agreed(self, proposal_id: str, sent: datetime) -> list[dict[str, Any]]:
+        """Every yes to a text as it was shown, before the send."""
         return [
             answer
             for answer in self.answers.get(proposal_id, [])
             if answer["payload"].get("confirmed") is True
-            and answer["payload"].get("method") == BY_A_PERSON
+            and self._allowed(proposal_id, answer)
             and answer["payload"].get("shown")
             and _at(answer) <= sent
         ]
@@ -274,7 +319,7 @@ class _Chain:
         sent, entered = self._sent(proposal_id), self._sent(entry_id)
         if sent is None or entered is None:
             return "no mark that the gateway sent it"
-        promised = {a["id"]: a for a in self._by_a_person(entry_id, entered)}
+        promised = {a["id"]: a for a in self._agreed(entry_id, entered)}
         for answer in reversed(self.answers.get(proposal_id, [])):
             said = answer["payload"]
             agreed = promised.get(said.get("agreed_in"))
@@ -772,6 +817,7 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
         lost=len(lost),
         found=len(lost & orders.entry_ids.keys()),
         kills=kills,
+        unattended=chain.went_unasked(),
         notes=tuple(_notes(orders, readings, changes)),
         lowest_cash=lowest,
         trades=trades,
