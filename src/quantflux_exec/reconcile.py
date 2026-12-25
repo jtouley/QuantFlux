@@ -282,6 +282,33 @@ def _moved(
     return found | {chain[-1]: stop._replace(stop_price=price)}
 
 
+def _expected_stops(
+    item: PlacedOrder,
+    guarded: bool,
+    settled: bool,
+    records: Mapping[str, OrderRecord],
+    fills: Sequence[LedgerFill],
+    changes: Sequence[LedgerAdjustment],
+    moved: Mapping[str, PlacedOrder],
+) -> dict[str, _Expected]:
+    """An entry's own stop, under each ID it has had.
+
+    `guarded` says that the entry filled in part and an order of its own guards that.
+    """
+    entry = records.get(item.broker_order_id)
+    entered = entry is not None and entry.status == "filled"
+    chain = where_moved(item.stop_order_id, moved)
+    last = moved[chain[-2]] if len(chain) > 1 else None
+    held = records.get(item.stop_order_id)
+    split = Decimal(1) if held is None else held.split
+    stop = _expected_stop(item, split, settled and entered, fills, changes, chain, last)
+    if guarded:
+        sizes = order_quantities(item.order)
+        whole = {key: -quantity for key, quantity in sizes.items()}
+        stop = stop._replace(quantities=whole, must_exist=False, rests=False)
+    return _moved(stop, chain, moved)
+
+
 def _expected(
     placed: Iterable[PlacedOrder],
     records: Mapping[str, OrderRecord],
@@ -309,21 +336,10 @@ def _expected(
                 settled and item.status != "rejected",
             )
         if item.stop_order_id is not None:
-            entry = records.get(item.broker_order_id)
-            entered = entry is not None and entry.status == "filled"
-            chain = where_moved(item.stop_order_id, moved)
-            last = moved[chain[-2]] if len(chain) > 1 else None
-            held = records.get(item.stop_order_id)
-            split = Decimal(1) if held is None else held.split
-            stop = _expected_stop(
-                item, split, settled and entered, fills, changes, chain, last
+            guarded = item.proposal_id in followed
+            expected |= _expected_stops(
+                item, guarded, settled, records, fills, changes, moved
             )
-            if item.proposal_id in followed:
-                # Its entry filled in part. An order of its own guards that part.
-                sizes = order_quantities(item.order)
-                whole = {key: -quantity for key, quantity in sizes.items()}
-                stop = stop._replace(quantities=whole, must_exist=False, rests=False)
-            expected |= _moved(stop, chain, moved)
     return expected
 
 
