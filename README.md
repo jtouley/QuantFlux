@@ -593,8 +593,8 @@ Quotes keep the timestamps you give them, so the freshness check refuses old one
 | `cancel_order` | Cancels an open order this gateway placed |
 | `kill_switch` | Cancels open orders and blocks new risk |
 
-The gate runs 23 checks: kill switch, reconciliation, account, closing orders,
-instrument, leverage, option cover, option premium, stop moves, shorts, margin, crypto, order type,
+The gate runs 24 checks: kill switch, reconciliation, account, closing orders,
+instrument, leverage, option cover, option premium, option quotes, stop moves, shorts, margin, crypto, order type,
 position size, daily loss, drawdown, cooldown, stoploss guard, order budget, day
 trades, data freshness, wash sales and regime. A missing quote, delta, strategy or regime reading fails the check. An
 entry needs a cited `get_regime` result no older than the regime freshness limit.
@@ -671,7 +671,8 @@ the simulator or proven to be a paper one, and it checks again at each order.
 ## Trade an Alpaca paper account
 
 The same gate, confirmation and ledger, over an account that outlives a restart.
-US stocks and ETFs, long, or short with a stop: options, crypto, borrowed money and
+US stocks and ETFs, long, or short with a stop, and their options: bought calls and
+puts, spreads, covered calls and cash-secured puts. Crypto, borrowed money and shorting
 anything that is not easy to borrow are refused. `docs/alpaca-paper.md` says what the adapter relies on, and what only a
 real paper account can prove.
 
@@ -753,6 +754,32 @@ What differs from the simulator:
   queue behind other tools: it blocks new entries at once and ends an entry's wait.
 - A new buy of a stock with a stop resting needs a stop of its own. Alpaca refuses a
   plain one as a possible wash trade.
+- **Options.** To allow them, set the four `options` limits in `config/risk.yaml` above 0
+  and put `option` in the strategy's `asset_classes`. The account's options level must be
+  1 for covered calls and cash-secured puts, 2 to buy, 3 for spreads; a paper account has
+  them on. Entries are limit orders for the day, on whole standard contracts of 100
+  shares, never on an option's last day, and only when bid and ask stand no further apart
+  than `max_spread_pct`. An option carries no stop: the confirmation shows the most it can
+  lose instead. The cash behind a sold put or a credit spread counts as spent.
+- **Which option quotes.** Alpaca's free ones are "indicative": it says that they are not
+  the exchanges' own. Without its paid feed every option entry is refused, unless you set
+  `indicative_quotes: true`. Then each confirmation, the portfolio, `reconcile` and the
+  scorecard say so, and no result there is worth more than those quotes.
+- A spread is closed whole, in one order. A covered call goes call first, then the shares.
+  A close may end over the position cap when what is left can only lose a known amount;
+  the confirmation says what is left, that amount and what to close next. Orders nobody
+  is asked about may do that with stock only as a flatten.
+- **Close options before their last day.** The portfolio and `reconcile` say
+  `EXPIRES SOON` from two weekdays before. On the day itself Alpaca can close them from
+  3:30 PM New York time at any price, a spread's sold leg alone, and exercises what is
+  worth a cent or more.
+- A sold option can be exercised against you on any day. A covered call then sells your
+  shares at the strike, most likely the day before a dividend. A call spread leaves you
+  SHORT the stock: the portfolio says `YOU ARE SHORT`, and to buy the shares back first.
+- On paper Alpaca posts what became of an option only the day after, though the position
+  changes at once. Until then entries wait. The rest can still be flattened.
+- The backtester has no options, and there is no history of option prices here. The eight
+  weeks below cannot judge an options strategy.
 - **A short can lose more than it can earn, without limit.** Its confirmation says so
   beside what the stop would lose at its price, and a price that jumps past the stop
   loses more. It also says whether Alpaca lists the stock as easy to borrow. That is

@@ -22,9 +22,10 @@ wrote.
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import accumulate, groupby
 from typing import Any, Literal
 
 import yaml
@@ -32,7 +33,13 @@ from pydantic import AwareDatetime
 
 from quantflux_exec.history import LedgerAdjustment, recorded_adjustments
 from quantflux_exec.ledger import Ledger
-from quantflux_exec.models import EXCHANGE_TIME, Finite, Frozen, Order
+from quantflux_exec.models import (
+    EXCHANGE_TIME,
+    Finite,
+    Frozen,
+    Order,
+    key_multiplier,
+)
 from quantflux_exec.reconcile import unsettled
 
 # The one answer that comes from a person.
@@ -48,6 +55,7 @@ WITH_THE_ENTRY = "agreed_with_entry"
 UNEXPLAINED_SHARE = Decimal("0.001")
 # A fill this near to a reading may be in it or not.
 READING_SLACK = timedelta(minutes=2)
+EVENT_SLACK = timedelta(hours=36)
 LOSS_CHECKS = frozenset({"daily_loss", "drawdown", "stoploss_guard"})
 CENT = Decimal("0.01")
 UNREADABLE = (
@@ -86,6 +94,8 @@ class Trade(Frozen):
     quantity: Finite
     price: Finite
     filled_at: AwareDatetime
+    # What became of an option, when no order made this.
+    event: str | None = None
 
 
 class Start(Frozen):
@@ -188,7 +198,7 @@ def _reading(event: dict[str, Any]) -> Reading:
 
 def _trade(event: dict[str, Any]) -> tuple[str, Trade]:
     payload = event["payload"]
-    fields = {name: payload[name] for name in Trade.model_fields}
+    fields = {name: payload.get(name) for name in Trade.model_fields}
     return payload["fill_id"], Trade.model_validate(fields)
 
 
@@ -446,7 +456,9 @@ class _Orders:
 
     def known(self) -> list[str]:
         ids = set(self.proposal_of)
-        ids |= {trade.broker_order_id for trade in self.fills.values()}
+        # An option that expires or is exercised has no order to be judged by.
+        traded = [trade for trade in self.fills.values() if trade.event is None]
+        ids |= {trade.broker_order_id for trade in traded}
         for _, seen, _ in self.runs:
             ids |= seen
         return sorted(ids)
@@ -600,6 +612,62 @@ class _Orders:
         }.get(item["kind"], "a difference this version does not know")
 
 
+def _cash_of(trade: Trade) -> Decimal:
+    return -trade.quantity * trade.price * key_multiplier(trade.instrument)
+
+
+# More of them than this around one reading are taken to have happened together.
+EVENTS_APART = 10
+
+
+def _sums(parts: Sequence[Decimal]) -> list[Decimal]:
+    """What some of these can come to, whichever they are."""
+    parts = [part for part in parts if part]
+    apart, rest = parts[:EVENTS_APART], parts[EVENTS_APART:]
+    found = [Decimal(0)]
+    for cash in [*apart, sum(rest, Decimal(0))]:
+        found += [some + cash for some in found]
+    return sorted(set(found))
+
+
+class _EventCash:
+    """What options by themselves can have moved by a reading, after the first one.
+
+    An exercise is dated by its day. Alpaca posts it that evening, on paper the day
+    after, and the cash can move before either. So the first reading may hold the cash
+    of its own day already, or not. Which it was is the same for every later one.
+    """
+
+    def __init__(self, events: Iterable[Trade], opening: datetime) -> None:
+        moved = [(event.filled_at, _cash_of(event)) for event in events]
+        day = new_york_day(opening)
+        self.early = [item for item in moved if new_york_day(item[0]) <= day]
+        self.later = [item for item in moved if new_york_day(item[0]) > day]
+        self.missing = _sums([cash for _, cash in self.early])
+
+    def explains(self, at: datetime, differences: Sequence[Decimal], allowed) -> bool:
+        """Whether one of these differences is what options can have moved by then."""
+
+        def near(when: datetime) -> bool:
+            return abs(when - at) <= EVENT_SLACK
+
+        sure = [cash for when, cash in self.later if when < at and not near(when)]
+        maybe = _sums([cash for when, cash in self.later if near(when)])
+        done = sum(sure, Decimal(0))
+        fits = [
+            early
+            for early in self.missing
+            if any(
+                abs(difference - done - some - early) <= allowed
+                for difference in differences
+                for some in maybe
+            )
+        ]
+        if fits and not any(near(when) for when, _ in self.early):
+            self.missing = fits
+        return bool(fits)
+
+
 def _money(
     readings: tuple[Reading, ...], trades: tuple[Trade, ...]
 ) -> tuple[list[str], Decimal | None]:
@@ -613,16 +681,24 @@ def _money(
         return [], None
     opening = readings[0].cash
     allowed = abs(opening) * UNEXPLAINED_SHARE
-    path = [opening]
-    for trade in trades:
-        path.append(path[-1] - trade.quantity * trade.price)
+    # What options move in one day is settled together: a spread is no loan.
+    moments = groupby(trades, lambda t: new_york_day(t.filled_at) if t.event else t)
+    steps = [sum(map(_cash_of, moment), Decimal(0)) for _, moment in moments]
+    path = list(accumulate(steps, initial=opening))
+    # What options did by themselves is dated by the day alone, and shows in the cash
+    # some time around that.
+    events = [trade for trade in trades if trade.event]
+    trades = tuple(trade for trade in trades if not trade.event)
+    plain = list(accumulate(map(_cash_of, trades), initial=opening))
     times = [trade.filled_at for trade in trades]
+    moved = _EventCash(events, readings[0].at)
     found: dict[str, list[date]] = {}
     for reading in readings:
         problems = []
         first = sum(at <= reading.at - READING_SLACK for at in times)
         last = sum(at <= reading.at + READING_SLACK for at in times)
-        if all(abs(reading.cash - path[k]) > allowed for k in range(first, last + 1)):
+        differences = [reading.cash - plain[k] for k in range(first, last + 1)]
+        if not moved.explains(reading.at, differences, allowed):
             problems.append("the cash is not what the recorded fills leave")
         if reading.cash < 0:
             problems.append("the account had borrowed money")
@@ -781,7 +857,12 @@ def _open_questions(readings: tuple[Reading, ...]) -> list[str]:
 
 def _short_costs(orders: _Orders, readings: Iterable[Reading]) -> list[str]:
     """What a paper account leaves out of a short's result, when there was one."""
-    names = {key for r in readings for key, size in r.held.items() if size < 0}
+    names = {
+        key
+        for reading in readings
+        for key, size in reading.held.items()
+        if size < 0 and key_multiplier(key) == 1
+    }
     for proposal_id in orders.entry_ids:
         order = orders.chain.order(proposal_id)
         if order is not None and order.purpose == "entry":
@@ -795,6 +876,22 @@ def _short_costs(orders: _Orders, readings: Iterable[Reading]) -> list[str]:
         f"SHORTS WERE HELD OR SENT ({', '.join(sorted(names))}). The paper account "
         "charges no borrowing fee and no dividend that went ex, so their profit here "
         "is higher than a real account's would have been",
+    ]
+
+
+def _indicative(orders: _Orders) -> list[str]:
+    """Whether an option was ever judged on quotes that were not the exchanges' own."""
+    checks = [check for found in orders.chain.checks.values() for check in found]
+    seen = any(
+        quote.get("indicative")
+        for check in checks
+        for quote in (check["payload"].get("quotes") or {}).values()
+    )
+    if not seen:
+        return []
+    return [
+        "OPTIONS WERE TRADED ON INDICATIVE QUOTES, not the exchanges' own: what they "
+        "cost and brought here is not what they would have in a real account"
     ]
 
 
@@ -812,6 +909,7 @@ def _notes(
     ]
     found = [_told(change) for change in changes]
     found += _short_costs(orders, readings)
+    found += _indicative(orders)
     seen = _bare(readings, "gateway", set())
     found += [f"{text} (seen between two runs)" for text in seen]
     if blind:

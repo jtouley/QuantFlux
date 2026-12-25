@@ -25,6 +25,7 @@ EXCHANGE_TIME = ZoneInfo("America/New_York")
 Symbol = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9./-]{0,14}$")]
 Alias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{1,31}$")]
 Positive = Annotated[Decimal, Field(gt=0, allow_inf_nan=False)]
+AtLeastZero = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 Finite = Annotated[Decimal, Field(allow_inf_nan=False)]
 Percent = Annotated[Decimal, Field(ge=0, le=1000, allow_inf_nan=False)]
 YEAR_MINUTES = 366 * 24 * 60
@@ -158,9 +159,15 @@ def key_multiplier(key: str) -> Decimal:
 
 
 class Quote(Frozen):
+    # The last trade of a stock. Between the bid and the ask of an option.
     price: Positive
     as_of: AwareDatetime
     delta: Finite | None = None
+    # What an option can be sold and bought for now. An entry needs both.
+    bid: AtLeastZero | None = None
+    ask: AtLeastZero | None = None
+    # The broker says that these are not the exchanges' own quotes.
+    indicative: bool = False
 
 
 class Borrow(Frozen):
@@ -220,7 +227,8 @@ class Position(Frozen):
     option: OptionContract | None = None
     quantity: Finite
     cost_basis: Finite
-    price: Positive
+    # An option can come to be worth nothing.
+    price: AtLeastZero
     delta: Finite | None = None
     opened_on: date
 
@@ -263,6 +271,12 @@ class OptionLimits(Frozen):
     max_premium_per_trade_pct: Percent
     max_premium_total_pct: Percent
     min_days_to_expiry: int = Field(ge=0)
+    # The widest an option's bid and ask may stand apart, in percent of their middle.
+    # Left out it is 0, and refuses every option entry.
+    max_spread_pct: Percent = Decimal(0)
+    # Whether entries may go on quotes that are not the exchanges' own. Paper only, and
+    # left out it means no.
+    indicative_quotes: StrictBool = False
 
 
 class ShortLimits(Frozen):
@@ -348,6 +362,12 @@ class RiskLimits(Frozen):
     def a_person_confirms_live_orders(self) -> "RiskLimits":
         if self.unattended_paper_orders and self.mode != "paper":
             raise ValueError("Only paper orders may go without a person's confirmation")
+        return self
+
+    @model_validator(mode="after")
+    def real_money_needs_real_quotes(self) -> "RiskLimits":
+        if self.options.indicative_quotes and self.mode != "paper":
+            raise ValueError("Indicative option quotes are for paper accounts only")
         return self
 
 

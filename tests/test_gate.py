@@ -30,6 +30,7 @@ from quantflux_exec.models import (
     Borrow,
     LossSale,
     OpenOrder,
+    Quote,
     ReconciliationState,
     Regime,
     RiskLimits,
@@ -62,7 +63,7 @@ def test_a_plain_entry_passes_every_check() -> None:
     checks = gate.run_gate(order(), context())
     assert [check.name for check in checks if check.status != "pass"] == []
     assert gate.passed(checks)
-    assert len({check.name for check in checks}) == len(gate.CHECKS) == 23
+    assert len({check.name for check in checks}) == len(gate.CHECKS) == 24
 
 
 def test_one_failure_fails_the_gate() -> None:
@@ -565,6 +566,179 @@ def test_a_short_put_does_not_lock_in_a_short_stock(asked) -> None:
     assert found.detail.endswith("Close next: ACME")
 
 
+def waits(number: int, **remaining) -> OpenOrder:
+    """An order at rest, by what is left of each part of it."""
+    keys = {"shares": "ACME", "call": key(CALL), "far": key(FAR_CALL)}
+    keys |= {"put": key(PUT), "low": key(FAR_PUT)}
+    return OpenOrder(
+        broker="alpaca",
+        broker_order_id=f"o{number}",
+        remaining={keys[name]: Decimal(size) for name, size in remaining.items()},
+        attached=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("held", "resting", "asked", "verdict"),
+    [
+        # A call that waits to be sold holds the shares under it.
+        ((position(100),), [{"far": -1}], ("sell", 100, None), "fail"),
+        ((position(200),), [{"far": -1}], ("sell", 100, None), "pass"),
+        # Exits that rest count, one by one and together.
+        (
+            (position(300), position(-1, FAR_CALL)),
+            [{"shares": -100}, {"shares": -50}],
+            ("sell", 100, None),
+            "fail",
+        ),
+        (
+            (position(300), position(-1, FAR_CALL)),
+            [{"shares": -100}],
+            ("sell", 100, None),
+            "pass",
+        ),
+        (
+            (position(2, CALL), position(-1, FAR_CALL)),
+            [{"call": -1}],
+            ("sell", 1, CALL),
+            "fail",
+        ),
+        # A spread that waits to be closed as a whole bares nothing.
+        (
+            (position(2, CALL), position(-1, FAR_CALL)),
+            [{"call": -1, "far": 1}],
+            ("sell", 1, CALL),
+            "pass",
+        ),
+        # Many small ones are taken to sell all they can.
+        (
+            (position(300), position(-1, FAR_CALL)),
+            [{"shares": -5}] * 40,
+            ("sell", 100, None),
+            "fail",
+        ),
+    ],
+)
+def test_what_rests_counts_as_filled_when_calls_are_covered(
+    held, resting, asked, verdict
+) -> None:
+    side, quantity, option = asked
+    price = 100 if option is None else 5
+    leave = closing(side, quantity, option, purpose="exit", limit_price=price)
+    orders = tuple(waits(at, **item) for at, item in enumerate(resting))
+    ctx = context(*held, open_orders=orders)
+    assert status(gate.check_options_defined_risk, leave, ctx) == verdict
+
+
+def test_a_flatten_does_not_count_what_goes_before_it() -> None:
+    held = position(200), position(-1, FAR_CALL)
+    ctx = context(*held, open_orders=(waits(1, shares=-100),))
+    flat = closing("sell", 100, purpose="flatten", order_type="market")
+    leave = closing("sell", 100, purpose="exit")
+    assert status(gate.check_options_defined_risk, flat, ctx) == "pass"
+    assert status(gate.check_options_defined_risk, leave, ctx) == "fail"
+
+
+def test_a_put_that_covers_and_waits_to_be_sold_still_needs_the_cash() -> None:
+    pair = position(-2, PUT), position(3, FAR_PUT)
+    sale = closing("sell", 1, FAR_PUT, purpose="exit", limit_price=1)
+    check = gate.check_options_defined_risk
+    alone = context(*pair, cash="9000")
+    assert status(check, sale, alone) == "pass"
+    resting = alone.model_copy(update={"open_orders": (waits(1, low=-1),)})
+    assert status(check, sale, resting) == "fail"
+
+
+def test_nothing_is_said_of_cover_when_open_orders_are_not_known() -> None:
+    check = gate.check_options_defined_risk
+    assert status(check, LONG_CALL, context(open_orders=None)) == "fail"
+    assert status(check, order(), context(open_orders=None)) == "pass"
+
+
+def test_the_shares_of_a_short_go_back_before_the_call_that_caps_it() -> None:
+    check = gate.check_options_defined_risk
+    ctx = context(position(-100), position(1, CALL))
+    sale = closing("sell", 1, CALL, purpose="exit", limit_price=5)
+    found = check(sale, ctx)
+    assert found.status == "fail" and "buy the shares back first" in found.detail
+    cover = closing("buy", 100, purpose="exit")
+    assert status(check, cover, ctx) == "pass"
+    assert status(check, sale, context(position(-100), position(2, CALL))) == "pass"
+
+
+def test_nothing_is_opened_beside_a_naked_call() -> None:
+    check = gate.check_options_defined_risk
+    ctx = context(position(-1, CALL))
+    assert "without cover" in check(order(), ctx).detail
+    back = closing("buy", 1, CALL, purpose="exit", limit_price=5)
+    assert status(check, back, ctx) == "pass"
+
+
+def test_an_option_is_opened_only_on_a_real_and_near_quote() -> None:
+    check = gate.check_option_quotes
+    assert status(check, order(), context()) == "pass"
+    assert status(check, LONG_CALL, context()) == "pass"
+    spread = quote("2", "0.25", wide="0.11")
+    bare = Quote(price=Decimal(5), as_of=NOW, delta=Decimal("0.5"))
+    for seen in (
+        {key(CALL): bare},
+        {key(CALL): bare.model_copy(update={"bid": Decimal(4)})},
+        {key(CALL): bare.model_copy(update={"bid": Decimal(6), "ask": Decimal(5)})},
+        {key(CALL): bare.model_copy(update={"bid": Decimal(0), "ask": Decimal(0)})},
+        {key(FAR_CALL): spread},
+    ):
+        ctx = context(quotes=QUOTES | seen)
+        assert status(check, DEBIT_SPREAD, ctx) == "fail", seen
+    assert status(check, DEBIT_SPREAD, context(quotes={})) == "fail"
+    # A close is never held up by a quote.
+    closing_it = closing("sell", 2, CALL, purpose="exit", limit_price=5)
+    assert status(check, closing_it, context(quotes={})) == "pass"
+
+    unreal = QUOTES[key(CALL)].model_copy(update={"indicative": True})
+    ctx = context(quotes=QUOTES | {key(CALL): unreal})
+    assert status(check, LONG_CALL, ctx) == "fail"
+    allowed = LIMITS.options.model_copy(update={"indicative_quotes": True})
+    limits = LIMITS.model_copy(update={"options": allowed})
+    ctx = ctx.model_copy(update={"limits": limits})
+    assert status(check, LONG_CALL, ctx) == "warn"
+
+
+def test_the_owners_option_switches_are_off_when_left_out() -> None:
+    raw = LIMITS.model_dump()
+    for name in ("max_spread_pct", "indicative_quotes"):
+        del raw["options"][name]
+    limits = RiskLimits.model_validate(raw)
+    assert limits.options.max_spread_pct == 0
+    assert limits.options.indicative_quotes is False
+    assert "option_quotes" in failed(LONG_CALL, context(limits=limits))
+    raw["options"]["indicative_quotes"] = True
+    RiskLimits.model_validate(raw)
+    with pytest.raises(ValidationError, match="paper accounts only"):
+        RiskLimits.model_validate(raw | {"mode": "live"})
+
+
+def test_the_most_an_option_order_can_lose() -> None:
+    sold_put = order(leg("sell", option=PUT), quantity=2, limit_price=4)
+    sold_call = order(leg("sell", option=CALL), quantity=1, limit_price=5)
+    assert gate.max_loss(sold_put) == 2 * (10_000 - 400)
+    assert gate.max_loss(sold_call) is None
+    assert gate.max_loss(LONG_CALL) == 1000
+    assert gate.max_loss(DEBIT_SPREAD) == 600
+    assert gate.max_loss(CREDIT_SPREAD) == 1400
+
+
+def test_an_order_nobody_is_asked_about_leaves_no_hedge_bare() -> None:
+    held = position(100, price="60"), position(1, PUT, delta="-1")
+    ctx = tight(*held, options={PUT: quote("40", "-1")})
+    unasked = LIMITS.model_copy(update={"unattended_paper_orders": True})
+    ctx = ctx.model_copy(update={"limits": unasked})
+    leave = closing("sell", 100, purpose="exit", limit_price=60)
+    found = gate.check_position_size(leave, ctx)
+    assert found.status == "fail" and "only a flatten may do this" in found.detail
+    flat = closing("sell", 100, purpose="flatten", order_type="market")
+    assert status(gate.check_position_size, flat, ctx) == "warn"
+
+
 def tight(*held, price="60", **quotes):
     """Little equity, so that any unhedged step is over the cap."""
     named = {key(option): seen for option, seen in quotes.pop("options", {}).items()}
@@ -601,6 +775,42 @@ def test_a_covered_call_is_closed_call_first() -> None:
     assert failed(back, ctx) == set()
     detail = gate.check_position_size(back, ctx).detail
     assert "The most that can lose now: 6000. Close next: ACME" in detail
+
+
+def test_a_book_of_bought_options_can_always_be_flattened() -> None:
+    """No single close here lowers the exposure, and none can lose more than it cost."""
+    sizes = {contract(420): "0.93", contract(425): "0.92"}
+    sizes |= {contract(s, "put"): "-0.62" for s in (530, 531)}
+    sizes |= {contract(532, "put"): "-0.63"}
+    held = [position(1, option, delta=delta) for option, delta in sizes.items()]
+    seen = {key(option): quote("50", delta) for option, delta in sizes.items()}
+    ctx = context(*held, quotes={"ACME": quote("500")} | seen)
+    for option in sizes:
+        flat = closing("sell", 1, option, purpose="flatten", order_type="market")
+        assert failed(flat, ctx) == set()
+    # Beside stock or a sold option it is a hedge, and measured as before.
+    beside = context(position(100), position(1, PUT, delta="-1"), equity="1000")
+    first = closing("sell", 1, PUT, purpose="flatten", order_type="market")
+    assert "position_size" in failed(first, beside)
+
+
+def test_a_call_left_without_cover_has_no_limit_and_goes_first() -> None:
+    put, call = position(-1, PUT, delta="-0.5"), position(-1, CALL, delta="0.5")
+    seen = {PUT: quote("4", "-0.5"), CALL: quote("5", "0.5")}
+    ctx = tight(put, call, options=seen)
+    back = closing("buy", 1, PUT, purpose="flatten", order_type="market")
+    detail = gate.check_position_size(back, ctx).detail
+    assert "NO LIMIT: a sold call is left without cover" in detail
+    two = position(200, price="60"), position(-2, CALL, delta="0.9")
+    one_back = closing("buy", 1, CALL, purpose="exit", limit_price=5)
+    detail = gate.check_position_size(one_back, tight(*two, options=seen)).detail
+    assert detail.endswith(f"Close next: {key(CALL)}")
+
+
+def test_several_sold_options_have_no_known_loss() -> None:
+    strangle = order(leg("sell", option=CALL), leg("sell", option=PUT), limit_price=-9)
+    assert gate.max_loss(strangle) is None
+    assert {"options_size", "options_defined_risk"} <= failed(strangle, context())
 
 
 def test_what_is_left_is_told_as_it_is() -> None:
@@ -1154,3 +1364,20 @@ def test_expiry_uses_the_exchange_date() -> None:
     late = NOW.replace(hour=3)  # still the previous evening in New York
     assert gate.trading_date(context(now=late)) == TODAY - timedelta(days=1)
     assert EXPIRY > TODAY
+
+
+def test_a_stop_that_rests_does_not_hide_a_call_left_bare_now() -> None:
+    held = position(100), position(-1, FAR_CALL)
+    ctx = context(*held, open_orders=(waits(1, shares=-100),))
+    found = gate.check_options_defined_risk(closing("sell", 100, purpose="exit"), ctx)
+    assert found.status == "fail"
+    assert found.detail == "Short calls would exceed long calls and held shares"
+
+
+def test_only_a_flatten_of_bought_options_is_let_out_over_the_cap() -> None:
+    held = position(1, CALL, delta="0.9"), position(1, PUT, delta="-0.5")
+    ctx = tight(*held, options={CALL: quote("5", "0.9"), PUT: quote("4", "-0.5")})
+    leave = closing("sell", 1, PUT, purpose="exit", limit_price=4)
+    assert "position_size" in failed(leave, ctx)
+    flat = closing("sell", 1, PUT, purpose="flatten", order_type="market")
+    assert failed(flat, ctx) == set()

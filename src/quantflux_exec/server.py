@@ -26,6 +26,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from quantflux_exec import options
 from quantflux_exec.alpaca import AlpacaPaperBroker, account_scope, no_stop
 from quantflux_exec.alpaca_http import Credentials
 from quantflux_exec.broker import (
@@ -78,6 +79,7 @@ from quantflux_exec.models import (
     RiskLimits,
     Strategy,
     instrument_key,
+    key_underlying,
     load_limits,
     load_strategies,
 )
@@ -249,6 +251,11 @@ def _worst_case(order: Order, loss: Decimal | None) -> str:
     if loss is not None:
         return f"max loss: {loss}"
     leg = order.legs[0]
+    if order.purpose == "entry" and leg.option and leg.side == "sell":
+        return (
+            "max loss: what your shares can lose, less the premium. Above the strike "
+            "you gain nothing more"
+        )
     if order.purpose != "entry" or leg.asset_class != "stock" or leg.side != "sell":
         return "max loss: not defined"
     text = "max loss: NO LIMIT. The higher the price goes, the more a short loses"
@@ -426,7 +433,7 @@ class Gateway:
         book = self.portfolio().model_dump()
         note = (
             f"{UNTRUSTED}{self._not_known()}{self.without_stop()}"
-            f"{self.loose_stops()}{self.shorts_note()}"
+            f"{self.loose_stops()}{self.shorts_note()}{self.options_note()}"
         )
         stops = [stop.model_dump() for stop in self._stops_at_rest()]
         view = PortfolioView.model_validate(book | {"note": note, "stops": stops})
@@ -488,6 +495,24 @@ class Gateway:
                 f" BORROWING HAS CHANGED for {', '.join(hard)}: no longer easy. It now "
                 "costs a fee every day, and the lender can ask for the shares back, on "
                 "which the broker buys them at any price. Consider covering."
+            )
+        return text
+
+    def options_note(self) -> str:
+        """What the holder of options has to see to now. Empty without any."""
+        try:
+            positions = self._read_portfolio().positions
+        except BrokerError:
+            return " Whether an option needs to be seen to could not be checked."
+        if not any(position.option for position in positions):
+            return ""
+        today = self.clock().astimezone(EXCHANGE_TIME).date()
+        sizes = {position.key: position.quantity for position in positions}
+        text = options.watch(sizes, today)
+        if self.limits.options.indicative_quotes:
+            text += (
+                " THE OPTION QUOTES ARE INDICATIVE, not the exchanges' own: what the "
+                "options are worth here is not what they could be sold for."
             )
         return text
 
@@ -790,6 +815,14 @@ class Gateway:
             moved = next((s for s in at_rest if s.broker_order_id == moves), None)
         # Reading the portfolio records new fills, which the history must include.
         portfolio = self.portfolio()
+        # A close says what is left and what that can lose, so it needs those prices.
+        beside = {
+            position.key
+            for position in portfolio.positions
+            if position.option and position.underlying == order.underlying
+        }
+        for _, broker in sorted(self.brokers.items()):
+            quotes = broker.quotes(beside - quotes.keys()) | quotes
         closes = [broker.closed_since() for broker in self.brokers.values()]
         return GateContext(
             now=now,
@@ -912,11 +945,11 @@ class Gateway:
             )
         if asking:  # never after the person has said yes
             self._count_looks(event, LOOKS_PER_PROPOSAL + LOOKS_TO_PLACE)
-        if order.purpose == "exit" and order.underlying in self.unexplained:
+        if order.purpose == "exit" and self._reason_unknown(order):
             return Placement(
                 placed=False,
                 reason=(
-                    f"Refused: {self.unexplained[order.underlying]}. Only a flatten "
+                    f"Refused: {self._reason_unknown(order)}. Only a flatten "
                     "may go on until the owner has accepted the position."
                 ),
                 proposal_id=proposal_id,
@@ -943,6 +976,17 @@ class Gateway:
                 proposal_id=proposal_id,
             )
         return None
+
+    def _reason_unknown(self, order: Order) -> str | None:
+        """Why a position in this stock or its options is not known, if it is not."""
+        return next(
+            (
+                reason
+                for key, reason in sorted(self.unexplained.items())
+                if key_underlying(key) == order.underlying
+            ),
+            None,
+        )
 
     def _found_since(self, proposal: dict[str, Any]) -> bool:
         """Whether a lost order was found after this proposal was made."""
@@ -1003,12 +1047,12 @@ class Gateway:
                 "warning: an earlier order was sent and its outcome is not known. It "
                 "may have changed this position"
             )
-        if order.underlying in self.unexplained:
+        if self._reason_unknown(order):
             lines.append(
-                shown("not known", f"NOT KNOWN: {self.unexplained[order.underlying]}")
+                shown("not known", f"NOT KNOWN: {self._reason_unknown(order)}")
             )
             lines.append(
-                "this sells shares the broker says are held. What they cost, whether "
+                "this closes what the broker says is held. What it cost, whether "
                 "this is a loss and whether it is a day trade are not known"
             )
         if self._found_since(event):
@@ -1868,7 +1912,12 @@ def paper_account(lake: Path, limits: RiskLimits) -> tuple[Ledger, AlpacaPaperBr
     def reviews() -> list[LedgerAdjustment]:
         return [item for item in recorded_adjustments(unread) if item.kind == "review"]
 
-    broker = AlpacaPaperBroker(Credentials.from_environment(), alias, reviews=reviews)
+    broker = AlpacaPaperBroker(
+        Credentials.from_environment(),
+        alias,
+        reviews=reviews,
+        indicative_quotes=limits.options.indicative_quotes,
+    )
     # The account outlives a restart, so its ledger does too. The ledger replaces the
     # account's number and ID wherever they turn up, in the model's text included.
     aliases = broker.account_aliases()

@@ -27,6 +27,7 @@ from exec_fixtures import (
     NOW,
     Clock,
     admin,
+    contract,
     environment,
     leg,
     order,
@@ -384,7 +385,11 @@ def test_reconciling_recovers_an_order_the_gateway_lost(
 
 def test_a_recording_is_checked_against_the_same_shapes(paper) -> None:
     place(paper.gateway, paper.regime, buy(attached_stop="95"))
+    symbol = paper.fake.list_option(contract(100), "4.9", "5.1", "0.5")
+    asked = httpx.QueryParams({"symbols": symbol, "feed": "opra"})
     bodies = {
+        "/v2/options/contracts": json.loads(paper.fake._contract(symbol).content),
+        "/v1beta1/options/snapshots": json.loads(paper.fake._snapshots(asked).content),
         "/v2/account": paper.fake._account(),
         "/v2/positions": paper.fake._positions(),
         "/v2/orders": [paper.fake.nested(paper.fake.orders[0])],
@@ -414,6 +419,7 @@ def test_every_check_that_shows_a_price_is_withheld(paper) -> None:
     assert names > PRICE_FREE_CHECKS
     assert names - PRICE_FREE_CHECKS == {
         "options_size",
+        "option_quotes",
         "stop_move",
         "shorts",
         "margin",

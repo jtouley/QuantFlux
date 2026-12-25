@@ -25,6 +25,7 @@ from exec_fixtures import (
     order,
     result_file,
 )
+from option_fake import OptionsDesk
 
 from quantflux_exec import alpaca_http
 from quantflux_exec.alpaca import AlpacaPaperBroker, account_scope
@@ -47,8 +48,9 @@ def stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
 
 
-class FakeAlpaca(httpx.BaseTransport):
+class FakeAlpaca(OptionsDesk, httpx.BaseTransport):
     def __init__(self, clock: Clock) -> None:
+        super().__init__()
         self.clock = clock
         self.requests: list[httpx.Request] = []
         self.faults: list[dict] = []
@@ -116,6 +118,8 @@ class FakeAlpaca(httpx.BaseTransport):
     def _answer(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         if request.url.host == alpaca_http.DATA_HOST:
+            if path == "/v1beta1/options/snapshots":
+                return self._snapshots(request.url.params)
             assert (method, path) == ("GET", "/v2/stocks/trades/latest")
             return httpx.Response(200, json=self._trades(request.url.params))
         assert request.url.host == alpaca_http.PAPER_HOST
@@ -124,6 +128,8 @@ class FakeAlpaca(httpx.BaseTransport):
         assert method == "GET"
         if path.startswith("/v2/assets/"):
             return self._asset(path.rpartition("/")[2])
+        if path.startswith("/v2/options/contracts/"):
+            return self._contract(path.rpartition("/")[2])
         answers: dict[str, Callable] = {
             "/v2/account": self._account,
             "/v2/positions": self._positions,
@@ -160,7 +166,10 @@ class FakeAlpaca(httpx.BaseTransport):
         )
 
     def _account(self) -> dict:
-        worth = [self._held(name) * price for name, price in self.prices.items()]
+        worth = [
+            self._held(name) * price * (100 if name in self.chain else 1)
+            for name, price in self.prices.items()
+        ]
         value = sum(worth)
         today = self.clock.now.astimezone(EXCHANGE_TIME).date().isoformat()
         yesterday = max(d["date"] for d in self._calendar() if d["date"] < today)
@@ -179,6 +188,7 @@ class FakeAlpaca(httpx.BaseTransport):
             "short_market_value": str(sum(min(Decimal(0), each) for each in worth)),
             "shorting_enabled": True,
             "multiplier": "2",
+            "options_trading_level": self.level,
             "account_blocked": False,
             "trading_blocked": False,
             "trade_suspended_by_user": False,
@@ -196,7 +206,9 @@ class FakeAlpaca(httpx.BaseTransport):
             if held:
                 item = {
                     "asset_id": str(UUID(int=7)),
-                    "asset_class": "us_equity",
+                    "asset_class": (
+                        "us_option" if symbol in self.chain else "us_equity"
+                    ),
                     "symbol": symbol,
                     "side": "long" if held > 0 else "short",
                     "qty": str(held),
@@ -344,6 +356,8 @@ class FakeAlpaca(httpx.BaseTransport):
         return None
 
     def _post(self, body: dict) -> httpx.Response:
+        if "legs" in body or body["symbol"] in self.chain:
+            return self._post_options(body)
         refused = self._refusal(body)
         if refused is not None:
             return refused
@@ -413,7 +427,8 @@ class FakeAlpaca(httpx.BaseTransport):
     def _fill_side(self, item: dict) -> str:
         """A fill that opens a short, or adds to one, has a side of its own."""
         opens = item["side"] == "sell" and self._held(item["symbol"]) <= 0
-        return "sell_short" if opens else item["side"]
+        stock = item["symbol"] not in self.chain
+        return "sell_short" if opens and stock else item["side"]
 
     def fill(self, item: dict, quantity: str | None = None, price: str | None = None):
         """Fill an order in part or in full. A full entry wakes its stop."""
@@ -434,6 +449,7 @@ class FakeAlpaca(httpx.BaseTransport):
                 "type": "fill" if size == left else "partial_fill",
             }
         )
+        paid *= 100 if item["symbol"] in self.chain else 1
         self.cash -= size * paid * (1 if item["side"] == "buy" else -1)
         item["filled_qty"] = str(Decimal(item["filled_qty"]) + size)
         item["status"] = "filled" if size == left else "partially_filled"
