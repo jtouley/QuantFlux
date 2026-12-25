@@ -614,15 +614,16 @@ What differs from the simulator:
 ## Eight weeks of paper trading: each morning, and the verdict
 
 Nothing goes live before 40 trading days on the paper account have passed. Two
-commands of yours say where that stands. They read files only, need no keys and are in
-neither MCP server, because what they print follows from Alpaca's prices.
+commands of yours say where that stands. They reach no broker, need no keys and never
+write to the ledger. Neither is in an MCP server, because what they print follows from
+Alpaca's prices.
 
 **Before day one**
 
 1. The strategy's `train`, `validation` and `sealed` windows must all end before the
    first paper day. Days it was chosen on, or is still to be tested on, cannot judge it.
-2. The backtester always has the whole account invested, in equal parts. Limits that
-   let the account hold much less will make it fail on tracking. The morning check says
+2. The backtester always has the whole account invested, in equal parts. An account
+   your limits hold under about 60% invested fails on tracking. The morning check says
    so under `room to track`: change the strategy's `count` or your limits before you
    start, not after.
 3. Then leave the strategy file alone. One change after the first order, a comment
@@ -649,16 +650,18 @@ uv run --locked --no-editable quantflux-paper scorecard example-swing
 It says `not yet`, `passed` or `failed`, with every reason, and exits 0 only for
 `passed`. A trading day counts from the first fill on, when you reconciled on it, the
 stops were looked at, and its close and the one before are known. A close is known from
-the next day's run, so the 40th day counts on the 41st.
+the next day's run, so the 40th day counts on the 41st, and a verdict needs a run since
+the last close and prices up to it.
 
 These fail it for good, acknowledged or not. Start again under a new alias:
 
 - An order at the broker, or a fill, without its whole chain: a proposal of this
   strategy, a passed check, your answer to the prompt, a second passed check and the
-  mark that it was sent.
+  mark that it was sent. An order the broker refused needs them too.
 - Any other difference a reconciliation ever found.
 - Shares held without the stop their entry carried, at any daily run. A part-filled
-  entry counts: flatten it or cancel the rest before the next run.
+  entry counts: cancel the rest and flatten what filled before the next run. Shares
+  that a flatten waiting for the open will sell do not count.
 - Borrowed money or a margin call. Cash is replayed fill by fill, so a loan that lasted
   an hour shows. Cash that no fill explains, such as a deposit, fails as well.
 
@@ -667,11 +670,12 @@ the same days, before tax. Both must hold over the first 40 days, so going on un
 looks right does not help, and over all days so far:
 
 - Its return is inside the 95% interval of the backtest's.
-- Its tracking error is below the low end of what an idle account's would be. Without
-  this an account that never traded would pass.
+- Its tracking error is under half of an idle account's, at the low end of that
+  interval. Without this an account that hardly traded would pass.
 
 Those two rules are this tool's reading of "tracking error inside the backtest
-interval". They have been tried on synthetic data only.
+interval", and the half is a choice, not a measurement: they have been tried on
+synthetic data only. Change them before day one if you mean something else, not after.
 
 What is missing or unreadable never helps: it says `not yet`. A missed day does not
 count and is not skipped either, since the comparison runs across it.

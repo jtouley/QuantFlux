@@ -6,9 +6,11 @@ strategy file as it read before an edit. So the ledger keeps two kinds of event 
 the first day on:
 
 - `reading`: the account's money, what it held, and which shares lacked the stop
-  their entry carried. The gateway writes one on the first look of each New York day,
-  and `quantflux-exec-admin reconcile` one at every run.
-- `start`: the limits, the strategies and the gate a gateway started with.
+  their entry carried. `quantflux-exec-admin reconcile` writes one at every run. The
+  gateway writes one on the first look of each New York day, and one when it finds
+  shares without their stop.
+- `start`: the limits, the strategies and the code a gateway started with. Every check
+  names the start it ran under, so one that is lost shows.
 
 Both hold what the gateway already read. Neither is shown to a model.
 """
@@ -18,14 +20,17 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
-from quantflux_exec import gate
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import EXCHANGE_TIME, Portfolio
 
 
 def note_reading(
-    ledger: Ledger, portfolio: Portfolio, without_stop: Mapping[str, Decimal] | None
+    ledger: Ledger,
+    portfolio: Portfolio,
+    without_stop: Mapping[str, Decimal] | None,
+    by: Literal["gateway", "reconcile"] = "gateway",
 ) -> str:
     """Record the account as it was read. `without_stop` is None when nobody looked.
 
@@ -36,6 +41,7 @@ def note_reading(
     for position in portfolio.positions:
         held[position.key] = held.get(position.key, Decimal(0)) + position.quantity
     payload = {
+        "by": by,
         "day": portfolio.as_of.astimezone(EXCHANGE_TIME).date().isoformat(),
         "equity": str(portfolio.equity),
         "cash": str(portfolio.cash),
@@ -55,6 +61,14 @@ def _file(raw: bytes) -> dict[str, str]:
     return {"sha256": hashlib.sha256(raw).hexdigest(), "text": raw.decode()}
 
 
+def code_sha256() -> str:
+    """One hash over every module of the gateway, whichever of them changes."""
+    folder, digest = Path(__file__).parent, hashlib.sha256()
+    for path in sorted(folder.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
 def note_start(ledger: Ledger, limits: bytes, strategies: Path, now: datetime) -> str:
     """Record the files a gateway starts with, whole: they are in no repository."""
     payload = {
@@ -63,6 +77,6 @@ def note_start(ledger: Ledger, limits: bytes, strategies: Path, now: datetime) -
             path.stem: _file(path.read_bytes())
             for path in sorted(strategies.glob("*.yaml"))
         },
-        "gate_sha256": hashlib.sha256(Path(gate.__file__).read_bytes()).hexdigest(),
+        "code_sha256": code_sha256(),
     }
     return ledger.append("start", payload, now)

@@ -139,7 +139,12 @@ def test_a_close_that_is_not_known_yet(lake) -> None:
 def test_a_difference_with_the_broker(lake) -> None:
     path = reconciliations(lake)[-1]
     event = json.loads(path.read_text())
-    finding = {"kind": "unknown_to_us", "what": "order", "ledger": None}
+    finding = {
+        "kind": "unknown_to_us",
+        "what": "order",
+        "ledger": None,
+        "at_broker": "",
+    }
     event["payload"]["findings"] = [finding | {"broker_order_id": "o-1"}]
     path.write_text(json.dumps(event))
     only(look(lake), "reconciliation", "NOT READY", "already failed")

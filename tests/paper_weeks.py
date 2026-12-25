@@ -85,7 +85,10 @@ class Weeks(Paper):
     def start(self) -> None:
         """What `gateway_from_environment` records when the gateway starts."""
         text = self.limits.model_dump_json().encode()
-        note_start(self.ledger, text, self.strategies, self.clock())
+        self.gateway.limits = self.limits
+        self.gateway.start_id = note_start(
+            self.ledger, text, self.strategies, self.clock()
+        )
 
     def _worth(self, price: Decimal) -> Decimal:
         return self.fake.cash + self.fake._held("ACME") * price

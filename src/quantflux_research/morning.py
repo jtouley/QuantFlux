@@ -183,8 +183,8 @@ def _room(desk: Desk) -> Item:
     if share < 1:
         detail = (
             f"With {picks} stocks at a time your limits allow {share:.0%} invested. "
-            "The backtest always has 100%, so the account may not track it well enough "
-            "to pass"
+            "The backtest always has 100%. Under about 60% the account cannot track it "
+            "well enough to pass"
         )
         return Item("room to track", "look", detail)
     return Item("room to track", "ready", "The limits allow what the backtest holds")

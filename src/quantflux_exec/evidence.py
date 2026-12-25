@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AwareDatetime
 
@@ -42,6 +42,7 @@ class Reading(Frozen):
     """The account as it was read at one moment (`daily.note_reading`)."""
 
     at: AwareDatetime
+    by: Literal["gateway", "reconcile"]
     day: date
     equity: Finite
     cash: Finite
@@ -67,9 +68,10 @@ class Start(Frozen):
     """The files one start of the gateway read, by their hashes."""
 
     at: AwareDatetime
+    id: str
     limits: str
     strategies: dict[str, str]
-    gate: str
+    code: str
 
 
 class Evidence(Frozen):
@@ -85,6 +87,8 @@ class Evidence(Frozen):
     lost: int
     found: int
     kills: int
+    # Facts that change no verdict.
+    notes: tuple[str, ...]
     lowest_cash: Decimal | None
     trades: tuple[Trade, ...]
     readings: tuple[Reading, ...]
@@ -156,9 +160,10 @@ def _start(event: dict[str, Any]) -> Start:
     payload = event["payload"]
     return Start(
         at=event["at"],
+        id=event["id"],
         limits=payload["limits"]["sha256"],
         strategies={k: v["sha256"] for k, v in payload["strategies"].items()},
-        gate=payload["gate_sha256"],
+        code=payload["code_sha256"],
     )
 
 
@@ -246,7 +251,13 @@ class _Orders:
         self.chain = chain
         self.records = [event["payload"] for event in reader.events("order")]
         self.runs = reader.parsed("reconciliation", self._run)
-        self.fills = dict(reversed(reader.parsed("fill", _trade)))
+        self.fills: dict[str, Trade] = {}
+        for fill_id, trade in reader.parsed("fill", _trade):
+            self.fills.setdefault(fill_id, trade)
+        # Stops the gateway cancelled itself to send a flatten.
+        self.stood_down = {
+            stop for item in self.records for stop in item.get("stops_cancelled", ())
+        }
         self.proposal_of: dict[str, str] = {}
         self.entry_ids: dict[str, set[str]] = {}
         for record in self.records:
@@ -261,7 +272,10 @@ class _Orders:
     def _run(event: dict[str, Any]) -> tuple[datetime, set[str], list[dict]]:
         payload = event["payload"]
         findings = [
-            {k: str(item[k]) for k in ("kind", "what", "broker_order_id", "ledger")}
+            {
+                key: str(item[key])
+                for key in ("kind", "what", "broker_order_id", "ledger", "at_broker")
+            }
             for item in payload["findings"]
         ]
         ids = set(payload["matched"]) | {item["broker_order_id"] for item in findings}
@@ -282,10 +296,24 @@ class _Orders:
             return "a proposal that was used for more than one order"
         records = [r for r in self.records if r.get("proposal_id") == proposal_id]
         # An answer that was lost is recorded first as an error, then as found.
+        return self._chain_gap(proposal_id, records)
+
+    def _chain_gap(self, proposal_id: str, records: list[dict]) -> str | None:
         try:
             return self.chain.gap(proposal_id, records)
         except UNREADABLE:
             return "a record that cannot be read"
+
+    def unsent_gaps(self) -> list[str]:
+        """Sends that left no order at the broker. A refusal does not excuse one."""
+        sent = self.chain.intents.keys() | {r.get("proposal_id") for r in self.records}
+        found = []
+        for proposal_id in sorted(sent - self.entry_ids.keys(), key=str):
+            records = [r for r in self.records if r.get("proposal_id") == proposal_id]
+            gap = self._chain_gap(proposal_id, records)
+            if gap:
+                found.append(f"proposal {proposal_id}: {gap}")
+        return found
 
     def differences(self) -> list[str]:
         """What a reconciliation found and nothing since has explained.
@@ -302,11 +330,42 @@ class _Orders:
         return [f"{day}: {text}" for text, day in found.items()]
 
     def _explained(self, item: dict[str, str]) -> bool:
-        if item["kind"] != "unrecorded":
+        if item["what"] == "resting":
+            # Shares a failed flatten left without a stop show in the readings.
+            return item["broker_order_id"] in self.stood_down
+        if item["what"] == "ordered":
+            return self._never_woke(item)
+        if item["kind"] not in ("unrecorded", "unknown_to_us"):
             return False
+        # An order of ours can be seen before its record is written, and its stop
+        # carries no ID of ours. Once recorded, both are held to the chain.
         if item["what"].startswith("fill "):
             return item["what"].removeprefix("fill ") in self.fills
         return item["broker_order_id"] in self.proposal_of
+
+    def _never_woke(self, item: dict[str, str]) -> bool:
+        """Whether this is the stop of an entry that filled in part and no further.
+
+        Such a stop never works. The broker keeps it at the size it was confirmed with,
+        while a reconciliation expects it at the size of what filled.
+        """
+        order_id = item["broker_order_id"]
+        order = self.chain.order(self.proposal_of.get(order_id, ""))
+        parents = [
+            record["broker_order_id"]
+            for record in self.records
+            if record.get("stop_order_id") == order_id and record.get("broker_order_id")
+        ]
+        if order is None or not parents:
+            return False
+        filled = sum(
+            trade.quantity
+            for trade in self.fills.values()
+            if trade.broker_order_id == parents[0]
+        )
+        confirmed = {order.underlying: f"{-order.quantity.normalize():f}"}
+        whole = json.loads(item["at_broker"]) == confirmed
+        return whole and 0 < filled < order.quantity
 
     @staticmethod
     def _words(item: dict[str, str]) -> str:
@@ -361,9 +420,11 @@ def _money(
     return texts, min(lowest, *(r.cash for r in readings))
 
 
-def _bare(readings: Iterable[Reading]) -> list[str]:
+def _bare(readings: Iterable[Reading], by: str) -> list[str]:
     found = []
     for reading in readings:
+        if reading.by != by:
+            continue
         for key, quantity in (reading.without_stop or {}).items():
             text = f"{reading.day}: {quantity:f} {key} held without the stop it carried"
             found.append(text)
@@ -391,6 +452,36 @@ def _unreconciled(
     return [f"{late} records are newer than the last reconciliation"] if late else []
 
 
+def _lost_files(reader: _Reader, chain: _Chain, starts: Iterable[Start]) -> list[str]:
+    """Records that another record names and that are not there."""
+    for kind in ("cancel", "equity_mark"):  # nothing here uses them but as evidence
+        reader.events(kind)
+    runs = {event["id"] for event in reader.events("reconciliation")}
+    reviewed = reader.events("reconciliation_ack")
+    named = {event["payload"].get("reconciliation_id") for event in reviewed}
+    checks = [check for found in chain.checks.values() for check in found]
+    ran = {check["payload"].get("start") for check in checks}
+    lost = sorted(named - runs, key=str)
+    unknown = sorted(ran - {start.id for start in starts}, key=str)
+    return [f"reconciliation {item} was reviewed, and is gone" for item in lost] + [
+        f"start {item} is gone, and checks ran under it" for item in unknown
+    ]
+
+
+def _notes(orders: _Orders, readings: tuple[Reading, ...]) -> list[str]:
+    looks = [reading.at for reading in readings if reading.by == "reconcile"]
+    runs = [at for at, _, _ in orders.runs]
+    blind = [
+        new_york_day(at)
+        for at, after in zip(runs, [*runs[1:], None], strict=False)
+        if not any(at <= look and (after is None or look < after) for look in looks)
+    ]
+    found = [f"{text} (seen between two runs)" for text in _bare(readings, "gateway")]
+    if blind:
+        found.append(f"{len(blind)} reconciliations have no reading, first {blind[0]}")
+    return found
+
+
 def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
     """Everything the ledger says about one strategy on one paper account."""
     reader = _Reader(ledger, now)
@@ -403,15 +494,16 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
     known = orders.known()
     gaps = {order_id: orders.gap(order_id) for order_id in known}
     failures = [f"order {key}: {gap}" for key, gap in gaps.items() if gap]
-    failures += orders.differences()
+    failures += orders.unsent_gaps() + orders.differences()
     money, lowest = _money(readings, trades)
-    failures += money + _bare(readings)
+    failures += money + _bare(readings, "reconcile")
 
     sent = [_at(event) for event in chain.intents.values()]
     last = max((at for at, _, _ in orders.runs), default=None)
     missing = _unsettled(ledger, reader) + _unreconciled(reader, trades, last)
     if trades and (not readings or trades[0].filled_at < readings[0].at):
         missing.append("there is no reading from before the first fill")
+    missing += _lost_files(reader, chain, starts)
     kills = sum(e["payload"].get("on") is True for e in reader.events("kill_switch"))
     missing += [f"{name} cannot be read" for name in sorted(reader.unreadable)]
 
@@ -436,6 +528,7 @@ def gather(ledger: Ledger, strategy: str, now: datetime) -> Evidence:
         lost=len(lost),
         found=len(lost & orders.entry_ids.keys()),
         kills=kills,
+        notes=tuple(_notes(orders, readings)),
         lowest_cash=lowest,
         trades=trades,
         readings=readings,

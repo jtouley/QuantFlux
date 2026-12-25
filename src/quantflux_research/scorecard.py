@@ -16,7 +16,7 @@ or be edited. Neither MCP server imports this module: what it prints follows fro
 Alpaca's prices, which are not for a model.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -26,14 +26,13 @@ import duckdb
 from quantflux_exec.evidence import Evidence, Reading, gather, new_york_day
 from quantflux_exec.ledger import Ledger
 from quantflux_research.backtest import StrategyFile, Strict
-from quantflux_research.calendar import is_session, sessions
-from quantflux_research.status import last_full_session
+from quantflux_research.calendar import EXCHANGE, close_time, is_session, sessions
 from quantflux_research.tracking import Comparison, compare
 
 # Eight weeks of five trading days.
 DAYS_NEEDED = 40
-# Closes read twice may differ by a rounding, never by more.
-CENT = 0.01
+# Alpaca may correct a close by a little. A larger difference is no correction.
+CORRECTION = 0.001
 
 Verdict = Literal["not yet", "passed", "failed"]
 
@@ -60,6 +59,18 @@ def session_before(day: date) -> date:
     return day
 
 
+def last_close(now: datetime) -> datetime:
+    """When the exchange last closed."""
+    day = new_york_day(now)
+    if not is_session(day):
+        day = session_before(day)
+    closed = datetime.combine(day, close_time(day), EXCHANGE)
+    if closed > now:
+        day = session_before(day)
+        closed = datetime.combine(day, close_time(day), EXCHANGE)
+    return closed
+
+
 def closes_of(
     readings: Iterable[Reading], first_fill: datetime
 ) -> tuple[dict[date, float], list[str]]:
@@ -79,8 +90,9 @@ def closes_of(
         close, day = float(reading.day_start_equity), session_before(reading.day)
         if close <= 0 or day <= base:
             continue
-        if abs(found.setdefault(day, close) - close) > CENT:
+        if abs(found.get(day, close) - close) > CORRECTION * close:
             problems.append(f"{day}: two readings give its close differently")
+        found[day] = close
     if base not in found:
         problems.append("there is no reading of the account before its first fill")
     return found, problems
@@ -109,7 +121,7 @@ def _strategy_problems(
             "the strategy file is not the one that was traded. The ledger's `start` "
             "records hold its text"
         )
-    for name in ("limits", "gate"):
+    for name in ("limits", "code"):
         changes = len({getattr(start, name) for start in (before[-1], *later)}) - 1
         if changes:
             notes.append(f"the {name} changed after the first order ({changes} times)")
@@ -132,10 +144,14 @@ def _covered(
 
 
 def _compared(
-    lake: Path, strategy: StrategyFile, sha: str, closes: Mapping[date, float]
+    lake: Path,
+    strategy: StrategyFile,
+    sha: str,
+    closes: Mapping[date, float],
+    traded: Set[str],
 ) -> tuple[Comparison | None, list[str]]:
     try:
-        return compare(lake, strategy, sha, closes), []
+        return compare(lake, strategy, sha, closes, traded), []
     except (ArithmeticError, OSError, ValueError, duckdb.Error) as exc:
         return None, [f"no comparison with the backtest: {exc}"]
 
@@ -145,6 +161,7 @@ def _judged(
     strategy: StrategyFile,
     sha: str,
     closes: Mapping[date, float],
+    traded: Set[str],
     end: date,
     whole: Comparison,
 ) -> tuple[list[str], list[str]]:
@@ -156,11 +173,30 @@ def _judged(
     first, problems = whole, []
     if end < whole.end:
         early = {day: close for day, close in closes.items() if day <= end}
-        first, problems = _compared(lake, strategy, sha, early)
+        first, problems = _compared(lake, strategy, sha, early, traded)
+    if any(part is not None and not part.can_judge for part in (first, whole)):
+        problems.append(
+            "the backtest was hardly in the market, so following it cannot be told "
+            "from doing nothing"
+        )
     found = [f"over all {whole.days} days, {text}" for text in whole.problems]
     if first is not None and first is not whole:
         found += [f"over the first {first.days} days, {t}" for t in first.problems]
     return found, problems
+
+
+def _other_notes(ledger: Ledger, comparison: Comparison | None) -> list[str]:
+    found = []
+    others = [path for path in ledger.root.parent.glob("paper-*") if path.is_dir()]
+    if len(others) > 1:
+        found.append(
+            f"{len(others)} paper accounts have a ledger here. Starting over until one "
+            "passes is not a pass"
+        )
+    if comparison is not None and comparison.without_every_price:
+        count = comparison.without_every_price
+        found.append(f"{count} stocks of the universe lack a price on some day")
+    return found
 
 
 def _verdict(failures: list[str], missing: list[str]) -> Verdict:
@@ -190,23 +226,32 @@ def scorecard(
         missing.append("no order has filled, so no trading day counts yet")
     else:
         first_fill = evidence.trades[0].filled_at
-        last = last_full_session(now)
-        days = sessions(new_york_day(first_fill), last)
+        traded = {trade.instrument for trade in evidence.trades}
+        closed = last_close(now)
+        days = sessions(new_york_day(first_fill), closed.date())
         closes, problems = closes_of(evidence.readings, first_fill)
         missing += problems
+        if evidence.last_reconciled is None or evidence.last_reconciled < closed:
+            missing.append(f"nothing was reconciled since the {closed.date()} close")
+        elif closed.date() not in closes:
+            missing.append(f"the {closed.date()} close is not recorded yet")
         if not problems:
-            comparison, problems = _compared(lake, strategy, sha, closes)
+            comparison, problems = _compared(lake, strategy, sha, closes, traded)
             missing += problems
         covered = _covered(evidence, days, closes)
         if comparison is not None:
             covered = [day for day in covered if day <= comparison.end]
+            if comparison.end < max(closes):
+                missing.append(
+                    f"prices reach {comparison.end} only, and the account's closes "
+                    f"{max(closes)}"
+                )
             if len(covered) >= DAYS_NEEDED:
                 end = covered[DAYS_NEEDED - 1]
-                judged, problems = _judged(lake, strategy, sha, closes, end, comparison)
+                judged, problems = _judged(
+                    lake, strategy, sha, closes, traded, end, comparison
+                )
                 missing += problems
-        reconciled = evidence.last_reconciled
-        if reconciled is None or new_york_day(reconciled) < last:
-            missing.append(f"nothing was reconciled on {last} or since")
     if len(covered) < DAYS_NEEDED:
         missing.append(f"{len(covered)} of {DAYS_NEEDED} trading days are covered")
     failures += judged
@@ -219,7 +264,7 @@ def scorecard(
         unreconciled=tuple(d for d in days if d not in evidence.reconciled_on),
         failures=tuple(failures),
         missing=tuple(missing),
-        notes=tuple(files[2]),
+        notes=(*files[2], *evidence.notes, *_other_notes(ledger, comparison)),
         evidence=evidence,
         comparison=comparison,
     )
@@ -232,7 +277,8 @@ def _comparison_lines(found: Comparison) -> list[str]:
         f"  account {found.account:+.2%}, backtest {found.backtest.estimate:+.2%} "
         f"(95% interval {found.backtest.low:+.2%} to {found.backtest.high:+.2%})",
         f"  tracking error {found.tracking_error:.1%} a year; an idle account's would "
-        f"be {found.idle.estimate:.1%} ({found.idle.low:.1%} to {found.idle.high:.1%})",
+        f"be {found.idle.estimate:.1%} ({found.idle.low:.1%} to {found.idle.high:.1%}),"
+        f" so {found.allowed:.1%} is allowed",
     ]
 
 

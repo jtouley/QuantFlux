@@ -192,6 +192,7 @@ def test_an_order_placed_by_hand_fails_even_once_acknowledged(
 )
 def test_every_finding_ever_made_counts(lake, kind, what, ours, why) -> None:
     finding = {"kind": kind, "what": what, "ledger": ours, "broker_order_id": "o-1"}
+    finding["at_broker"] = "{}"
     edit(files(lake, "reconciliation")[3], set_to(findings=[finding]))
     fails(lake, why)
 
@@ -258,7 +259,7 @@ def test_an_account_that_sat_in_cash_fails(tmp_path, monkeypatch) -> None:
     card = judge(tmp_path)
     # What it made lies inside the backtest's interval, which is why that is not enough.
     assert card.comparison.backtest.low < card.comparison.account
-    fails(tmp_path, "no better than an idle account's")
+    fails(tmp_path, "allowed: half of an idle account's")
 
 
 def test_an_account_far_from_the_backtest_fails(lake) -> None:
@@ -291,13 +292,15 @@ def test_a_bad_day_cannot_go_missing(tmp_path, monkeypatch) -> None:
 def test_trading_on_until_it_looks_right_does_not_help(tmp_path, monkeypatch) -> None:
     """Idle for the first 40 days, then in step with the backtest for ever after."""
     found = scorecard._judged(
-        tmp_path, None, "", {}, date(2026, 11, 3), _comparison(date(2026, 11, 3), 0.9)
+        *(tmp_path, None, "", {}, set()),
+        date(2026, 11, 3),
+        _comparison(date(2026, 11, 3), 0.9),
     )
     assert "over all 40 days" in found[0][0]
     early = _comparison(date(2026, 11, 3), 0.9)
     monkeypatch.setattr(scorecard, "compare", lambda *_: early)
     late = _comparison(date(2027, 2, 1), 0.01)
-    found, problems = scorecard._judged(tmp_path, None, "", {}, early.end, late)
+    found, problems = scorecard._judged(tmp_path, None, "", {}, set(), early.end, late)
     assert problems == [] and late.problems == ()
     (text,) = found
     assert "over the first 40 days, a tracking error of 90.0%" in text
@@ -377,7 +380,7 @@ def test_a_record_from_the_future_is_not_believed(lake) -> None:
 
 
 def test_a_ledger_nobody_reconciled_lately_waits(lake) -> None:
-    waits(lake, "nothing was reconciled on", now=at(LAST + timedelta(days=5), 12))
+    waits(lake, "nothing was reconciled since", now=at(LAST + timedelta(days=5), 12))
 
 
 def test_an_order_after_the_last_reconciliation_waits(tmp_path, monkeypatch) -> None:
@@ -389,17 +392,19 @@ def test_an_order_after_the_last_reconciliation_waits(tmp_path, monkeypatch) -> 
 
 
 def test_a_lost_order_waits_until_it_is_settled(tmp_path, monkeypatch) -> None:
-    weeks = play(tmp_path, monkeypatch)
+    weeks = play(tmp_path, monkeypatch, WEEKS[:-2])
     weeks.fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
     weeks.fake.fail("GET", "/v2/orders:by_client_order_id", 404, times=5)
     with pytest.raises(BrokerError):
         weeks.buy(1, limit_price=weeks.price)
     write_prices(tmp_path)
-    waits(tmp_path, "the outcome of proposal", now=at(LAST, 17))
+    waits(tmp_path, "the outcome of proposal", now=at(WEEKS[-3], 17))
     weeks.fake.faults.clear()
     weeks.clock.now += timedelta(minutes=5)
     assert weeks.reconcile()[0]
-    card = judge(tmp_path, now=at(LAST, 17))
+    for day in WEEKS[-2:]:
+        weeks.morning(day)
+    card = judge(tmp_path)
     # Found, recorded, and with a whole chain: no bypass.
     assert card.verdict == "passed", render(card)
     assert (card.evidence.lost, card.evidence.found) == (1, 1)

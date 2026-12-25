@@ -40,7 +40,8 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   AI tool that may retain it, unless the product terms allow it. Using prices inside
   the gate is a non-display use, which section 9(c) allows only if your use
   declaration names it. Section 13(d) has you delete market data when the agreement
-  ends; the ledger's `check` records hold the price each check used.
+  ends; the ledger's `check` records hold the price each check used, and its
+  `reading` records the account's equity each day.
 - **What the gateway does about it.** The model never gets a position's price, the
   account's equity, or the detail of a check that is worked out from a price: with
   one position, equity less cash gives its price. It still gets every verdict, and

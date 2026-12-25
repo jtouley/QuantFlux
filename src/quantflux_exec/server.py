@@ -224,6 +224,10 @@ class Gateway:
         self.lock: Any = None
         # The last New York day whose reading holds the close before it.
         self._noted: date | None = None
+        # Shares without their stop, as this gateway last recorded them.
+        self._noted_bare: dict[str, Decimal] = {}
+        # The ledger's record of this start, when it trades an account.
+        self.start_id: str | None = None
 
     @property
     def simulated(self) -> bool:
@@ -514,6 +518,7 @@ class Gateway:
                 "route": broker,
                 "max_loss": None if loss is None else str(loss),
                 "limits_sha256": self.limits_sha256,
+                "start": self.start_id,
                 "equity": str(ctx.portfolio.equity),
                 "quotes": {
                     key: quote.model_dump(mode="json")
@@ -850,9 +855,14 @@ class Gateway:
     def without_stop(self) -> str:
         """A warning when held shares lack the stop their entry carried."""
         try:
-            bare = self._bare(self.portfolio().positions)
+            found = self.portfolio()
+            bare = self._bare(found.positions)
         except BrokerError:
             return " Whether every position still has its stop could not be checked."
+        shares = {item.key: left for item, left in bare}
+        if shares and shares != self._noted_bare:
+            note_reading(self.ledger, found, shares)
+        self._noted_bare = shares
         texts = [
             f"{left:f} of the {abs(item.quantity):f} {item.key} held"
             for item, left in bare
@@ -860,11 +870,39 @@ class Gateway:
         return f" NO STOP works for {', '.join(texts)}." if texts else ""
 
     def note_day(self) -> Portfolio:
-        """Record the account as it is now, with the shares that lack their stop."""
+        """Record the account as it is now, with the shares that lack their stop.
+
+        When any look bare the account is read once more: a stop may have filled
+        between two of the reads.
+        """
         found = self._read_portfolio()
-        bare = {item.key: left for item, left in self._bare(found.positions)}
-        note_reading(self.ledger, found, bare)
+        bare = self._left_bare(found)
+        if bare:
+            found = self._read_portfolio()
+            bare = self._left_bare(found)
+        note_reading(self.ledger, found, bare, "reconcile")
         return found
+
+    def _left_bare(self, found: Portfolio) -> dict[str, Decimal]:
+        """Shares that lack their stop and that no flatten of ours is about to sell.
+
+        The gateway itself cancels the stop to send a flatten, which may then wait for
+        the market to open.
+        """
+        ours = {event["id"] for event in self.ledger.events("intent")}
+        leaving: dict[str, Decimal] = {}
+        for broker in self.brokers.values():
+            for record in broker.order_history():
+                at_market = record.limit_price is None and record.stop_price is None
+                sent = record.client_order_id in ours
+                if record.status == "open" and at_market and sent:
+                    for key, quantity in record.quantities.items():
+                        leaving[key] = leaving.get(key, Decimal(0)) + abs(quantity)
+        left = {
+            item.key: shares - leaving.get(item.key, Decimal(0))
+            for item, shares in self._bare(found.positions)
+        }
+        return {key: shares for key, shares in left.items() if shares > 0}
 
     def cancel(self, broker_order_id: str) -> bool:
         """Cancel an open order this gateway placed."""
@@ -1035,7 +1073,7 @@ def gateway_from_environment() -> Gateway:
         lock = _only_gateway(account, ledger)
         gateway = Gateway(brokers={"alpaca": account}, ledger=ledger, **settings)
         gateway.lock = lock
-        note_start(ledger, raw, strategies, gateway.clock())
+        gateway.start_id = note_start(ledger, raw, strategies, gateway.clock())
         return gateway
     if choice != SIMULATOR:
         raise ValueError(f"{BROKER_VAR} is {SIMULATOR} or {ALPACA_PAPER}")

@@ -270,8 +270,12 @@ def simulate(
     decision_days: set[date],
     costs: Costs,
     taxes: Taxes,
+    close_out: bool = True,
 ) -> Series:
-    """Daily returns of following `decide` over `calendar`, net of costs and taxes."""
+    """Daily returns of following `decide` over `calendar`, net of costs and taxes.
+
+    Everything is sold on the last day, unless `close_out` is off.
+    """
     positions: dict[str, Position] = {}
     cash, equity = 1.0, 1.0
     ledger = Ledger()
@@ -331,7 +335,7 @@ def simulate(
                     trade(symbol, delta, day)
             pending = None
         final = index == len(calendar) - 1
-        if final:
+        if final and close_out:
             for symbol, position in list(positions.items()):
                 if position.value:
                     trade(symbol, -position.value, day)
@@ -777,8 +781,8 @@ class Backtester:
     def forward(self, calendar: list[date]) -> tuple[Signal, Series]:
         """What the chosen variant would have done on days after its own windows.
 
-        No tax, since a paper account pays none. The last day only closes the book:
-        `simulate` sells everything on it, so its return is left out.
+        No tax, since a paper account pays none, and nothing is sold on the last day,
+        since the account goes on.
         """
         if calendar[0] <= self.research.split.sealed.end:
             raise ValueError(
@@ -797,9 +801,8 @@ class Backtester:
             decisions,
             self.research.costs,
             Taxes(short_term_rate=0, long_term_rate=0),
+            close_out=False,
         )
-        series.days.pop()
-        series.returns.pop()
         return signal, series
 
     def train(self) -> BacktestReport:
