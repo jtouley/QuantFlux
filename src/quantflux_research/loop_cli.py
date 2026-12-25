@@ -50,7 +50,9 @@ def _evening(lake: Path) -> int:
         print(f"The evening did not run: {type(exc).__name__}")
         return 1
     print(loop.public(found))
-    needs = not found or any(item.state in NEEDS_THE_OWNER for item in found)
+    needs = not found or any(
+        item.failed or item.state in NEEDS_THE_OWNER for item in found
+    )
     if unknown:
         print("The settings measure against a strategy that has no file.")
     if needs:

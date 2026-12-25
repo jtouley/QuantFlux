@@ -28,6 +28,7 @@ from loop_fixtures import (
 from quantflux_exec.daybroker import book_of, fingerprint
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import load_strategies
+from quantflux_exec.server import Gateway, Placement
 from quantflux_research import compete, daybars, dayrun, loop, loop_cli
 from quantflux_research.backtest import Research, load_bars, rebalance_days
 from quantflux_research.decide import Ranked, ends_period, load_rule
@@ -485,6 +486,47 @@ def test_limits_that_refuse_everything_are_told(house) -> None:
     assert "blocked" in loop_cli.NEEDS_THE_OWNER
 
 
+def fails(*_: object) -> None:
+    raise ValueError("ACME at 123.45")
+
+
+def not_placed(self, *_: object) -> Placement:
+    return Placement(placed=False, reason="The reason it gave", proposal_id="x")
+
+
+@pytest.mark.parametrize(
+    ("step", "does", "why", "refused", "code"),
+    [
+        ("ready", not_placed, "The reason it gave", 1, 0),
+        ("execute", not_placed, "The reason it gave", 1, 0),
+        ("ready", fails, "ValueError", 0, 1),
+        ("execute", fails, "ValueError", 0, 1),
+    ],
+)
+def test_every_order_that_does_not_go_leaves_its_reason(
+    house, monkeypatch, capsys, step, does, why, refused, code
+) -> None:
+    home = house(swing=threshold())
+    ledger = home.ledger("swing")
+    for day in DAYS[START:]:
+        home.evening(day)
+        if list(ledger.events("order")):
+            break  # an order went once, so a refusal alone is not `blocked`
+    monkeypatch.setattr(Gateway, step, does)
+    for later in DAYS[DAYS.index(day) + 1 :]:
+        (found,) = home.evening(later)
+        if found.refused or found.failed:
+            break
+    assert (found.why, found.sent) == (why, 0)
+    assert (found.refused > 0, found.failed > 0) == (bool(refused), not refused)
+    assert home.why() == [why]
+    monkeypatch.setattr(loop_cli.loop, "evening", lambda *_: [found])
+    assert loop_cli._evening(home.lake) == code
+    said = capsys.readouterr().out
+    assert why not in said and "ACME" not in said
+    assert ("met an error: 0" in said) == bool(refused)
+
+
 def test_a_stock_without_a_price_is_not_ordered_at_its_old_one(house) -> None:
     prices = market()
     for day in DAYS[START + 3 :]:
@@ -512,6 +554,6 @@ def test_the_readmes_setup_trades(house) -> None:
         for found in home.evening(day):
             assert found.state in ("traded", "idle"), (day, found)
             # The limits do their work: no way back in on the day after an exit.
-            assert found.why in ("", "cooldown"), (day, found)
+            assert found.why in ("", "cooldown") and not found.failed, (day, found)
             sent[found.strategy_id] += found.sent
     assert sent["index-fund"] == 1 and sent["my-dip"] > 2

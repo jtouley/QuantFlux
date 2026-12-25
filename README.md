@@ -918,7 +918,7 @@ uv run --no-sync quantflux-loop standings
 The states that fail the job: `halted`, `missed` (it ran after the open), `blocked` (every
 order a strategy ever wanted was refused, so the limits are not right yet) and `locked`
 (your drawdown limit set the kill switch tonight; later evenings say `still locked` and do
-not fail). A locked strategy still sells. It can buy again once its value is back within
+not fail). So does an order that met an error rather than a refusal. A locked strategy still sells. It can buy again once its value is back within
 `max_drawdown_pct` of its highest and you have cleared the switch:
 
 ```sh

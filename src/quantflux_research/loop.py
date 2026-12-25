@@ -100,6 +100,8 @@ class Outcome(NamedTuple):
     skipped: int = 0
     sent: int = 0
     refused: int = 0
+    # Orders that met an error, which is no refusal: the job fails on one.
+    failed: int = 0
     why: str = ""
 
 
@@ -272,8 +274,9 @@ class Desk:
         )
 
     def why(self) -> str:
-        """The checks that refused an order tonight, for the owner alone."""
-        return ", ".join(sorted(self.refusals))
+        """What kept an order from going tonight, for the owner alone: the checks that
+        failed, the gateway's own words, or the kind of error."""
+        return "; ".join(sorted(self.refusals))
 
     def reconcile(self) -> None:
         ledger, clock = self.account.ledger, self.account.clock
@@ -321,14 +324,19 @@ class Desk:
             runner=True,
             for_session=self.following,
         )
-        if self.gateway.ready(proposal) is not None:
+        waits = self.gateway.ready(proposal)
+        if waits is not None:
+            self.refusals.add(waits.reason)
             return False
         report = self.gateway.check(proposal)
         if not report.passed:
             self.refusals |= {c.name for c in report.checks if c.status == "fail"}
             return False
         text = self.gateway.confirmation_text(report)
-        return self.gateway.execute(report, text, UNATTENDED).placed
+        placed = self.gateway.execute(report, text, UNATTENDED)
+        if not placed.placed:
+            self.refusals.add(placed.reason)
+        return placed.placed
 
     def trade(self, decision: dict[str, Any]) -> Counter:
         """Send what the evening's decision asks for, and count what became of it."""
@@ -344,8 +352,10 @@ class Desk:
         for order in evening.orders:
             try:
                 sent = self._attempt(order, evidence)
-            except (BrokerError, ValueError):
-                sent = False
+            except (BrokerError, ValueError) as exc:  # nobody refused it: a fault
+                self.refusals.add(type(exc).__name__)
+                count["failed"] += 1
+                continue
             count["before" if sent is None else "sent" if sent else "refused"] += 1
         return count
 
@@ -387,7 +397,14 @@ def _evening(account: Account, day: date, dropped: str | None) -> Outcome:
     if decision["dropped"]:
         state = "dropped"
     return Outcome(
-        name, state, settled, skipped, count["sent"], count["refused"], desk.why()
+        strategy_id=name,
+        state=state,
+        settled=settled,
+        skipped=skipped,
+        sent=count["sent"],
+        refused=count["refused"],
+        failed=count["failed"],
+        why=desk.why(),
     )
 
 
@@ -427,5 +444,6 @@ def public(found: list[Outcome]) -> str:
         f"Sessions settled: {sum(item.settled for item in found)}. "
         f"Evenings missed before: {sum(item.skipped for item in found)}. "
         f"Orders sent: {sum(item.sent for item in found)}, "
-        f"refused: {sum(item.refused for item in found)}."
+        f"refused: {sum(item.refused for item in found)}, "
+        f"met an error: {sum(item.failed for item in found)}."
     )
