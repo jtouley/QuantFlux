@@ -1,0 +1,22 @@
+{
+  "test-imports": [],
+  "fixture-dupes": [
+    "lake @ tests/test_13f_units.py",
+    "lake @ tests/test_derived.py",
+    "lake @ tests/test_prices.py",
+    "lake @ tests/test_screen.py",
+    "lake @ tests/test_transform.py",
+    "unpaced @ tests/test_ingest.py",
+    "unpaced @ tests/test_landing.py",
+    "unpaced @ tests/test_prices.py",
+    "unpaced @ tests/test_sec.py",
+    "world @ tests/test_closing_orders.py",
+    "world @ tests/test_exec_server.py",
+    "world @ tests/test_protections.py",
+    "world @ tests/test_reconcile.py",
+    "world @ tests/test_sim_broker.py"
+  ],
+  "dead-code": [],
+  "dead-fixtures": [],
+  "_settings_sha256": "9377176d464bb960fd515db3a4a2220a0b3098fc9165404ae92e90b2d7937f5a"
+}

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from quantflux_research.store import lake_root
+from quantflux_research.project import lake_root
 
 
 def test_the_lake_is_named_in_full_or_in_a_checkout(

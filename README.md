@@ -1,25 +1,52 @@
 # QuantFlux
 
-QuantFlux v2 has two MCP servers. `quantflux-research` answers research
-questions from primary sources with provenance. `quantflux-exec` is the gateway
-every order passes through, behind a risk gate and a person's confirmation.
+QuantFlux is a personal stock research and order-checking tool you use through an
+AI assistant, over MCP (the Model Context Protocol). It answers questions from
+SEC filings, market prices and interest rates with the source of every number, and
+no live order may leave it without passing a risk gate and your own confirmation.
 
-The research catalog declares SEC EDGAR Company Facts and Submissions, including
-the source URL, access rules, row grain, and point-in-time caveats. The exec
-gateway runs on a simulated broker only: no live or paper broker adapter exists
-yet, and live mode is refused.
+**Status:** orders go to a simulator only. No live or paper broker is connected,
+and live mode is refused. This is personal research, not advice, and nothing here
+is sold, shared or republished.
+
+It runs two MCP servers:
+
+- `quantflux-research` answers research questions, read-only, from a local store
+  of primary sources (the "lake").
+- `quantflux-exec` is the gateway every order passes through.
+
+**On this page:**
+[Run the research server](#run-the-research-server) ·
+[Sources](#sources-and-keys) ·
+[Settings](#settings) ·
+[Get a source into the lake](#get-a-source-into-the-lake) ·
+[Back up and refresh](#back-the-lake-up-and-refresh-it-on-weekdays) ·
+[Fundamentals](#query-point-in-time-fundamentals) ·
+[Regime](#load-fred-and-read-the-regime) ·
+[Insiders and 13F](#insider-activity-and-13f-crowding-contracts-dbt-and-metrics) ·
+[Prices](#daily-prices-massive-and-alpaca-once-keyed) ·
+[Judge a signal](#judge-a-signal-before-backtesting-it) ·
+[Backtest](#backtest-a-strategy) ·
+[Orders](#run-the-exec-gateway-simulated-broker) ·
+[Develop](#develop)
 
 ## Run the research server
 
-From the repository root with Python 3.12 or newer and uv installed:
+You need Linux or macOS and [uv](https://docs.astral.sh/uv/), which brings
+Python 3.13. From the repository root:
 
 ```sh
-make check
-uv run --locked --no-editable quantflux-research
+uv sync --locked
+export QUANTFLUX_LAKE="$PWD/lake"
+export QUANTFLUX_SEC_USER_AGENT="Your Name your-email@example.com"
+uv run --locked quantflux-ingest sec-companyfacts 320193    # Apple, by its SEC number (CIK)
+uv run --locked quantflux-ingest sec-submissions 320193
+uv run --locked quantflux-status
+uv run --locked quantflux-research
 ```
 
 For a stdio MCP client, set the command to `uv` and the arguments to
-`["--directory", "/absolute/path/to/quantflux", "run", "--locked", "--no-editable", "quantflux-research"]`.
+`["--directory", "/absolute/path/to/quantflux", "run", "--locked", "quantflux-research"]`.
 
 The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
 `get_provenance`, `get_fundamentals`, `get_regime`, `get_insider_activity`,
@@ -28,10 +55,36 @@ The server exposes `list_sources`, `describe_dataset`, `list_caveats`,
 Catalog entries report `loaded: false` and null provenance until a local snapshot
 is available. MCP calls require no network access or credentials.
 
+## Sources and keys
+
+| Source | What it holds | Needs | Weekly or daily job | Backed up |
+| --- | --- | --- | --- | --- |
+| `sec-companyfacts`, `sec-submissions` | One company's reported figures and filing times | `QUANTFLUX_SEC_USER_AGENT` | no | no |
+| `sec-insider-transactions` | Insider trades (Forms 3, 4 and 5) | `QUANTFLUX_SEC_USER_AGENT` | Sundays | yes |
+| `sec-form13f` | Institutional holdings | `QUANTFLUX_SEC_USER_AGENT` | Sundays | yes |
+| `massive-stocks-daily`, `massive-splits`, `massive-dividends` | Daily US stock prices, splits and dividends | `QUANTFLUX_MASSIVE_API_KEY` | weekday evenings | yes |
+| `fred-vixcls`, `fred-baa10y`, `fred-nfci` | Volatility, credit spread and financial conditions | `QUANTFLUX_FRED_API_KEY` | no | no |
+| `alpaca-stocks-daily` | Daily prices per symbol, stored but not used yet | `QUANTFLUX_ALPACA_KEY_ID`, `QUANTFLUX_ALPACA_SECRET_KEY` | no | no |
+
+Each source's terms, caveats and URL are in its file under `catalog/`. "No" in the
+job column means you load it yourself: the regime refuses a FRED copy over 48 hours
+old, and order entries with it.
+
+## Settings
+
+| Variable | Used by | What it is |
+| --- | --- | --- |
+| `QUANTFLUX_LAKE` | every command | Full path of the lake. Give both servers the same one |
+| `QUANTFLUX_RISK_CONFIG` | `quantflux-exec` | Your limits (default `config/risk.yaml`) |
+| `QUANTFLUX_STRATEGIES` | `quantflux-exec` | Your strategy files (default `strategies`) |
+| `QUANTFLUX_SIM_STATE` | `quantflux-exec` | The simulator's starting cash and quotes. Required |
+| `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM` | `quantflux-exec` | `1` skips the confirmation prompt, for paper trading only |
+| `HF_TOKEN` | `quantflux-backup` | A Hugging Face token that can write your private datasets |
+
 ## Get a source into the lake
 
-`quantflux-ingest <source>` loads any catalogued source. The process is ported
-from health-data-registry: save first, check after.
+`quantflux-ingest <source>` loads any catalogued source. covenant does the work:
+save first, check after.
 
 - Every response is saved as sent under `raw/<sha256>` and listed in
   `landing/<source>/<load>.json` before anything reads it.
@@ -41,7 +94,7 @@ from health-data-registry: save first, check after.
   manifest, so no build can pin it.
 - An interrupted load goes on from `crawl_state/` on the next run and asks for
   nothing twice. A checkpoint older than an hour is dropped, because a paged
-  list may have changed since (`control_plane/ingestion.yaml`).
+  list may have changed since (`ingest:` in `covenant.yaml`).
 - `quantflux-ingest --reparse <source> <load>` checks a landed load again from
   disk, for when the check was wrong and the data was not.
 - A load with under half the rows of the accepted copy of its period is refused,
@@ -56,8 +109,10 @@ from health-data-registry: save first, check after.
   stop the loads after it.
 
 The lake is `QUANTFLUX_LAKE`, as a full path, or `lake/` when a command runs from
-the root of a checkout. Anywhere else a command refuses to start, so private
-vendor files never land in a folder Git might take.
+the root of a checkout. Anywhere else the research commands refuse to start, so
+private vendor files never land in a folder Git might take. `quantflux-exec` and
+`quantflux-exec-admin` do not refuse yet: they use `lake/` under whatever folder
+they run in, so always set `QUANTFLUX_LAKE` for them.
 
 A source is a catalog entry plus an adapter type; the type's own settings live in
 the entry's `source:` block. Requests are paced per site across every process
@@ -71,14 +126,16 @@ finished, a quarter no SEC file covers, a warehouse that lacks newer files or wa
 built under other contracts, a build that failed since the last good one, or a held
 build. A source never
 loaded is not in use, so it is never overdue. `list_sources` and
-`describe_dataset` carry the same two facts per source.
+`describe_dataset` carry the same two facts for a source with an accepted load.
 
 ## Back the lake up, and refresh it on weekdays
 
-`quantflux-backup push` copies the lake to private Hugging Face datasets in the
-token owner's account, and `quantflux-backup pull` fills a new machine from them.
-`control_plane/backup.yaml` says which source goes to which dataset. Install it
-with `uv sync --locked --no-editable --extra backup` and set `HF_TOKEN`.
+`quantflux-backup push` copies the sources marked "backed up" above, and the record
+of tests spent, to private Hugging Face datasets in the token owner's account.
+`quantflux-backup pull` fills a new machine from them. Everything else stays on this
+machine, results and the order ledger included. `remote:` in `covenant.yaml` says
+which source goes to which dataset. Install it
+with `uv sync --locked --extra backup` and set `HF_TOKEN`.
 
 - Each run first asks Hugging Face whether the dataset is private. A public one
   is refused and a missing one is created private.
@@ -88,16 +145,18 @@ with `uv sync --locked --no-editable --extra backup` and set `HF_TOKEN`.
   sealed scores and the serving log. The order ledger is never sent.
 
 `.github/workflows/refresh.yml` keeps the datasets up to date. GitHub runs a
-schedule only from `main`, so nothing runs until this branch is merged there.
+schedule only from `main`, and turns it off after 60 days without activity
+in the repository.
 
-- **Prices, every weekday evening:** pull, fetch what is due, build with every
-  rule, report the status, push. Needs the secrets `HF_TOKEN` and
+- **Prices, every weekday evening:** pull, fetch what is due, push, build with every
+  rule, report the status. Needs the secrets `HF_TOKEN` and
   `QUANTFLUX_MASSIVE_API_KEY`.
 - **SEC data sets, every Sunday:** fetch any file the lake does not hold
   (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 
-A job without its secrets says so and stops. This repository is public, so the
+A job without its secrets says so and still ends green, so look at its log once after
+setting it up. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
 run `quantflux-backup pull` and `quantflux-build` where the research server runs.
 
@@ -106,8 +165,8 @@ run `quantflux-backup pull` and `quantflux-build` where the research server runs
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_SEC_USER_AGENT="Your Name your-email@example.com"
-uv run --locked --no-editable quantflux-ingest sec-companyfacts 320193
-uv run --locked --no-editable quantflux-ingest sec-submissions 320193
+uv run --locked quantflux-ingest sec-companyfacts 320193
+uv run --locked quantflux-ingest sec-submissions 320193
 ```
 
 The manifest holds the CIK, endpoint, retrieval time, hash and dataset version. The
@@ -140,8 +199,7 @@ replay a query, pass the `companyfacts_version` and `submissions_version` values
 from its result manifests. Use `get_provenance` with a source ID and dataset
 version to inspect any retained manifest. Submissions loads fetch the
 issuer's listed historical archives and record each archive's URL, retrieval time,
-and SHA-256 in the parent manifest. Load older local Submissions snapshots again to
-include archives. The result counts facts excluded for missing acceptance timestamps.
+and SHA-256 in the parent manifest. The result counts facts excluded for missing acceptance timestamps.
 Each `get_fundamentals` result is recorded in the lake under `results/` and
 returns a `result_id`. Order proposals cite these IDs as evidence.
 
@@ -161,7 +219,7 @@ private. Get a free key from FRED, then:
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
 for series in fred-vixcls fred-baa10y fred-nfci; do
-  uv run --locked --no-editable quantflux-ingest "$series"
+  uv run --locked quantflux-ingest "$series"
 done
 ```
 
@@ -215,10 +273,10 @@ between the raw zip and an answer is hand-written SQL:
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_SEC_USER_AGENT="Your Name you@example.com"
-uv run --locked --no-editable quantflux-ingest sec-insider-transactions --list
-uv run --locked --no-editable quantflux-ingest sec-insider-transactions 2026q3_form345.zip
-uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_form13f.zip
-uv run --locked --no-editable quantflux-build
+uv run --locked quantflux-ingest sec-insider-transactions --list
+uv run --locked quantflux-ingest sec-insider-transactions 2026q3_form345.zip
+uv run --locked quantflux-ingest sec-form13f 01jun2026-31aug2026_form13f.zip
+uv run --locked quantflux-build
 ```
 
 With every 13F data set since 2013 a build takes about 20 minutes, 35 GB of free disk
@@ -249,8 +307,8 @@ the data sets carry no acceptance time. A 13F quarter keeps filling in after
 its 45-day deadline, so `get_crowding` counts only filings available by
 `as_of`. To change a table, edit its contract, raise its version and run
 `uv run quantflux-contracts` from the checkout. `make contract-versions` (part of
-`make check`) refuses a change whose version bump is smaller than its class in
-`contracts/_change_classes.yaml` allows, and any deleted or renamed contract.
+`make check`) refuses a change whose version bump is smaller than its class in covenant's
+`change_classes.yaml` allows, and any deleted or renamed contract.
 
 ## Daily prices: Massive, and Alpaca once keyed
 
@@ -261,10 +319,10 @@ universe built from the files has no survivorship bias over the period loaded.
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
-uv run --locked --no-editable quantflux-ingest massive-stocks-daily --start 2026-01-02 --end 2026-12-10
-uv run --locked --no-editable quantflux-ingest massive-splits
-uv run --locked --no-editable quantflux-ingest massive-dividends
-uv run --locked --no-editable quantflux-build
+uv run --locked quantflux-ingest massive-stocks-daily --start 2026-01-02 --end 2026-12-10
+uv run --locked quantflux-ingest massive-splits
+uv run --locked quantflux-ingest massive-dividends
+uv run --locked quantflux-build
 ```
 
 - Raw pages are stored unadjusted, as sent. The build computes each day's total
@@ -292,8 +350,8 @@ uv run --locked --no-editable quantflux-build
   known at `as_of`; take returns from the index, whose level means nothing.
   `screen_stocks` filters or ranks tickers on declared insider and price measures
   and counts the ones left out for a missing value. Both check the licence on
-  every call. Recorded answers under `lake/results/` hold vendor prices, so delete
-  them with the rest when the licence ends.
+  every call. When the licence ends, delete its prices wherever they are: `raw/`,
+  the builds, the recorded answers under `lake/results/` and the Hugging Face dataset.
 - Alpaca (`quantflux-ingest alpaca-stocks-daily SPY AAPL --start 2016-01-01`)
   fetches per-symbol SIP bars, raw and adjusted, from 2016. It needs both
   `QUANTFLUX_ALPACA_KEY_ID` and `QUANTFLUX_ALPACA_SECRET_KEY`; it is stored but
@@ -362,7 +420,7 @@ every tool result's provenance lists `quality_warnings`: the rules on its
 mart or any contract upstream of it that did not pass in that build.
 
 Contracts and data products are checked against the official Bitol JSON
-schemas in `standards/` (ODCS v3.2.0, ODPS v1.0.0, Apache 2.0) before
+schemas covenant ships (ODCS v3.2.0, ODPS v1.0.0, Apache 2.0) before
 QuantFlux's own checks. `products/*.odps.yaml` group contracts into data
 products (insider activity, institutional holdings, daily prices, insider
 event returns). Each port's version must match its contract's, every mart is
@@ -381,11 +439,14 @@ much of the top and bottom quantile is new at each rebalance, and the feature's
 rank autocorrelation.
 
 ```sh
-uv run --locked --no-editable quantflux-evaluate --feature momentum \
+uv run --locked quantflux-evaluate --feature momentum \
   --params '{"lookback_days": 126, "skip_days": 21}' \
   --start 2025-01-01 --end 2025-12-31 --top 1000 --min-price 5 --rebalance weekly
-uv run --locked --no-editable quantflux-evaluate --strategy example-swing
+uv run --locked quantflux-evaluate --strategy example-swing   # needs strategies/example-swing.yaml
 ```
+
+A strategy is a file in `strategies/`; copy one from
+`examples/strategy.example.yaml` to start.
 
 - Timing is the backtester's: decide at a close, enter at the next close. A
   forward window that would run past `--end` is not used, so nothing after the
@@ -448,14 +509,15 @@ The research server's `backtest` tool runs `train` and `validation` only.
 
 ## Run the exec gateway (simulated broker)
 
-Copy the templates, then set your own limits. Both paths are gitignored.
+Copy the templates, then set your own limits: the example's are zero, so it refuses
+every entry until you do. All three files are gitignored.
 
 ```sh
 cp config/risk.example.yaml config/risk.yaml
 mkdir -p strategies && cp examples/strategy.example.yaml strategies/example-swing.yaml
 export QUANTFLUX_LAKE="$PWD/lake"
 export QUANTFLUX_SIM_STATE="$PWD/sim.json"
-uv run --locked --no-editable quantflux-exec
+uv run --locked quantflux-exec
 ```
 
 `sim.json` seeds the simulator:
@@ -510,14 +572,15 @@ the equity at midnight in New York.
 The simulator keeps no positions across restarts, so each run writes to its own
 ledger under `lake/ledger/sim-<run id>/`, issues order IDs no other run uses and
 keeps the broker's own order history in `lake/sim-broker/sim-<run id>.json`. The
-kill switch belongs to the account, so it stays on after a restart.
+kill switch belongs to the account, so it stays on after a restart. It also turns
+itself on, and cancels open orders, when a drawdown check fails.
 
 Every proposal, check, confirmation, order and fill is one immutable JSON file
 under the ledger. Each check records the SHA-256 of the limits file it used.
 Only the owner clears the kill switch, for every run, from a shell:
 
 ```sh
-uv run --locked --no-editable quantflux-exec-admin clear-kill-switch --reason "reviewed"
+uv run --locked quantflux-exec-admin clear-kill-switch --reason "reviewed"
 ```
 
 Run `reconcile` daily, when no order is being placed. It records fills the ledger
@@ -528,10 +591,49 @@ you, or once the last run is older than `reconciliation.max_age_hours`. A later
 clean run does not clear a finding; you do:
 
 ```sh
-uv run --locked --no-editable quantflux-exec-admin reconcile   # --run <run id> for an earlier run
-uv run --locked --no-editable quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
+uv run --locked quantflux-exec-admin reconcile   # --run <run id> for an earlier run
+uv run --locked quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
 A client that cannot show an elicitation prompt is refused. For paper trading
 only, `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM=1` in the server's environment skips the
 prompt and records that in the ledger.
+
+For a stdio MCP client, set the command to `uv`, the arguments to
+`["--directory", "/absolute/path/to/quantflux", "run", "--locked", "quantflux-exec"]`,
+and `QUANTFLUX_LAKE` and `QUANTFLUX_SIM_STATE` in its environment. The research
+server needs the same `QUANTFLUX_LAKE`, because an order cites results stored there.
+
+## Develop
+
+```sh
+uv run --locked pre-commit install   # once per clone
+make check                           # every gate on every file, then the tests
+```
+
+`make check` also needs Git, Node 18 or later (the copy-paste check) and a fetched
+`origin/main`, which changes are compared with. `make lint` and `make test` run each
+half. Lint fixes what it can, so look at `git diff` after it.
+
+[covenant](https://github.com/jtouley/covenant) is the library this repository
+shares with the owner's other data projects. It fetches, stores and checks loads,
+writes the dbt project from the contracts, builds, tests and serves the warehouse,
+keeps the lake's copies, and runs the code gates. `covenant.yaml` says how it does
+that here. What lives in this repository is only QuantFlux's own: the catalog,
+contracts, products and metrics, the adapters for its publishers, its tools and the
+order gateway.
+
+- `uv.lock` pins covenant to one commit. `uv lock --upgrade-package odcs-covenant`
+  takes the newest; change the commit in `.github/workflows/` to the same one.
+- Something covenant should do and does not is an
+  [issue there](https://github.com/jtouley/covenant/issues), not code here.
+  `covenant lint` refuses the usual ways round: its private parts, patches, a second
+  dbt run, contract reader or generic test.
+
+[CLAUDE.md](CLAUDE.md) has the rules every change is held to,
+[docs/prior-art.md](docs/prior-art.md) what was taken from other projects and what
+was left out, and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+
+## Licence
+
+[Apache-2.0](LICENSE), for the code. The data keeps each publisher's own terms.

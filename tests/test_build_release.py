@@ -11,13 +11,25 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
+from covenant.build import manifest as build_manifest
+from covenant.build import release
+from covenant.build.run import BuildFailed, build_diff, latest_build
+from covenant.versions import git as read_git
 from dataset_fixtures import form345, store, synthetic_lake
 
-from quantflux_research import build_manifest, release
-from quantflux_research.build import BuildFailed, build, build_diff, latest_build
-from quantflux_research.contract_check import git as read_git
+from quantflux_research.build import build
+from quantflux_research.project import project, tables
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
+
+
+def test_every_step_of_a_build_keeps_to_one_memory_limit() -> None:
+    """dbt run by hand reads the profile's own limit, a build covenant.yaml's."""
+    here = project()
+    profile = yaml.safe_load((here.root / here.config.dbt / "profiles.yml").read_text())
+    said = profile["quantflux"]["outputs"]["local"]["settings"]["memory_limit"]
+    assert f"'{here.config.build.memory_limit}'" in said
 
 
 def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
@@ -25,15 +37,20 @@ def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
 ) -> None:
     # The id includes the checkout's uncommitted changes; hold them, so that an edit
     # made while this test runs does not give its later builds another id.
-    code = build_manifest.code_state(build_manifest.checkout(), git=read_git)
-    monkeypatch.setattr(build_manifest, "code_state", lambda root, git: code)
+    here = project()
+    code = build_manifest.code_state(
+        here.checkout or here.root, git=read_git, adapters=here.config.adapters
+    )
+    monkeypatch.setattr(build_manifest, "code_state", lambda *_, **__: code)
     lake = tmp_path / "lake"
     builds = lake / "builds"
     synthetic_lake(lake)
     first = build(lake, NOW)
     assert first.build_id.startswith("build-") and len(first.build_id) == 70
     assert first.pinned is not None and first.outputs is not None
-    assert first.pinned["contracts"].keys() == first.contracts.keys()
+    assert {Path(p).name.split(".")[0] for p in first.pinned["contracts"]} == set(
+        first.contracts
+    )
     assert set(first.outputs["tables"]) >= {
         "marts.fct_insider_transactions",
         "staging.stg_sec_form345_submission",
@@ -72,7 +89,7 @@ def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
     assert not (record.parent / "manifest.json").exists()
     assert len(release.serving_log(builds)) == 1
     with pytest.raises(ValueError, match="passed its tests"):
-        build_diff(lake, first.build_id, record.parent.name)
+        build_diff(here, tables(), lake, first.build_id, record.parent.name)
 
     # The same failing inputs again: the same id, and the record is rewritten.
     with pytest.raises(BuildFailed):

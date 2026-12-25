@@ -10,13 +10,15 @@ from zoneinfo import ZoneInfo
 import duckdb
 import pytest
 import yaml
+from contract_fixtures import table
+from covenant.generate import Resolver, model_sql
 from dataset_fixtures import NONDERIV, OWNER, SUBMISSION, store, tsv, zipped
+from ingest_fixtures import saved
 from pydantic import ValidationError
 
-from quantflux_research import vendor_json
 from quantflux_research.build import build
 from quantflux_research.calendar import sessions
-from quantflux_research.contracts import Contract, load_contracts
+from quantflux_research.project import tables
 from quantflux_research.query import (
     Measure,
     _measure,
@@ -24,7 +26,6 @@ from quantflux_research.query import (
     run_metric,
 )
 from quantflux_research.registry import load_catalog
-from quantflux_research.transform_gen import Resolver, model_sql
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 NEW_YORK = ZoneInfo("America/New_York")
@@ -54,7 +55,10 @@ def _props(document: dict) -> list[dict]:
             lambda d: d["customProperties"][4]["value"].pop("reviewed"),
             "reviewed date",
         ),
-        (lambda d: d["customProperties"][2].update(value=[]), "a mart with a grain"),
+        (
+            lambda d: d["customProperties"][2].update(value=[]),
+            "a served table with a grain",
+        ),
         (
             lambda d: _props(d)[5]["customProperties"].clear(),
             "every value of derived output is an aggregate",
@@ -75,28 +79,26 @@ def _props(document: dict) -> list[dict]:
 )
 def test_derived_output_is_checked(change, message: str) -> None:
     document = _mart()
-    Contract.model_validate(document)
+    table(document)
     broken = copy.deepcopy(document)
     change(broken)
-    with pytest.raises(ValidationError, match=message):
-        Contract.model_validate(broken)
+    with pytest.raises(ValueError, match=message):
+        table(broken)
 
 
 def test_asof_join_is_checked() -> None:
     path = CHECKOUT / "contracts" / "models" / "int_insider_event_outcomes.odcs.yaml"
     document = yaml.safe_load(path.read_text())
-    contracts = dict(load_contracts(CHECKOUT / "contracts"))
-    assert "asof left join" in model_sql(
-        Contract.model_validate(document), Resolver(contracts)
-    )
+    contracts = tables()
+    assert "asof left join" in model_sql(table(document), Resolver(contracts))
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"].pop("key")
-    with pytest.raises(ValidationError, match="asofJoin names"):
-        Contract.model_validate(broken)
+    with pytest.raises(ValueError, match="asofJoin names"):
+        table(broken)
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"]["after"] = "no_such_column"
     with pytest.raises(ValueError, match="no column no_such_column"):
-        model_sql(Contract.model_validate(broken), Resolver(contracts))
+        model_sql(table(broken), Resolver(contracts))
 
 
 def test_licence_stops_at_derived_output(monkeypatch) -> None:
@@ -175,9 +177,7 @@ def _bars(lake: Path) -> None:
         ]
         page = json.dumps({"adjusted": False, "results": results}).encode()
         url = f"https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}"
-        vendor_json.save(
-            lake, source, day.isoformat(), [(url, page, NOW)], len(results)
-        )
+        saved(lake, source, day.isoformat(), [(url, page, NOW)], len(results))
 
 
 def _filings(lake: Path) -> None:

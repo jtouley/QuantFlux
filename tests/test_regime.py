@@ -9,6 +9,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from covenant.lake import store
+from covenant.lake.ingest import Refused
 from exec_fixtures import LIMITS, STRATEGY, order
 from ingest_fixtures import landing_docs, no_pause
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -17,7 +19,7 @@ from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import Quote
 from quantflux_exec.server import Gateway
-from quantflux_research import fred, ingest, store
+from quantflux_research import fred, ingest
 from quantflux_research.regime import RegimeRule, load_rule, query_regime
 from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
@@ -118,7 +120,7 @@ def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
 ) -> None:
     respond = lambda request: httpx.Response(200, stream=httpx.ByteStream(b"[]"))  # noqa: E731
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        with pytest.raises(ingest.Refused, match="missing observations"):
+        with pytest.raises(Refused, match="missing observations"):
             fetch_series(tmp_path, "fred-vixcls", client)
     (doc,) = landing_docs(tmp_path, load_catalog()["fred-vixcls"])
     assert "missing observations" in doc["problem"] and doc["manifest"] is None

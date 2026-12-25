@@ -11,11 +11,12 @@ import json
 from pathlib import Path
 
 import pytest
+from covenant.lake.sources import TYPES
 from dataset_fixtures import form345
 from ingest_fixtures import SEC_ENV, no_pause, respond
 
 from quantflux_research import ingest
-from quantflux_research.registry import TYPES, load_catalog
+from quantflux_research.registry import load_catalog
 
 INDEX = b'<a href="/files/structureddata/data/insider/2026q3_form345.zip">x</a>'
 RECENT = {"accessionNumber": [], "acceptanceDateTime": []}
@@ -67,8 +68,8 @@ CASES: dict[str, tuple[str, dict[str, str], dict[str, str], dict[str, bytes]]] =
 
 
 def test_every_adapter_type_has_a_case() -> None:
-    load_catalog()
-    assert set(CASES) == set(TYPES)
+    used = {source.adapter for source in load_catalog().values()}
+    assert set(CASES) == used <= set(TYPES)
 
 
 @pytest.mark.parametrize("kind", sorted(CASES))

@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 from dataset_fixtures import NONDERIV, OWNER, SUBMISSION, store, tsv, zipped
+from ingest_fixtures import saved
 from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import ValidationError
 
-from quantflux_research import vendor_json
 from quantflux_research.build import build
-from quantflux_research.contracts import load_contracts
 from quantflux_research.features import FEATURES, Bars, FeatureContext
+from quantflux_research.project import tables
 from quantflux_research.query import (
     Metric,
     MetricResult,
@@ -55,7 +55,7 @@ def _metric(metric_id: str, change: Callable[[dict], None] | None = None) -> Met
 
 
 def _check(metric: Metric) -> None:
-    metric.check(load_contracts()[metric.model])
+    metric.check(tables()[metric.model])
 
 
 def _trailing_days(document: dict) -> None:
@@ -222,7 +222,7 @@ def _bars(lake: Path, days: int) -> None:
         ]
         page = json.dumps({"adjusted": False, "results": results}).encode()
         url = f"https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{day}"
-        vendor_json.save(
+        saved(
             lake,
             catalog["massive-stocks-daily"],
             day.isoformat(),
@@ -236,7 +236,7 @@ def _bars(lake: Path, days: int) -> None:
         "split_from": 1,
         "split_to": 2,
     }
-    vendor_json.save(
+    saved(
         lake,
         catalog["massive-splits"],
         "snapshot",

@@ -10,15 +10,19 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import duckdb
 import httpx
 import pytest
-from ingest_fixtures import landing_docs, manifests, no_pause, respond
+from covenant.lake import store
+from covenant.lake.formats import Format, Wanted, read
+from covenant.lake.ingest import Refused
+from covenant.lake.store import Load, newest_per_period
+from ingest_fixtures import landing_docs, manifests, no_pause, respond, saved
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from quantflux_research import ingest, store, vendor_json
+from quantflux_research import ingest, vendor_json
 from quantflux_research.backtest import load_bars
 from quantflux_research.build import build
-from quantflux_research.dbt_raw import PinnedLoadRefused, json_rows
 from quantflux_research.query import check_licence, upstream_sources
 from quantflux_research.registry import load_catalog
 from quantflux_research.server import create_server
@@ -180,8 +184,7 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def warehouse_rows(root: Path, sql: str) -> list[tuple]:
     import duckdb
-
-    from quantflux_research.build import latest_build
+    from covenant.build.run import latest_build
 
     found = latest_build(root)
     assert found is not None
@@ -209,10 +212,8 @@ def test_daily_file_is_stored_as_sent(tmp_path: Path) -> None:
     assert "test-key" not in str(seen[0].url)
     stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
     assert b"test-key" not in stored
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [entry]
-    assert store.manifest_by_version(
-        tmp_path, source.id, entry.dataset_version, vendor_json.JsonFile
-    )
+    assert newest_per_period(tmp_path, source.id) == [entry]
+    assert store.manifest_by_version(tmp_path, source.id, entry.dataset_version, Load)
     (doc,) = landing_docs(tmp_path, source)
     assert (doc["expected"], doc["got"], doc["fetched_all"]) == (1, 1, True)
     assert (doc["problem"], doc["manifest"]) == (None, entry.dataset_version)
@@ -221,13 +222,13 @@ def test_daily_file_is_stored_as_sent(tmp_path: Path) -> None:
 def test_adjusted_bars_are_kept_but_never_listed(tmp_path: Path) -> None:
     body = json.dumps(json.loads(grouped(0)) | {"adjusted": True}).encode()
     source = load_catalog()["massive-stocks-daily"]
-    with pytest.raises(ingest.Refused, match="adjusted"):
+    with pytest.raises(Refused, match="adjusted"):
         daily(tmp_path, source, DAYS[0], respond({"/v2/": body}))
     (doc,) = landing_docs(tmp_path, source)
     assert doc["fetched_all"] is True and "adjusted" in doc["problem"]
     assert (tmp_path / "raw" / doc["fetches"][0]["sha256"]).read_bytes() == body
     assert manifests(tmp_path, source) == []
-    assert vendor_json.newest_per_period(tmp_path, source.id) == []
+    assert newest_per_period(tmp_path, source.id) == []
 
 
 def test_next_links_drop_keys_and_stay_on_host(tmp_path: Path) -> None:
@@ -281,13 +282,13 @@ def test_a_day_is_taken_only_once_it_is_whole(
 ) -> None:
     source = load_catalog()["massive-stocks-daily"]
     today = datetime.now(NEW_YORK).date() + timedelta(days=1)
-    with pytest.raises(ingest.Refused, match="before 20:00 New York"):
+    with pytest.raises(Refused, match="before 20:00 New York"):
         daily(tmp_path, source, today, respond(_grouped(0)))
-    with pytest.raises(ingest.Refused, match="says 2026-03-02 has 9 bars and sent 2"):
+    with pytest.raises(Refused, match="says 2026-03-02 has 9 bars and sent 2"):
         daily(tmp_path, source, DAYS[0], respond(_grouped(0, resultsCount=9)))
     # An error sent as a 200 is not an empty day.
     error = {"/v2/": b'{"status": "ERROR", "adjusted": false}'}
-    with pytest.raises(ingest.Refused, match="no results; it says 'ERROR'"):
+    with pytest.raises(Refused, match="no results; it says 'ERROR'"):
         daily(tmp_path, source, DAYS[0], respond(error))
     assert manifests(tmp_path, source) == []
 
@@ -296,33 +297,33 @@ def test_a_load_that_lost_most_of_its_rows_waits_for_the_owner(tmp_path: Path) -
     source = load_catalog()["massive-stocks-daily"]
     first = daily(tmp_path, source, DAYS[0], respond(_grouped(0)))
     empty = respond(_grouped(0, results=[], resultsCount=0))
-    with pytest.raises(ingest.Refused, match="holds 0 rows and the accepted copy 2"):
+    with pytest.raises(Refused, match="holds 0 rows and the accepted copy 2"):
         daily(tmp_path, source, DAYS[0], empty)
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [first]
+    assert newest_per_period(tmp_path, source.id) == [first]
     refused = sorted((tmp_path / "landing" / source.id).glob("*.json"))[-1].stem
     taken = ingest.reparse(tmp_path, source, refused, "the exchange was closed")
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [taken]
+    assert newest_per_period(tmp_path, source.id) == [taken]
 
 
 def test_a_file_set_aside_gives_way_to_the_one_before_it(tmp_path: Path) -> None:
     source = load_catalog()["massive-stocks-daily"]
     good = daily(tmp_path, source, DAYS[0], respond(_grouped(0)))
     bad = daily(tmp_path, source, DAYS[0], respond(_grouped(0, status="odd")))
-    kind = vendor_json.JsonFile
+    kind = Load
 
     def decide(action: str, reason: str = "prices from another day") -> None:
-        store.decide(tmp_path, source.id, bad.dataset_version, kind, action, reason)
+        store.decide(tmp_path, source.id, bad.dataset_version, action, reason, kind)
 
     with pytest.raises(ValueError, match="Say why"):
         decide("reject", " ")
     with pytest.raises(ValueError, match="is not set aside"):
         decide("restore")
     decide("reject")
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [good]
+    assert newest_per_period(tmp_path, source.id) == [good]
     with pytest.raises(ValueError, match="is already set aside"):
         decide("reject")
     decide("restore", "it was right after all")
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [bad]
+    assert newest_per_period(tmp_path, source.id) == [bad]
     # Both decisions stay on record, and the file was never touched.
     log = store.decisions(tmp_path, source.id)
     assert [entry["action"] for entry in log] == ["reject", "restore"]
@@ -417,20 +418,18 @@ def test_alpaca_pages_and_checks(tmp_path: Path) -> None:
 def test_json_rows_keep_published_text(tmp_path: Path) -> None:
     source = load_catalog()["alpaca-stocks-daily"]
     page = b'{"symbol": "SYNA", "bars": [{"c": 1.10, "v": 12345678901234567890}]}'
-    entry = vendor_json.save(
-        tmp_path, source, "SYNA-raw", [("https://data.alpaca.markets/x", page, NOW)], 1
-    )
-    rows = json_rows(
-        tmp_path, entry, "bars", {"close": "c", "v": "v", "s": "page:symbol"}
-    )
-    assert rows["close"] == ["1.10"]
-    assert rows["v"] == ["12345678901234567890"]
-    assert rows["s"] == ["SYNA"]
-    assert rows["_raw_sha256"] == [entry.raw_sha256]
+    url = "https://data.alpaca.markets/x"
+    entry = saved(tmp_path, source, "SYNA-raw", [(url, page, NOW)], 1)
+    fields = {"close": "c", "v": "v", "s": "page:symbol"}
+    with duckdb.connect() as con:
+        held = store.read_raw(tmp_path, entry.raw_sha256)
+        wanted = Wanted("bars", fields)
+        rows = read(con, held, Format(format="json"), wanted, tmp_path / "page")
+    assert rows == {"close": ["1.10"], "v": ["12345678901234567890"], "s": ["SYNA"]}
     (tmp_path / "raw" / entry.raw_sha256).chmod(0o644)
     (tmp_path / "raw" / entry.raw_sha256).write_bytes(page + b" ")
-    with pytest.raises(PinnedLoadRefused, match="missing or changed"):
-        json_rows(tmp_path, entry, "bars", {"close": "c"})
+    with pytest.raises(store.RawObjectCorrupt, match="missing or changed"):
+        store.read_raw(tmp_path, entry.raw_sha256)
 
 
 def test_total_returns_follow_splits_and_dividends(lake: Path) -> None:

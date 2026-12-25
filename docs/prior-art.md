@@ -93,7 +93,7 @@ fail, a build lock, private-only backup and a scheduled run (health-data-registr
 
 Left out on purpose, because one owner reads this and nothing is published: trend bands across builds, sealed question
 sets that score model answers, registers of open questions and expected failures, contracts for FRED, company facts and
-Alpaca, strict typing in CI, copy-paste checks, and everything for a public site or many contributors.
+Alpaca, strict typing in CI, and everything for a public site or many contributors.
 
 **Paper by default, toolsets narrow (alpaca-mcp-server).** Alpaca's server is
 paper unless `ALPACA_PAPER_TRADE=false` and limits tools with

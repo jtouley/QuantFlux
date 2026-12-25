@@ -5,6 +5,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from covenant.lake.sources import adapter_type
+from covenant.lake.store import manifest_by_version, manifests
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
@@ -23,6 +25,7 @@ from quantflux_research.fundamentals import (
     Revision,
     query_fundamentals,
 )
+from quantflux_research.project import lake_root
 from quantflux_research.query import (
     MetricResult,
     ScreenCondition,
@@ -34,10 +37,9 @@ from quantflux_research.query import (
     screen_measures,
 )
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.registry import Source, load_catalog
 from quantflux_research.results import record_result
 from quantflux_research.status import source_status
-from quantflux_research.store import lake_root, manifest_by_version, manifests
 
 SCREEN_STOCKS = """Find or rank tickers by point-in-time measures.
 

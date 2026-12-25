@@ -13,23 +13,29 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
-from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
-
-from quantflux_research.build import BuildFailed, BuildManifest, build, latest_build
-from quantflux_research.contracts import Contract, Quality, load_contracts
-from quantflux_research.products import load_products
-from quantflux_research.quality import (
+from contract_fixtures import rule as checked_rule
+from contract_fixtures import table as checked
+from covenant.build.run import BuildFailed, BuildManifest, latest_build
+from covenant.contracts import Column, Table
+from covenant.products import load_products
+from covenant.project import Project
+from covenant.quality import (
+    Check,
     QualityResult,
     checks,
     failures,
     measure,
-    query,
     read_run_results,
     relation,
     results,
+    rule_query,
 )
+from covenant.standards import FOLDER, SCHEMAS, conform, load_schema
+from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
+
+from quantflux_research.build import build
+from quantflux_research.project import project, tables
 from quantflux_research.query import upstream_contracts
-from quantflux_research.standards import SCHEMAS, conform, load_schema
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 RULE = {
@@ -48,7 +54,7 @@ def test_every_contract_and_product_conforms() -> None:
         conform("odcs", yaml.safe_load(path.read_text()), path.name)
     for path in (CHECKOUT / "products").glob("*.odps.yaml"):
         conform("odps", yaml.safe_load(path.read_text()), path.name)
-    products = load_products(load_contracts(CHECKOUT / "contracts"))
+    products = load_products(project(), tables())
     assert set(products) == {
         "insider-activity",
         "institutional-holdings",
@@ -89,7 +95,7 @@ def test_a_changed_standard_is_refused(tmp_path: Path) -> None:
 def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
     skill = CHECKOUT / ".claude" / "skills" / "odcs-data-contracts"
     paths = sorted(map(str, (CHECKOUT / "contracts").rglob("*.odcs.yaml")))
-    schema = str(CHECKOUT / "standards" / SCHEMAS["odcs"])
+    schema = str(FOLDER / SCHEMAS["odcs"])
     command = [sys.executable, str(skill / "scripts" / "validate_contract.py")]
     result = subprocess.run(
         [*command, "--json", "--schema", schema, *paths], capture_output=True, text=True
@@ -107,17 +113,16 @@ def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
         ({"metric": "rowCount", "mustBe": 1, "mustNotBe": 2}, "exactly one operator"),
         ({"metric": "rowCount"}, "exactly one operator"),
         ({"metric": "rowCount", "mustBeBetween": [2, 2]}, "low first"),
-        ({"type": "sql", "mustBe": 0}, "names a metric"),
+        ({"type": "sql", "mustBe": 0}, "the query reads"),
         ({"type": "sql", "query": "select 1", "mustBe": 0}, "reads"),
         ({"metric": "missingValues", "mustBe": 0}, "takes missingValues"),
         ({"metric": "rowCount", "unit": "percent", "mustBe": 0}, "in rows"),
         ({"metric": "nullValues", "mustBe": 0, "severity": "fatal"}, "severity"),
-        ({"metric": "nullValues", "mustBe": 0, "dimension": None}, "dimension"),
     ],
 )
 def test_quality_rules_refuse_mistakes(rule: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        Quality.model_validate(RULE | rule)
+        checked_rule(RULE | rule)
 
 
 def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
@@ -162,15 +167,17 @@ def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
             [],
             "a generated check's name",
         ),
+        ([{k: v for k, v in RULE.items() if k != "dimension"}], [], "no dimension"),
     ],
 )
 def test_rule_placement_is_checked(table, column, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        checks(Contract.model_validate(_with_rules(table, column)))
+        checks(checked(_with_rules(table, column)), tables())
 
 
 def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float | None:
-    q = query(Quality.model_validate(RULE | rule), column)
+    on = Column({"name": column}) if column else None
+    q = rule_query(checked_rule(RULE | rule), on)
     with duckdb.connect() as connection:
         connection.execute("create table t (symbol varchar, ratio double)")
         if rows:
@@ -259,50 +266,50 @@ def test_a_value_rule_on_an_empty_column_judges_nothing(unit: str) -> None:
 # Values a column may take ------------------------------------------------------
 
 
-def _with_enum(enum: list[dict], *rules: dict, kind: str = "VARCHAR") -> Contract:
+def _with_enum(enum: list[dict], *rules: dict, kind: str = "VARCHAR") -> Table:
     document = _with_rules(column=list(rules))
     logical = {"VARCHAR": "string", "DOUBLE": "number"}[kind]
     document["schema"][0]["properties"][1].update(
         enum=enum, physicalType=kind, logicalType=logical
     )
-    return Contract.model_validate(document)
+    return checked(document)
 
 
 def test_an_enum_becomes_a_warning_on_the_values_it_lists() -> None:
     contract = _with_enum([{"value": "A", "label": "First"}, {"value": "it's"}])
-    column = contract.table.properties[1].name
-    check = {c.name: c for c in checks(contract)}[f"enum_{column}"]
+    column = contract.columns[1].name
+    check = {c.name: c for c in checks(contract, tables())}[f"enum_{column}"]
     assert (check.severity, check.condition) == ("warning", "value = 0.0")
     with duckdb.connect() as connection:
         connection.execute(f"create table t ({column} varchar)")  # noqa: S608
         connection.executemany(
             "insert into t values (?)", [["A"], ["it's"], [None], ["B"], ["B"]]
         )
-        assert connection.execute(check.sql("t")).fetchone() == (2,)
+        assert connection.execute(check.sql({"{object}": "t"})).fetchone() == (2,)
         connection.execute("update t set " + column + " = null")
-        assert connection.execute(check.sql("t")).fetchone() == (0,)
+        assert connection.execute(check.sql({"{object}": "t"})).fetchone() == (0,)
 
 
 def test_a_rule_of_its_own_replaces_the_generated_enum_check() -> None:
     listed = [{"value": "A"}, {"value": "B"}]
     own = RULE | {"name": "known", "metric": "invalidValues", "mustBe": 0}
-    found = {c.name: c for c in checks(_with_enum(listed, own))}
+    found = {c.name: c for c in checks(_with_enum(listed, own), tables())}
     assert not any(name.startswith("enum_") for name in found)
     assert found["known"].severity == "error"
     assert "NOT IN ('A', 'B')" in found["known"].query
     # A pattern judges the form, not the list: both stay.
     form = own | {"arguments": {"pattern": "[A-Z]"}}
-    names = {c.name for c in checks(_with_enum(listed, form))}
+    names = {c.name for c in checks(_with_enum(listed, form), tables())}
     assert "known" in names and any(name.startswith("enum_") for name in names)
 
 
 @pytest.mark.parametrize(
     ("enum", "kind", "message"),
     [
-        ([{"value": "A"}, {"value": "A"}], "VARCHAR", "repeats a value"),
-        ([{"value": "1"}], "DOUBLE", "VARCHAR columns"),
+        ([{"value": "A"}, {"value": "A"}], "VARCHAR", "non-unique elements"),
+        ([{"value": "1"}], "DOUBLE", "not of the column's type"),
         ([{"value": "A", "label": ""}], "VARCHAR", "label"),
-        ([{"value": "A", "meaning": "x"}], "VARCHAR", "Extra inputs"),
+        ([{"value": "A", "meaning": "x"}], "VARCHAR", "'meaning' was unexpected"),
     ],
 )
 def test_a_wrong_enum_is_refused(enum, kind, message: str) -> None:
@@ -312,9 +319,9 @@ def test_a_wrong_enum_is_refused(enum, kind, message: str) -> None:
 
 def test_every_enum_in_the_contracts_is_checked_once() -> None:
     judged = 0
-    for contract in load_contracts(CHECKOUT / "contracts").values():
-        found = checks(contract)
-        for prop in contract.table.properties:
+    for contract in tables().values():
+        found = checks(contract, tables())
+        for prop in contract.columns:
             if prop.enum:
                 (check,) = [c for c in found if c.column == prop.name]
                 assert all(f"'{item.value}'" in check.query for item in prop.enum)
@@ -327,8 +334,8 @@ def test_every_enum_in_the_contracts_is_checked_once() -> None:
 
 def _raw_checks(raw: int, staged: int, files: int | None) -> dict[str, float | None]:
     """has_rows and rows_raw_to_staging on tables of these sizes."""
-    contract = load_contracts(CHECKOUT / "contracts")["massive_splits"]
-    found = {c.name: c for c in checks(contract)}
+    contract = tables()["massive_splits"]
+    found = {c.name: c for c in checks(contract, tables())}
     with duckdb.connect() as connection:
         connection.execute("create schema raw")
         connection.execute("create table raw.pinned_files (source text, files bigint)")
@@ -339,7 +346,7 @@ def _raw_checks(raw: int, staged: int, files: int | None) -> dict[str, float | N
         for name, size in (("raw.massive_splits", raw), ("t", staged)):
             connection.execute(f"create table {name} as from range({size})")  # noqa: S608
         return {
-            name: connection.execute(found[name].sql("t")).fetchone()[0]
+            name: connection.execute(found[name].sql({"{object}": "t"})).fetchone()[0]
             for name in ("has_rows", "rows_raw_to_staging")
         }
 
@@ -364,8 +371,17 @@ def test_files_give_rows_and_staging_keeps_them(
     }
 
 
+def _met(check: Check, value: float | None) -> bool:
+    """Whether the measured value passes, as the generated dbt test decides it."""
+    with duckdb.connect() as con:
+        found = con.execute(
+            f"select {check.condition} from (select ?::DOUBLE as value)", [value]
+        ).fetchone()
+    return found == (True,)
+
+
 def test_conditions_fail_closed() -> None:
-    contract = Contract.model_validate(
+    contract = checked(
         _with_rules(
             [
                 RULE
@@ -376,14 +392,14 @@ def test_conditions_fail_closed() -> None:
             ]
         )
     )
-    found = {c.name: c for c in checks(contract)}
+    found = {c.name: c for c in checks(contract, tables())}
     assert found["between"].condition == "value > 1.0 AND value < 3.0"
     assert found["outside"].condition == "NOT (value > 1.0 AND value < 3.0)"
     # Both ends are outside "between", as ODCS defines it.
-    assert found["between"].passes(2) and not found["between"].passes(3)
-    assert found["outside"].passes(3) and not found["outside"].passes(2)
-    assert found["under"].passes(2) and not found["under"].passes(3)
-    assert not found["under"].passes(None)
+    assert _met(found["between"], 2) and not _met(found["between"], 3)
+    assert _met(found["outside"], 3) and not _met(found["outside"], 2)
+    assert _met(found["under"], 2) and not _met(found["under"], 3)
+    assert not _met(found["under"], None)
     assert found["under"].test_name == "odcs__massive_splits__under"
     assert relation(contract) == 'staging."stg_massive_splits"'
 
@@ -408,7 +424,7 @@ def test_rules_become_dbt_tests() -> None:
 
 
 def test_every_raw_contract_lists_its_unreadable_values() -> None:
-    raw = [c for c in load_contracts().values() if c.kind_ == "raw"]
+    raw = [c for c in tables().values() if c.is_raw]
     for contract in raw:
         found = _data_tests(f"staging/{contract.model_name}", "values_are_read")
         test = found[f"{contract.id}_values_are_read"]
@@ -420,7 +436,7 @@ def test_every_raw_contract_lists_its_unreadable_values() -> None:
 
 
 def test_could_not_run_is_not_the_same_as_failed(tmp_path: Path) -> None:
-    contract = load_contracts(CHECKOUT / "contracts")["massive_dividends"]
+    contract = tables()["massive_dividends"]
     rules = {"positive_cash": "fail", "has_rows": "error", "currency_code": "error"}
     said = {
         "has_rows": "Invalid Input Error: The check returned no number, so ...",
@@ -453,14 +469,14 @@ def test_could_not_run_is_not_the_same_as_failed(tmp_path: Path) -> None:
 # Products --------------------------------------------------------------------
 
 
-def _products(tmp_path: Path, edit) -> Path:
+def _products(tmp_path: Path, edit) -> Project:
     directory = tmp_path / "products"
     shutil.copytree(CHECKOUT / "products", directory)
     path = directory / "daily-prices.odps.yaml"
     document = yaml.safe_load(path.read_text())
     edit(document)
     path.write_text(yaml.safe_dump(document))
-    return directory
+    return Project(tmp_path, project().config)
 
 
 @pytest.mark.parametrize(
@@ -473,7 +489,7 @@ def _products(tmp_path: Path, edit) -> Path:
             lambda d: d["inputPorts"].append(
                 {
                     "name": "x",
-                    "version": load_contracts()["sec_13f_coverpage"].version,
+                    "version": tables()["sec_13f_coverpage"].version,
                     "contractId": "sec_13f_coverpage",
                 }
             ),
@@ -484,24 +500,25 @@ def _products(tmp_path: Path, edit) -> Path:
     ],
 )
 def test_products_are_checked(tmp_path: Path, edit, message: str) -> None:
-    contracts = load_contracts(CHECKOUT / "contracts")
+    contracts = tables()
     with pytest.raises(ValueError, match=message):
-        load_products(contracts, _products(tmp_path, edit))
+        load_products(_products(tmp_path, edit), contracts)
 
 
 def test_a_mart_has_exactly_one_product(tmp_path: Path) -> None:
-    contracts = load_contracts(CHECKOUT / "contracts")
-    directory = _products(tmp_path, lambda d: None)
+    contracts = tables()
+    root = _products(tmp_path, lambda d: None)
+    directory = root.root / "products"
     path = directory / "daily-prices.odps.yaml"
     text = path.read_text()
     path.unlink()
-    with pytest.raises(ValueError, match="no product lists.*fct_daily_bars"):
-        load_products(contracts, directory)
+    with pytest.raises(ValueError, match="no product serves fct_daily_bars"):
+        load_products(root, contracts)
     for name in ("daily-prices", "z-prices"):
         copy = text.replace("id: daily-prices", f"id: {name}")
         (directory / f"{name}.odps.yaml").write_text(copy)
     with pytest.raises(ValueError, match="already an output of daily-prices"):
-        load_products(contracts, directory)
+        load_products(root, contracts)
 
 
 # Builds ----------------------------------------------------------------------
@@ -583,7 +600,7 @@ def test_warnings_are_recorded_and_passed_on(tmp_path: Path) -> None:
     save_dividends(tmp_path, {}, {"dividend_type": "recurring"})
     manifest = build(tmp_path, NOW)
     by_rule = {(r.contract, r.rule): r for r in manifest.quality}
-    assert len(by_rule) == sum(len(checks(c)) for c in load_contracts().values())
+    assert len(by_rule) == sum(len(checks(c, tables())) for c in tables().values())
     new = by_rule[("massive_dividends", "enum_dividend_type")]
     assert (new.status, new.value, new.severity) == ("warn", 1.0, "warning")
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].status == "pass"

@@ -7,7 +7,6 @@ price bars is not included yet: no bar source is loaded.
 
 from datetime import datetime, timedelta
 from decimal import Decimal
-from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
@@ -16,6 +15,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
 from quantflux_research.calendar import EXCHANGE
 from quantflux_research.fred import latest_series, read_series
+from quantflux_research.project import project
 
 
 class Component(BaseModel):
@@ -61,7 +61,7 @@ class RegimeResult(BaseModel):
 
 
 def load_rule() -> RegimeRule:
-    text = files("quantflux_research").joinpath("semantic/regime.yaml").read_text()
+    text = (project().root / "semantic/regime.yaml").read_text()
     return RegimeRule.model_validate(yaml.safe_load(text))
 
 

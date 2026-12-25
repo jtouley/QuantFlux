@@ -7,11 +7,18 @@ Ported from health-data-registry's test_landing.py. Synthetic pages only.
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
+from covenant.lake import ingest as shared
+from covenant.lake.checkpoint import TimeUp
+from covenant.lake.fetch import FetchRefused
+from covenant.lake.ingest import Refused, with_retries
+from covenant.lake.store import Load, RawObjectCorrupt, newest_per_period
+from covenant.project import Crawl
 from ingest_fixtures import (
     SEC_ENV,
     answer,
@@ -22,11 +29,10 @@ from ingest_fixtures import (
     split_pages,
 )
 
-from quantflux_research import dbt_raw, fred, ingest, landing, vendor_json
-from quantflux_research.checkpoint import TimeUp
-from quantflux_research.fetch import FetchRefused
+from quantflux_research import fred, ingest, vendor_json
+from quantflux_research.project import context, project
 from quantflux_research.registry import load_catalog
-from quantflux_research.store import RawObjectCorrupt, latest_snapshot
+from quantflux_research.store import latest_snapshot
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +57,7 @@ def failing_at(pages: dict[str, bytes], cursor: str, seen: list[str]) -> httpx.C
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def pages_of(entry: vendor_json.JsonFile) -> list[tuple[str, str]]:
+def pages_of(entry: Load) -> list[tuple[str, str]]:
     return [(str(page.source_url), page.raw_sha256) for page in entry.pages]
 
 
@@ -101,7 +107,7 @@ def test_a_paged_fetch_interrupted_at_page_3_goes_on_from_disk(tmp_path: Path) -
     assert resumed.records == whole.records == 4
     # The resumed load lists every page it used, the two read from disk too.
     assert landing_docs(lake, source)[-1]["got"] == 4
-    assert vendor_json.newest_per_period(lake, source.id) == [resumed]
+    assert newest_per_period(lake, source.id) == [resumed]
 
 
 def test_a_stale_checkpoint_starts_the_list_again(tmp_path: Path) -> None:
@@ -126,7 +132,7 @@ def test_a_page_3_that_is_not_json_is_kept_and_named_with_no_manifest(
 ) -> None:
     source = load_catalog()["massive-splits"]
     pages = split_pages(4, bad={3: b"<html>busy</html>"})
-    with pytest.raises(ingest.Refused, match="not JSON"):
+    with pytest.raises(Refused, match="not JSON"):
         splits(tmp_path, respond(pages))
     (doc,) = landing_docs(tmp_path, source)
     assert (doc["got"], doc["fetched_all"], doc["manifest"]) == (3, False, None)
@@ -143,22 +149,19 @@ def test_a_page_3_that_is_not_json_is_kept_and_named_with_no_manifest(
 def test_a_refused_load_is_never_read_by_a_build_or_a_reader(tmp_path: Path) -> None:
     catalog = load_catalog()
     good = splits(tmp_path, respond(split_pages(2)))
-    with pytest.raises(ingest.Refused):
+    with pytest.raises(Refused):
         splits(tmp_path, respond(split_pages(4, bad={2: b"[]"})))
-    assert vendor_json.newest_per_period(tmp_path, "massive-splits") == [good]
-    assert dbt_raw.pin_inputs(tmp_path, ["massive-splits"]) == {
-        "massive-splits": [good]
-    }
+    assert newest_per_period(tmp_path, "massive-splits") == [good]
 
     wrong_cik = respond({"/api/xbrl/": b'{"cik": 456, "facts": {}}'})
-    with pytest.raises(ingest.Refused, match="wrong CIK"):
+    with pytest.raises(Refused, match="wrong CIK"):
         facts = catalog["sec-companyfacts"]
         ingest.load(tmp_path, facts, {"cik": "123"}, wrong_cik, env=SEC_ENV)
     assert latest_snapshot(tmp_path) is None
     assert latest_snapshot(tmp_path, cik="0000000123") is None
 
     env = {"QUANTFLUX_FRED_API_KEY": "0" * 32}
-    with pytest.raises(ingest.Refused):
+    with pytest.raises(Refused):
         vix = catalog["fred-vixcls"]
         ingest.load(tmp_path, vix, {}, respond({"/fred/": b"{}"}), env=env)
     assert fred.latest_series(tmp_path, "fred-vixcls", datetime.now(UTC)) is None
@@ -182,7 +185,7 @@ def refused_daily(lake: Path) -> tuple[str, bytes]:
     """A daily file the check refuses, and the name of its load."""
     source = load_catalog()["massive-stocks-daily"]
     body = b'{"adjusted": true, "results": [{"T": "SYNA"}]}'
-    with pytest.raises(ingest.Refused):
+    with pytest.raises(Refused):
         scope = {"period": "2026-03-02"}
         ingest.load(lake, source, scope, respond({"/v2/": body}), env={})
     (path,) = (lake / "landing" / source.id).glob("*.json")
@@ -207,7 +210,7 @@ def test_a_reparse_reads_the_saved_bytes_with_no_network(
     assert entry.retrieved_at == datetime.fromisoformat(fetched["retrieved_at"])
     assert doc["manifest"] == entry.dataset_version and doc["problem"] is None
     assert "adjusted" in doc["was_refused_for"]
-    assert vendor_json.newest_per_period(tmp_path, source.id) == [entry]
+    assert newest_per_period(tmp_path, source.id) == [entry]
     with pytest.raises(ValueError, match="already accepted"):
         ingest.reparse(tmp_path, source, name)
 
@@ -218,7 +221,7 @@ def test_a_reparse_refuses_what_it_cannot_stand_behind(tmp_path: Path) -> None:
         ingest.reparse(tmp_path, source, "20260101T000000.000000Z-1")
     with pytest.raises(ValueError, match="no landed load"):
         ingest.reparse(tmp_path, source, "../../x")
-    with pytest.raises(ingest.Refused):
+    with pytest.raises(Refused):
         splits(tmp_path, respond(split_pages(4, bad={3: b"<html>"})))
     (path,) = (tmp_path / "landing" / source.id).glob("*.json")
     with pytest.raises(ValueError, match="did not fetch everything"):
@@ -237,30 +240,30 @@ def test_a_reparse_refuses_what_it_cannot_stand_behind(tmp_path: Path) -> None:
 
 
 def test_the_packaged_settings_load_and_bound_the_waits() -> None:
-    crawling = landing.ingestion().crawl
+    crawling = project().config.ingest.crawl
     assert crawling.resume_within_s > max(crawling.retry_waits_s)
     held = crawling.model_dump()
     for waits in ([10], [7200], [300, 300, 300, 300]):
         with pytest.raises(ValueError):
-            landing.Crawling.model_validate(held | {"retry_waits_s": waits})
+            Crawl.model_validate(held | {"retry_waits_s": waits})
     with pytest.raises(ValueError):
-        landing.Crawling.model_validate(held | {"state_datasets": {}})
+        Crawl.model_validate(held | {"state_datasets": {}})
 
 
 def test_a_failed_request_is_tried_again_after_each_wait_then_given_up(
     tmp_path: Path,
 ) -> None:
-    crawling = landing.ingestion().crawl
+    crawling = project().config.ingest.crawl
     slept: list[float] = []
     seen: list[str] = []
     client = failing_at(split_pages(3), "p2", seen)
     with pytest.raises(FetchRefused):
-        ingest.with_retries(crawling, lambda: splits(tmp_path, client), slept.append)
+        with_retries(crawling, lambda: splits(tmp_path, client), slept.append)
     assert slept == crawling.retry_waits_s
     # Page 1 was asked for once; only the failed page was asked for again.
     assert [url.count("cursor") for url in seen] == [0, 1, 1, 1]
     with pytest.raises(FetchRefused, match="404"):
-        ingest.with_retries(
+        with_retries(
             crawling, lambda: splits(tmp_path / "b", respond({})), slept.append
         )
     assert len(slept) == len(crawling.retry_waits_s)  # a 404 is not tried again
@@ -268,10 +271,14 @@ def test_a_failed_request_is_tried_again_after_each_wait_then_given_up(
 
 def test_a_spent_run_stops_cleanly_and_the_next_goes_on(tmp_path: Path) -> None:
     source = load_catalog()["massive-splits"]
-    spent = landing.ingestion().crawl.model_copy(update={"time_limit_s": 0.000001})
+    spent = project().config.ingest.crawl.model_copy(update={"time_limit_s": 0.000001})
     first: list[httpx.Request] = []
+    given = context(source, tmp_path, {})
+    given = replace(given, ingest=given.ingest.model_copy(update={"crawl": spent}))
     with pytest.raises(TimeUp):
-        splits(tmp_path, respond(split_pages(2), first), crawling=spent, started=-1e9)
+        shared.load(
+            given, {"period": "snapshot"}, respond(split_pages(2), first), started=-1e9
+        )
     assert first == [] and manifests(tmp_path, source) == []
     assert landing_docs(tmp_path, source)[0]["problem"].startswith("interrupted")
     assert splits(tmp_path, respond(split_pages(2))).records == 2

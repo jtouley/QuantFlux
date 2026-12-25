@@ -40,11 +40,9 @@ jobs:
         with:
           persist-credentials: false
       - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: jtouley/covenant/.github/actions/setup@aed35d29b00d189c147a4fabcca61c86ea690e98
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
+          sync: --no-dev --extra backup
       - id: pull
         if: steps.ready.outputs.yes
         run: uv run --no-sync quantflux-backup pull quantflux-lake-massive
@@ -89,11 +87,9 @@ jobs:
         with:
           persist-credentials: false
       - if: steps.ready.outputs.yes
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: jtouley/covenant/.github/actions/setup@aed35d29b00d189c147a4fabcca61c86ea690e98
         with:
-          python-version: '3.12'
-      - if: steps.ready.outputs.yes
-        run: uv sync --locked --no-editable --no-dev --extra backup
+          sync: --no-dev --extra backup
       - id: pull
         if: steps.ready.outputs.yes
         run: uv run --no-sync quantflux-backup pull quantflux-lake-sec

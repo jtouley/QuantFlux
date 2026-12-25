@@ -38,10 +38,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from covenant.lake.store import publish
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from quantflux_research.features import FEATURES, Bar, Bars, FeatureContext
-from quantflux_research.store import lake_root, publish
+from quantflux_research.project import lake_root
 
 TRADING_DAYS = 252
 BLOCK_DAYS = 21
@@ -894,7 +895,7 @@ def load_bars(lake: Path, symbols: set[str]) -> Bars:
     That mart's contract must give symbol, day, an adjusted close and the
     day's half-spread in basis points.
     """
-    from quantflux_research.build import latest_build
+    from covenant.build.run import latest_build
 
     found = latest_build(lake)
     if found is None:

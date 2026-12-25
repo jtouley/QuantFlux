@@ -1,8 +1,0 @@
-# How quantflux-ingest saves its place and goes on (landing.py, checkpoint.py).
-crawl:
-  time_limit_s: 18000       # stop cleanly, and go on from the checkpoint next run
-  retry_waits_s: [300, 900] # a failed request: try the same load again after each wait
-  resume_within_s: 3600     # an older checkpoint is stale: the load starts again
-# A load with fewer than this share of the rows the accepted copy of the same period holds is refused: a publisher's
-# list grows, so half of it missing is a cut answer. `--reparse <source> <load> --accept-drop WHY` takes it anyway.
-row_drop_refuse_fraction: 0.5

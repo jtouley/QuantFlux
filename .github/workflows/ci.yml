@@ -1,21 +1,50 @@
 name: CI
 on:
   push:
+    branches: [main, dev]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
-    name: CI result
+  # Every commit hook on every file. `covenant lint` among them checks the code, the contracts, the generated files and
+  # the contract versions.
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # the complexity gate compares with the merge base
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+          fetch-depth: 0 # a change is compared with its merge base
+      # uv, Python and every engine and tool, at the versions all repositories on covenant run.
+      - uses: jtouley/covenant/.github/actions/setup@aed35d29b00d189c147a4fabcca61c86ea690e98
+      - uses: jtouley/covenant/.github/actions/lint@aed35d29b00d189c147a4fabcca61c86ea690e98
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
-      - run: make check
+          persist-credentials: false
+          fetch-depth: 0 # a build records the commit it ran
+      - uses: jtouley/covenant/.github/actions/setup@aed35d29b00d189c147a4fabcca61c86ea690e98
+      - run: make test
+
+  # The one check to require on GitHub: it passes only when the others did.
+  result:
+    name: CI result
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false
