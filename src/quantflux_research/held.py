@@ -39,6 +39,7 @@ class Facts:
 class _Held:
     value: float
     close: float
+    day: date  # of that close
 
 
 class _Book:
@@ -60,7 +61,22 @@ class _Book:
             bar = self.bars.on(symbol, day)
             if bar is not None:
                 item.value *= bar.close / item.close
-                item.close = bar.close
+                item.close, item.day = bar.close, bar.day
+
+    def leave(self, day: date) -> set[str]:
+        """Sell at its last close what has no known return any more, and name it.
+
+        A ticker that passes to another company, or a stock that stopped trading:
+        the backtester ends such a position in the same way.
+        """
+        gone = set()
+        for symbol in self.held:
+            last = self.bars.series_end(symbol, self.held[symbol].day)
+            if last is None or last < day:
+                gone.add(symbol)
+        for symbol in gone:
+            self.cash += self.held.pop(symbol).value * (1 - self._rate)
+        return gone
 
     def sell(self, symbol: str, day: date, at: float = 1.0) -> None:
         """Sell the whole position, at a share of the day's close."""
@@ -74,7 +90,7 @@ class _Book:
         amount = min(amount, self.cash)
         if bar is not None and symbol not in self.held and amount > 1e-9:
             self.cash -= amount
-            self.held[symbol] = _Held(amount / (1 + self._rate), bar.close)
+            self.held[symbol] = _Held(amount / (1 + self._rate), bar.close, day)
 
 
 def _trade(book: _Book, day: date, wanted: Mapping[str, float], locked: bool) -> None:
@@ -104,6 +120,8 @@ def held_returns(
         opened = book.worth
         if before in decision_days:
             wanted = decide(before)
+        for symbol in book.leave(day):  # the new holder of a ticker is not the pick
+            wanted.pop(symbol, None)
         book.mark(day)
         for symbol, at in facts.stopped.get(day, {}).items():
             book.sell(symbol, day, at)

@@ -190,7 +190,9 @@ def _joined(bars: Bars, evidence: Evidence, raw: Raw) -> Bars:
     """The bars of a renamed stock go on under its first name.
 
     An index starts afresh under a new ticker, so its level is carried over by the
-    traded closes on either side of the change, which moves no price by itself.
+    traded closes on either side of the change, which moves no price by itself. The
+    bars up to the next break belong to the old series from then on: the stock is the
+    same one, so its history and its returns go on.
     """
     series = {name: bars.upto(name, date.max) for name in bars.symbols()}
     first = _first_names(evidence)
@@ -206,7 +208,14 @@ def _joined(bars: Bars, evidence: Evidence, raw: Raw) -> Bars:
         old, now = before[-1], after[0]
         level = old.close / raw[old.day, change.from_instrument]
         scale = level * raw[now.day, new] / now.close
-        series[name] = before + [replace(b, close=b.close * scale) for b in after]
+        series[name] = before + [
+            replace(
+                bar,
+                close=bar.close * scale,
+                series=old.series if bar.series == now.series else bar.series,
+            )
+            for bar in after
+        ]
     return Bars(series)
 
 
