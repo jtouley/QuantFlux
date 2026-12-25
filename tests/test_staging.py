@@ -154,14 +154,13 @@ def _problems(contract: Table, tolerated: bool = False) -> list[tuple]:
 
 
 def test_each_unreadable_value_is_listed_with_its_reason_and_file() -> None:
-    needed = (
-        "a value is always expected here, and the publisher sent none that can be read"
-    )
+    needed = "a value is always expected here, and the publisher sent none"
+    number = f"{needed} that is a number"
     whole = "the publisher sent something here that isn't a whole number"
     assert _problems(_contract()) == [
         ("id", needed, "", "sha", "p1"),
-        ("price", needed, "", "sha", "p1"),
-        ("price", needed, "ten", "sha", "p1"),
+        ("price", number, "", "sha", "p1"),
+        ("price", number, "ten", "sha", "p1"),
         ("trades", whole, "1.5", "sha", "p1"),
     ]
 
@@ -210,6 +209,7 @@ def test_one_unreadable_price_holds_the_build_and_is_named(tmp_path: Path) -> No
         build(tmp_path, NOW)
     message = str(held.value)
     assert "massive_daily_bars.values_are_read" in message
-    assert "close: 1 value(s), such as 'n/a', first in 2026-04-06" in message
+    # Massive's terms: private. A log may be public, so it holds no value of theirs.
+    assert "close: 1 value(s), first in 2026-04-06" in message and "n/a" not in message
     found = latest_build(tmp_path)
     assert found is not None and found[0].build_id == first.build_id

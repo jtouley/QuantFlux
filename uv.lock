@@ -4,6 +4,22 @@ requires-python = "==3.13.*"
 
 [manifest]
 excludes = ["dbt-core-experimental-parser"]
+build-constraints = [
+    { name = "certifi", specifier = "==2026.11.20" },
+    { name = "charset-normalizer", specifier = "==3.5.3" },
+    { name = "hatchling", specifier = "==1.33.0" },
+    { name = "idna", specifier = "==3.22" },
+    { name = "packaging", specifier = "==26.4" },
+    { name = "pathspec", specifier = "==1.1.1" },
+    { name = "pluggy", specifier = "==1.7.0" },
+    { name = "requests", specifier = "==2.34.2" },
+    { name = "semver", specifier = "==3.2.2" },
+    { name = "setuptools", specifier = "==84.2.1" },
+    { name = "tomlkit", specifier = "==0.15.3" },
+    { name = "trove-classifiers", specifier = "==2026.9.21.13" },
+    { name = "urllib3", specifier = "==2.8.1" },
+    { name = "wheel", specifier = "==0.48.0" },
+]
 
 [[package]]
 name = "actionlint-py"
@@ -948,7 +964,7 @@ wheels = [
 [[package]]
 name = "odcs-covenant"
 version = "0.1.0"
-source = { git = "https://github.com/jtouley/covenant#57f18eb7d3ddbd7963ef70b586b32a1cac54a3bc" }
+source = { git = "https://github.com/jtouley/covenant#b7163da81c3453ab32aa1ba1e50ea66c64287d3d" }
 dependencies = [
     { name = "dbt-core" },
     { name = "dbt-duckdb" },
@@ -976,6 +992,7 @@ dev = [
     { name = "zizmor" },
 ]
 huggingface = [
+    { name = "httpx2" },
     { name = "huggingface-hub" },
 ]
 

@@ -4,7 +4,7 @@ select
   NULLIF(trim("accession_number"), '') AS "accession_number",
   TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("nonderiv_trans_sk"), ''), '[-+]?[0-9]{1,30}([.]0*)?') THEN NULLIF(trim("nonderiv_trans_sk"), '') END AS BIGINT) AS "nonderiv_trans_sk",
   NULLIF(trim("security_title"), '') AS "security_title",
-  CAST(try_strptime(NULLIF(trim("trans_date"), ''), '%d-%b-%Y') AS DATE) AS "trans_date",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("trans_date"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1000 AND 9999 AND NULLIF(trim("trans_date"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("trans_date"), ''), '%d-%b-%Y') AS DATE) END AS "trans_date",
   NULLIF(trim("trans_form_type"), '') AS "trans_form_type",
   NULLIF(trim("trans_code"), '') AS "trans_code",
   CASE WHEN regexp_full_match(NULLIF(trim("trans_shares"), ''), '[0-9]{1,12}([.][0-9]{1,6})?') THEN CAST(TRY_CAST(NULLIF(trim("trans_shares"), '') AS DECIMAL(18, 6)) AS DECIMAL(38, 6)) ELSE TRY_CAST(CASE WHEN regexp_full_match(NULLIF(trim("trans_shares"), ''), '[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?') THEN NULLIF(trim("trans_shares"), '') END AS DECIMAL(38, 6)) END AS "trans_shares",

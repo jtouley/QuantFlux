@@ -77,7 +77,11 @@ def test_the_lake_goes_to_its_datasets_and_comes_back(
     said = capsys.readouterr().out
     # Alpaca's bytes are listed under no dataset, so they stay here and it says so.
     assert "quantflux-lake-massive: push 2" in said and "alpaca-stocks-daily" in said
-    assert list(hub.held) == ["owner/quantflux-lake-massive"]
+    # Every dataset is made, so that a pull finds it, and holds nothing of the others.
+    assert set(hub.held) == {f"owner/{name}" for name in HELD}
+    assert {name for name, files in hub.held.items() if files} == {
+        "owner/quantflux-lake-massive"
+    }
     assert b"two" not in hub.held["owner/quantflux-lake-massive"].values()
     run(tmp_path / "new", "pull", "quantflux-lake-massive")
     assert [p.read_bytes() for p in (tmp_path / "new" / "raw").iterdir()] == [b"one"]

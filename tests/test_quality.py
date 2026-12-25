@@ -582,7 +582,7 @@ def test_an_ordinary_tuesday_is_missed_and_a_holiday_is_not(tmp_path: Path) -> N
     assert tuesday in DAYS
     other = tmp_path / "other"
     price_lake(other, [day for day in DAYS if day != tuesday])
-    with pytest.raises(BuildFailed, match="no_missing_trading_days.*: 1, needs"):
+    with pytest.raises(BuildFailed, match="no_missing_trading_days.* 1 breaks this"):
         build(other, NOW)
     assert latest_build(other) is None
 
@@ -606,8 +606,8 @@ def test_warnings_are_recorded_and_passed_on(tmp_path: Path) -> None:
     assert (new.status, new.value, new.severity) == ("warn", 1.0, "warning")
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].status == "pass"
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].value == 0.0
-    # A source nobody has fetched holds nothing back.
-    assert by_rule[("sec_13f_infotable", "has_rows")].status == "pass"
+    # A source nobody has fetched holds nothing back, and its rules judged nothing.
+    assert by_rule[("sec_13f_infotable", "has_rows")].status == "no_data"
     upstream = {c.id for c in upstream_contracts("fct_daily_bars")}
     assert "massive_dividends" in upstream and "sec_13f_infotable" not in upstream
     warned = manifest.quality_for(upstream)

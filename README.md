@@ -147,8 +147,8 @@ with `uv sync --locked --extra backup` and set `HF_TOKEN`.
 
 - Each run first asks Hugging Face whether the dataset is private. A public one
   is refused and a missing one is created private.
-- Raw bytes go before the manifests that name them. Pull overwrites nothing, and a
-  build checks each raw file's hash wherever it came from.
+- Each raw file is hashed before it goes and after it comes, and goes before the
+  manifest that names it. A file set aside on one machine is set aside on all.
 - `quantflux-lake-records` keeps what cannot be fetched again: trials, looks,
   sealed scores and the serving log. The order ledger is never sent.
 
@@ -164,6 +164,9 @@ in the repository.
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 - **The stress index behind `get_regime`, every day:** fetch it, check it against its
   contract and push. Needs `HF_TOKEN`.
+
+Run `quantflux-backup push` once before the first of them. It makes the datasets, and a
+pull of one that is not there is refused.
 
 A job without its secrets says so and still ends green, so look at its log once after
 setting it up. This repository is public, so the
@@ -273,12 +276,12 @@ between the raw zip and an answer is hand-written SQL:
   test passes.
 - A build is named by the hash of everything it read (raw files, contracts, dbt
   project, code and engine versions), so the same inputs give the same id and are
-  reused. `--rebuild` builds them again and proves the tables come out the same.
+  reused. `--rebuild` builds them twice and proves the tables come out the same.
 - Every move of LATEST is a line in `lake/builds/serving_log.jsonl`. Rows
   are matched by their contract's key, so new days never hide old rows: LATEST
   stays where it is when more than 1% of the rows a mart had are gone, or hold
-  other values with no contract change to explain them, until you accept it with
-  `--accept-shrink --reason`. A build that was rolled back is not served again by
+  other values with no contract change to explain them, until you accept that build with
+  `--accept-shrink <id> --reason`. A build that was rolled back is not served again by
   the next run, and two builds of one lake never run together. `--rollback <id> --reason` serves an earlier
   build that passed, and `--diff [a] [b]` shows the contracts, inputs, row counts
   and columns that changed. A failed build leaves `failure.json`.

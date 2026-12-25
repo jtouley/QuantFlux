@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - if: steps.ready.outputs.yes
-        uses: jtouley/covenant/.github/actions/setup@57f18eb7d3ddbd7963ef70b586b32a1cac54a3bc
+        uses: jtouley/covenant/.github/actions/setup@b7163da81c3453ab32aa1ba1e50ea66c64287d3d
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -91,7 +91,7 @@ jobs:
         with:
           persist-credentials: false
       - if: steps.ready.outputs.yes
-        uses: jtouley/covenant/.github/actions/setup@57f18eb7d3ddbd7963ef70b586b32a1cac54a3bc
+        uses: jtouley/covenant/.github/actions/setup@b7163da81c3453ab32aa1ba1e50ea66c64287d3d
         with:
           sync: --no-dev --extra backup
       - id: pull
@@ -130,7 +130,7 @@ jobs:
         with:
           persist-credentials: false
       - if: steps.ready.outputs.yes
-        uses: jtouley/covenant/.github/actions/setup@57f18eb7d3ddbd7963ef70b586b32a1cac54a3bc
+        uses: jtouley/covenant/.github/actions/setup@b7163da81c3453ab32aa1ba1e50ea66c64287d3d
         with:
           sync: --no-dev --extra backup
       - id: pull

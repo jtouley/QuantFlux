@@ -48,8 +48,9 @@ are in `covenant.yaml`.
 
 ## Data rules
 
-- Ingestion saves first and checks after. Only covenant's `ingest.load`,
-  `ingest.load_file` and `ingest.reparse` accept a load, by writing its manifest.
+- Ingestion saves first and checks after. Only covenant's `ingest.load` and
+  `ingest.reparse` accept a load, by writing its manifest. No file is loaded by hand:
+  its provenance would name a publisher who did not send it (`ingest.by_hand: refuse`).
   A source's settings live in its catalog entry's `source:` block; a new adapter is
   a registered `AdapterType`, never a branch on the adapter's name.
 - Every table's shape lives in its ODCS contract under `contracts/`. Never edit

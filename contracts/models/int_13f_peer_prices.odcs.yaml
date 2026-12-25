@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_peer_prices
 name: '13F price per share as filed, in the unit the form asked for'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Give each security and quarter a first price to judge each filing's unit by.
@@ -12,7 +12,8 @@ customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_13f_holdings}
 - {property: filter, value: filed_price IS NOT NULL AND filing_date <= period_of_report + 47}
-- {property: grain, value: [cusip, period_of_report]}
+# managers is one number per security and quarter, so it splits no row.
+- {property: grain, value: [cusip, period_of_report, managers]}
 schema:
 - name: int_13f_peer_prices
   physicalName: int_13f_peer_prices
@@ -27,11 +28,11 @@ schema:
     logicalType: integer
     required: true
     description: How many managers reported the security.
-    customProperties: [{property: expression, value: count(DISTINCT filer_cik)}]
+    customProperties: [{property: from, value: int_13f_peer_counts.managers}]
   - name: peer_price
     physicalType: DOUBLE
     logicalType: number
     description: The median dollars per share, each line read in the unit the form asked for. Empty under 5 managers.
     customProperties:
     - property: expression
-      value: CASE WHEN count(DISTINCT filer_cik) >= 5 THEN median(filed_price) END
+      value: CASE WHEN managers >= 5 THEN median(filed_price) END

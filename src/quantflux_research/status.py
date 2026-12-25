@@ -130,7 +130,7 @@ def source_status(lake: Path, source: Source, now: datetime) -> SourceStatus:
 
 def build_status(lake: Path) -> BuildStatus:
     found = latest_build(lake)
-    warned = [r for r in found[0].quality if r.status != "pass"] if found else []
+    warned = [r for r in found[0].quality if r.broken] if found else []
     return BuildStatus(
         build_id=found[0].build_id if found else None,
         built_at=found[0].built_at if found else None,

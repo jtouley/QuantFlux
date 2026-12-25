@@ -17,11 +17,13 @@ having count(*) > 1
 {% endtest %}
 
 {% test value_between(model, column_name, minimum=none, maximum=none) %}
-select {{ adapter.quote(column_name) }}
+{# dbt has quoted a name that needs it. #}
+{%- set column = column_name if column_name[0] == '"' else adapter.quote(column_name) -%}
+select {{ column }}
 from {{ model }}
 where false
-  {% if minimum is not none %} or {{ adapter.quote(column_name) }} < {{ minimum }}{% endif %}
-  {% if maximum is not none %} or {{ adapter.quote(column_name) }} > {{ maximum }}{% endif %}
+  {% if minimum is not none %} or {{ column }} < {{ minimum }}{% endif %}
+  {% if maximum is not none %} or {{ column }} > {{ maximum }}{% endif %}
 {% endtest %}
 
 {#

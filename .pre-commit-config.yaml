@@ -1,6 +1,4 @@
 # Install once: uv run pre-commit install. `make check`, and so CI, runs every hook on every file.
-# Copied unchanged by `covenant skills`, so they stay byte for byte.
-exclude: ^\.claude/skills/
 repos:
   # This repository is public. A key, a data file or a private config that reaches it stays in its history.
   # Ported from health-data-registry and coffee-data-tracker.
@@ -20,10 +18,15 @@ repos:
       - id: check-symlinks
       - id: check-executables-have-shebangs
       - id: check-shebang-scripts-are-executable
+        # Copied by `covenant skills`, so byte for byte. Every other hook reads them too.
+        exclude: &copied ^\.claude/skills/(odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
       - id: mixed-line-ending
         args: [--fix=lf]
+        exclude: *copied
       - id: end-of-file-fixer
+        exclude: *copied
       - id: trailing-whitespace
+        exclude: *copied
   - repo: local
     hooks:
       - id: forbid-private-files

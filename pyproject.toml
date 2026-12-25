@@ -127,6 +127,24 @@ required-version = ">=0.11.32"
 # dbt-core pulls in this compiled preview parser; dbt never uses it unless asked to, and it is one more binary to trust.
 # As in health-data-registry.
 exclude-dependencies = ["dbt-core-experimental-parser"]
+# What builds covenant and actionlint-py, which come without a wheel: uv.lock would leave it at the
+# newest of the day. Take these from covenant's own pyproject.toml when it changes them.
+build-constraint-dependencies = [
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "hatchling==1.33.0",
+    "idna==3.22",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "requests==2.34.2",
+    "semver==3.2.2",
+    "setuptools==84.2.1",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+    "urllib3==2.8.1",
+    "wheel==0.48.0",
+]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "README.md" },

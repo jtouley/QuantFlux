@@ -1,0 +1,25 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_dollar_managers
+name: 'Managers whose 13F lines give a security a price in dollars'
+version: 1.0.0
+status: active
+description:
+  purpose: Name each manager once for a security and quarter, so that int_13f_dollar_counts can count them.
+  usage: Read through int_13f_dollar_counts.
+  limitations: Only filings made within 47 days of the quarter's end count, as in int_13f_dollar_prices.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_dollar_holdings}
+- {property: filter, value: dollar_price IS NOT NULL AND filing_date <= period_of_report + 47}
+- {property: grain, value: [cusip, period_of_report, filer_cik]}
+schema:
+- name: int_13f_dollar_managers
+  physicalName: int_13f_dollar_managers
+  physicalType: table
+  description: Each manager with a price for a security at a quarter end, once.
+  dataGranularityDescription: One row per CUSIP, quarter end and manager.
+  properties:
+  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
+  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
+  - {name: filer_cik, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 3, description: The filing manager's CIK.}

@@ -5,8 +5,8 @@
   model it stands for. `condition` is true when that number, named `value`, meets the contract's
   bound. The test returns a row when it does not.
 
-  A missing number (NULL) raises an error, so dbt records a check that could not run, never a
-  pass and never bad data. With `nothing_to_judge` (a value rule, whose NULL means the column
+  A missing number (NULL, no row at all, or NaN, which a share of no rows is) raises an error, so
+  dbt records a check that could not run, never a pass and never bad data. With `nothing_to_judge` (a value rule, whose NULL means the column
   holds no value) the error starts "Not evaluated", which covenant reports apart. Both hold the
   build, whatever the rule's severity.
 #}
@@ -16,9 +16,9 @@
   {%- set found.sql = found.sql | replace(placeholder, ref(name) | string) -%}
 {%- endfor -%}
 select value
-from ({{ found.sql }}) as measured(value)
+from (select ({{ found.sql }})) as measured(value)
 where case
-    when value is null then error(
+    when value is null or not isfinite(value) then error(
         {%- if nothing_to_judge %}'Not evaluated: no row has a value in this column, so there was nothing to check.'
         {%- else %}'The check returned no number, so it could not be judged.'{% endif -%}
     )

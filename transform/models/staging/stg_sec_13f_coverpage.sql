@@ -2,7 +2,7 @@
 -- Types each field the contract reads; no row is dropped or deduplicated.
 select
   NULLIF(trim("accession_number"), '') AS "accession_number",
-  CAST(try_strptime(NULLIF(trim("reportcalendarorquarter"), ''), '%d-%b-%Y') AS DATE) AS "reportcalendarorquarter",
+  CASE WHEN year(CAST(try_strptime(NULLIF(trim("reportcalendarorquarter"), ''), '%d-%b-%Y') AS DATE)) BETWEEN 1000 AND 9999 AND NULLIF(trim("reportcalendarorquarter"), '') NOT ILIKE 'epoch' THEN CAST(try_strptime(NULLIF(trim("reportcalendarorquarter"), ''), '%d-%b-%Y') AS DATE) END AS "reportcalendarorquarter",
   CASE WHEN NULLIF(trim("isamendment"), '') IN ('Y') THEN true WHEN NULLIF(trim("isamendment"), '') IN ('N') THEN false END AS "isamendment",
   NULLIF(trim("amendmenttype"), '') AS "amendmenttype",
   NULLIF(trim("filingmanager_name"), '') AS "filingmanager_name",

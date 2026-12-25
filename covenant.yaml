@@ -44,8 +44,12 @@ ingest:
   # A load with fewer than this share of the rows the accepted copy of the same period holds is refused: a publisher's
   # list grows, so half of it missing is a cut answer. `--reparse <source> <load> --accept-drop WHY` takes it anyway.
   row_drop_refuse_fraction: 0.5
+  # Every result names the publisher's address its data came from (CLAUDE.md, rule 3), so nobody loads a file by hand.
+  by_hand: refuse
 
 build:
+  # Refuses a calendar seed that differs from calendars/ too, so `covenant build` leaves building to it.
+  command: quantflux-build
   # A mart that loses more than this share of the rows it had waits for the owner.
   shrink_limit: 0.01
   # A 13F mart of 116 million lines took over 12 GB without this and was killed; with it the build spills to disk.

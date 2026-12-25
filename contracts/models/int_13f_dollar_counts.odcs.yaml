@@ -1,0 +1,29 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_13f_dollar_counts
+name: 'How many managers give a security a price in dollars'
+version: 1.0.0
+status: active
+description:
+  purpose: Say whether enough managers hold a security for int_13f_dollar_prices to give it a price.
+  usage: Read through int_13f_dollar_prices.
+  limitations: 'A model of its own because of DuckDB 2.0.1: count(DISTINCT) and median in one GROUP BY over the 13F lines wrote more than 24 GB of temporary files and failed; apart, each needs next to none.'
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_13f_dollar_managers}
+- {property: grain, value: [cusip, period_of_report]}
+schema:
+- name: int_13f_dollar_counts
+  physicalName: int_13f_dollar_counts
+  physicalType: table
+  description: The number of managers with a price for a security at a quarter end.
+  dataGranularityDescription: One row per CUSIP and quarter end.
+  properties:
+  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
+  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
+  - name: managers
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: How many managers reported the security.
+    customProperties: [{property: expression, value: count(*)}]

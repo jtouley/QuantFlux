@@ -3,7 +3,7 @@
 Ported from health-data-registry's tests/test_contract_compatibility.py, without
 its owner-decision, hub and kept-history cases. Nothing lists a contract, a
 class or a rule by hand: the tests run over every contract in contracts/ and
-every class and rule in contracts/_change_classes.yaml.
+every class and rule of the change classes covenant ships.
 """
 
 import json
@@ -65,8 +65,14 @@ def _metadata_change(doc: dict[str, Any]) -> dict[str, Any]:
 
 def _schema_change(doc: dict[str, Any]) -> dict[str, Any]:
     new = json.loads(json.dumps(doc))
-    prop = new["schema"][0]["properties"][0]
-    prop["required"] = not prop.get("required", False)
+    added = {"name": "one_more", "physicalType": "VARCHAR", "logicalType": "string"}
+    new["schema"][0]["properties"].append(added)
+    return new
+
+
+def _breaking_change(doc: dict[str, Any]) -> dict[str, Any]:
+    new = json.loads(json.dumps(doc))
+    del new["schema"][0]["properties"][0]
     return new
 
 
@@ -74,19 +80,27 @@ def _schema_change(doc: dict[str, Any]) -> dict[str, Any]:
 def test_every_contract_change_needs_a_bump_of_its_class(path: Path) -> None:
     doc = _doc(path)
     old = str(doc["version"])
-    meta, schema = _metadata_change(doc), _schema_change(doc)
+    meta, schema, breaking = (
+        _metadata_change(doc),
+        _schema_change(doc),
+        _breaking_change(doc),
+    )
     assert classify(doc, meta, CONFIG).classes == {"metadata"}
     assert classify(doc, schema, CONFIG).classes == {CONFIG.default}
+    assert "breaking" in classify(doc, breaking, CONFIG).classes
 
     def found(new: dict[str, Any], level: str | None) -> list[str]:
         version = smallest_bump(old, level) if level else old
         return problems(classify(doc, {**new, "version": version}, CONFIG), CONFIG)
 
     assert f"bump it to {smallest_bump(old, 'patch')}" in found(meta, None)[0]
-    assert not found(meta, "patch")
-    assert "needs a patch bump" in found(meta, "minor")[0]
+    assert not found(meta, "patch") and not found(meta, "minor")
     assert f"set version to {smallest_bump(old, 'minor')}" in found(schema, "patch")[0]
     assert not found(schema, "minor") and not found(schema, "major")
+    # Before 1.0.0 a minor bump does for a major one.
+    enough = "minor" if old.startswith("0.") else "major"
+    assert f"set version to {smallest_bump(old, enough)}" in found(breaking, "patch")[0]
+    assert not found(breaking, enough)
     assert not found(doc, None)  # no change, no bump
 
 

@@ -24,6 +24,7 @@ def build(
     *,
     rebuild: bool = False,
     accept_shrink: str | None = None,
+    accept_id: str | None = None,
 ) -> BuildManifest:
     """Build (or reuse) the warehouse for the lake's current inputs and serve it."""
     if drift := sync_project(project(), write=False):
@@ -31,7 +32,14 @@ def build(
             "Generated models differ from the contracts; run quantflux-contracts: "
             + ", ".join(drift)
         )
-    return run.build(project(), lake, now, rebuild=rebuild, accept_shrink=accept_shrink)
+    return run.build(
+        project(),
+        lake,
+        now,
+        rebuild=rebuild,
+        accept_shrink=accept_shrink,
+        accept_id=accept_id,
+    )
 
 
 def _arguments() -> argparse.Namespace:
@@ -39,12 +47,12 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--rebuild",
         action="store_true",
-        help="build inputs that already passed again and check the result is the same",
+        help="build twice, and check that every table comes out the same",
     )
     parser.add_argument(
         "--accept-shrink",
-        action="store_true",
-        help="serve the build although a mart lost rows; needs --reason",
+        metavar="BUILD_ID",
+        help="serve this held build although a mart lost rows; needs --reason",
     )
     parser.add_argument("--rollback", metavar="BUILD_ID", help="serve an earlier build")
     parser.add_argument("--reason", help="why, for the serving log")
@@ -89,6 +97,7 @@ def main() -> None:
             lake,
             rebuild=args.rebuild,
             accept_shrink=args.reason if args.accept_shrink else None,
+            accept_id=args.accept_shrink,
         )
     except BuildHeld as exc:
         _print_diff(lake, exc.build_id)
