@@ -24,11 +24,13 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime
 
+from quantflux_exec import options
 from quantflux_exec.models import (
     EXCHANGE_TIME,
     Borrow,
     BrokerName,
     Frozen,
+    Leg,
     LossSale,
     OpenOrder,
     OptionContract,
@@ -61,6 +63,7 @@ class OrderRefused(BrokerError):
     """The order was not placed, and is known not to exist at the broker."""
 
 
+OptionEvent = Literal["expiry", "exercise", "assignment"]
 OrderStatus = Literal["open", "filled", "rejected", "cancelled"]
 
 
@@ -71,6 +74,10 @@ class Fill(Frozen):
     quantity: Decimal
     price: Decimal
     filled_at: AwareDatetime
+    # Set when no order made it. An option that expires, or is exercised by us or by
+    # whoever bought it, is closed at nothing, and the shares change hands at the
+    # strike. So cash, lots and what is held come out as they do at the broker.
+    event: OptionEvent | None = None
 
 
 class BrokerOrder(Frozen):
@@ -323,6 +330,14 @@ class _Holding:
         self.cost_basis = Decimal(0)
 
 
+def _opens_a_call(leg: Leg) -> bool:
+    return leg.option.right == "call" and leg.effect == "open"
+
+
+def _end_of(day: date) -> datetime:
+    return datetime.combine(day, options.LAST_TRADE, EXCHANGE_TIME)
+
+
 class SimBroker:
     """An in-memory broker for tests and rehearsal.
 
@@ -434,8 +449,121 @@ class SimBroker:
         """
         day = self.clock().astimezone(EXCHANGE_TIME).date()
         if day > self.day:
-            self.day = day
+            # As the day before ended, with its options still marked.
             self.day_start_equity = self._equity()
+            self.day = day
+            self._end_option_orders()
+            self._expire(day)
+            self._save()
+
+    def _end_option_orders(self) -> None:
+        """Orders for options last for the day, as at Alpaca."""
+        for order_id, order in list(self.open_orders.items()):
+            if options.is_option(order):
+                self._retire(order_id)
+
+    def _expire(self, today: date) -> None:
+        """Settle options whose last day has passed, at the last price of their stock.
+
+        As Alpaca (docs/options-expiration-0-dte-faq-1): a cent or more in the money is
+        exercised, or assigned when it was sold, if the account can carry the shares.
+        If not, the options are closed for what they are worth.
+        """
+        over: dict[tuple[date, str], list[str]] = {}
+        for key, item in self.holdings.items():
+            if item.option is not None and item.option.expiry < today:
+                over.setdefault((item.option.expiry, item.underlying), []).append(key)
+        for (day, name), keys in sorted(over.items()):
+            self._settle(name, day, keys)
+        self._fit_closing_orders()
+
+    def _settle(self, name: str, day: date, keys: list[str]) -> None:
+        """What becomes of the options on one stock that ended on one day."""
+        spot = self.market[name].price
+        worth = {
+            key: options.intrinsic(self.holdings[key].option, spot) for key in keys
+        }
+        into = {key: self._shares_into(key) for key in keys if worth[key] > 0}
+        stock = self.holdings.get(name)
+        shares = sum(into.values()) + (stock.quantity if stock else 0)
+        pays = sum(
+            size * self.holdings[key].option.strike for key, size in into.items()
+        )
+        carried = shares >= 0 and self.cash >= pays
+        # Shares come in before they go out, so that a pair never sells short.
+        for key in sorted(keys, key=lambda key: -into.get(key, Decimal(0))):
+            size = self.holdings[key].quantity
+            if key in into and carried:
+                kind = "assignment" if size < 0 else "exercise"
+                self._deliver(kind, key, abs(size), _end_of(day))
+            else:
+                self._happen("expiry", key, -size, worth[key], _end_of(day))
+
+    def _shares_into(self, key: str) -> Decimal:
+        """Shares that come in when a held option is exercised. Below zero they go."""
+        item = self.holdings[key]
+        sign = 1 if item.option.right == "call" else -1
+        return sign * item.quantity * options.OPTION_MULTIPLIER
+
+    def _deliver(
+        self, kind: OptionEvent, key: str, contracts: Decimal, at: datetime
+    ) -> None:
+        """Contracts are gone, and the shares change hands at the strike.
+
+        What the option cost or brought in goes into the shares: a loss on it alone
+        would be none.
+        """
+        item = self.holdings[key]
+        part, option = contracts / abs(item.quantity), item.option
+        moved = self._shares_into(key) * part
+        premium = item.cost_basis / item.quantity / options.OPTION_MULTIPLIER
+        basis = options.share_basis(option, premium)
+        self._happen(kind, key, -item.quantity * part, Decimal(0), at, premium)
+        self._happen(kind, item.underlying, moved, option.strike, at, basis)
+
+    def _happen(
+        self,
+        kind: OptionEvent,
+        key: str,
+        quantity: Decimal,
+        price: Decimal,
+        at: datetime,
+        basis: Decimal | None = None,
+    ) -> None:
+        """A fill that no order made."""
+        name, option = options.read_key(key)
+        leg = Leg(
+            asset_class="stock" if option is None else "option",
+            side="buy" if quantity > 0 else "sell",
+            effect="close",
+            option=option,
+        )
+        trades = len(self.day_trades)
+        day = at.astimezone(EXCHANGE_TIME).date()
+        self._apply(name, leg, key, quantity, price, day, basis)
+        del self.day_trades[trades:]  # nobody traded
+        number = len(self.fills) + 1
+        self.fills.append(
+            Fill(
+                fill_id=f"sim-{self.run_id}-event-{number}",
+                broker_order_id=f"{kind}-{self.run_id}-{number}",
+                instrument=key,
+                quantity=quantity,
+                price=price,
+                filled_at=at,
+                event=kind,
+            )
+        )
+
+    def assign(self, key: str, contracts: Decimal) -> None:
+        """Whoever bought an option we sold exercises it early, as anybody can."""
+        self._start_day()
+        held = self.holdings.get(key)
+        if held is None or held.quantity > -contracts:
+            raise ValueError("That many of this option were not sold")
+        self._deliver("assignment", key, contracts, self.clock())
+        self._fit_closing_orders()
+        self._save()
 
     def _equity(self) -> Decimal:
         return self.cash + sum(
@@ -483,10 +611,13 @@ class SimBroker:
         return None
 
     def refusal(self, order: Order) -> str | None:
-        return None
+        if any(leg.option is None for leg in order.legs):
+            return None
+        why = options.refusal(order)
+        return why and f"Not supported, as at Alpaca: {why}."
 
     def terms(self, order: Order) -> tuple[str, ...]:
-        return ()
+        return options.terms(order) if options.is_option(order) else ()
 
     def find(self, client_order_id: str) -> BrokerOrder | None:
         for order_id, record in self.records.items():
@@ -517,6 +648,7 @@ class SimBroker:
     def submit(self, order: Order, client_order_id: str, today: date) -> BrokerOrder:
         self._start_day()
         self._refuse_second_stop(order)
+        self._refuse_uncovered_call(order)
         self._next_id += 1
         order_id = f"sim-{self.run_id}-{self._next_id}"
         keys = {instrument_key(order.underlying, leg.option) for leg in order.legs}
@@ -541,6 +673,38 @@ class SimBroker:
             fills=fills,
             stop_order_id=stop_id,
         )
+
+    def _free_shares(self, name: str) -> Decimal:
+        """Shares of a stock that no sold call and no resting order has a claim on."""
+        stock = self.holdings.get(name)
+        free = stock.quantity if stock else Decimal(0)
+        for item in self.holdings.values():
+            call = item.option is not None and item.option.right == "call"
+            if call and item.underlying == name and item.quantity < 0:
+                free += item.quantity * options.OPTION_MULTIPLIER
+        return free - sum(
+            leg.ratio * resting.quantity * leg.multiplier
+            for resting in self.open_orders.values()
+            for leg in resting.legs
+            if resting.underlying == name
+            and leg.side == "sell"
+            and (leg.option is None or _opens_a_call(leg))
+        )
+
+    def _refuse_uncovered_call(self, order: Order) -> None:
+        """As Alpaca: a single call is sold on shares that nothing else has a claim on.
+
+        A call bought before does not cover it. The two are sold as one spread.
+        """
+        leg = order.legs[0]
+        sold = order.purpose == "entry" and leg.side == "sell" and len(order.legs) == 1
+        if not sold or leg.option is None or leg.option.right != "call":
+            return
+        free = self._free_shares(order.underlying)
+        if free < order.quantity * leg.multiplier:
+            raise OrderRefused(
+                "Refused: the shares that would cover this call are not free"
+            )
 
     def _refuse_second_stop(self, order: Order) -> None:
         """As Alpaca: shares that have a stop take no other. Move the one there is."""
@@ -730,10 +894,13 @@ class SimBroker:
         self.protective.discard(order_id)
         self._mark(order_id, "cancelled")
 
-    def _apply(self, underlying, leg, key, quantity, price, today) -> None:
-        """Add a fill to the book. Past flat, the rest opens at the fill price."""
-        value = leg.multiplier * price
-        self.cash -= quantity * value
+    def _apply(self, underlying, leg, key, quantity, price, today, basis=None) -> None:
+        """Add a fill to the book. Past flat, the rest opens at the fill price.
+
+        `basis` is the price it counts at for gain and loss, where that is another.
+        """
+        self.cash -= quantity * leg.multiplier * price
+        value = leg.multiplier * (price if basis is None else basis)
         holding = self.holdings.get(key)
         if holding is None:
             holding = _Holding(underlying, leg.asset_class, leg.option, today)

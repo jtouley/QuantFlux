@@ -21,6 +21,12 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
 | `reference/patchorderbyorderid-1` | A replacement is a new order with a new ID, which names the old one in `replaces`. A 200 does not mean it was made: "If the existing open order is filled before the replacing (new) order reaches the execution venue, the replacing (new) order is rejected." An order that is `accepted`, `pending_new`, `pending_cancel` or `pending_replace` cannot be replaced. |
 | `docs/margin-and-short-selling` | Selling short needs $2,000 of equity. What is easy to borrow costs nothing to borrow. |
 | `docs/htb-locates` | An account at 1x buying power cannot sell short. A stock can turn hard to borrow during the day, and then costs a fee each day. A lender can recall shares, and Alpaca can then close the short. |
+| `docs/options-trading` | Levels: 1 covered calls and cash-secured puts, 2 bought options, 3 spreads. Whole contracts, `day` or `gtc`. On paper the entries for expiry, exercise and assignment are "visible in the Activities endpoint only the next day", and balances and positions change at once. |
+| `docs/options-level-3-trading`, `reference/postorder` | `order_class: mleg`: 2 to 4 options, ratios in lowest terms, every sold leg covered in the same order, no share leg. A positive limit is a debit, a negative one a credit. |
+| `docs/options-expiration-0-dte-faq-1` | What Alpaca does on the last day: no opening orders from 3:15 PM, closing by itself from 3:30 PM, exercise from one cent in the money, no exercise that ends short the stock. |
+| `docs/non-trade-activities-for-option-events` | `OPEXP`, `OPEXC` and `OPASN` take contracts away, `OPTRD` moves the shares. One example's `price` is not its strike, so the price is taken from `net_amount`. |
+| `docs/historical-option-data`, `reference/optionsnapshots` | The free feed is `indicative`, and its "quotes are not actual OPRA quotes". `opra` needs a subscription. Bid, ask and delta by contract. |
+| `reference/get-option-contract-symbol_or_id` | `size` is what is delivered, `multiplier` what the premium counts for, `deliverables` what an adjusted contract delivers. |
 | `docs/idempotency` | "Locates are unavailable in paper trading", so what is hard to borrow cannot be shorted there. |
 | `reference/getaccount-1` | Balances and blocks. The day-trade count and the pattern-day-trader flag are gone. The example of a paper account is numbered `PALPACA_123`. |
 | `reference/getallopenpositions` | `qty_available`: shares no open order reserves. No opening date is given. |
@@ -80,6 +86,15 @@ All under `https://docs.alpaca.markets/us/`, unless a full address is given.
   closes it by hand. It would then open a position. The portfolio and `reconcile` warn,
   a new entry in that stock is refused, and once nothing is held `cancel_order` and the
   kill switch take it away.
+- **What becomes of an option is booked as fills.** It closes at nothing, and the shares
+  change hands at the strike. So cash, lots, losses and the ledger follow without a rule
+  of their own. Such a fill has no order, counts as no day trade, and is only followed
+  when the stock, the day, the count and the strike of both entries fit.
+- **An option is marked at the middle of its quote**, which nobody has to pay. The width
+  limit keeps the error small at entry; later it can be large.
+- **Options orders are for the day.** One that waits overnight would meet other quotes.
+- **A contract Alpaca does not show as one for 100 shares** is not opened. One that is
+  held stops entries, and can be flattened.
 - **Only a fill marked `sell_short` opens a short.** A plain sale from flat is a
   position nobody can explain, and stops entries until the owner has looked.
 - **A stop is moved by Alpaca's own replacement**, never by a cancel and a new order.
@@ -160,6 +175,17 @@ gate refuses the stop.
 - Whether Alpaca takes the follow-up stop the moment the entry reads `canceled`.
 - Whether Alpaca replaces the stop of an `oto` order at all, and what the old and the
   new one read as in between.
+- Whether each leg of an `mleg` fills under its own order ID (the adapter takes either),
+  and whether a part fill keeps the legs in step.
+- The signs of `qty` in `OPEXP`, `OPEXC`, `OPASN` and `OPTRD`, whether both entries of a
+  pair carry one ID, whether `net_amount` is filled in, and which day `date` names when an
+  option is assigned overnight. If any differs, the position waits for `accept-position`.
+- Whether a paper account ever assigns early, and closes options on their last day.
+- Whether every fill of an option names an order that the order list shows. One that
+  does not is kept out of the ledger, and the option is named as a difference.
+- How an option on a stock that split looks, in the contract list and in the positions.
+- How far the indicative quotes stand from the real ones.
+- Whether Alpaca takes a market order to close options while the market is closed.
 - For a short: the sign of `qty`, `qty_available`, `cost_basis` and
   `short_market_value` (the adapter believes only `side`), whether a paper fill is
   marked `sell_short`, and which of a split's two entries adds shares.

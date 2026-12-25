@@ -43,6 +43,7 @@ LIMITS = RiskLimits.model_validate(
             "max_premium_per_trade_pct": 2,
             "max_premium_total_pct": 10,
             "min_days_to_expiry": 7,
+            "max_spread_pct": 10,
         },
         "shorts": {"max_per_name_pct": 5, "max_gross_pct": 25},
         "margin": {
@@ -97,11 +98,17 @@ def key(option: OptionContract | None = None, underlying: str = "ACME") -> str:
     return instrument_key(underlying, option)
 
 
-def quote(price: str, delta: str | None = None, age: int = 60) -> Quote:
+def quote(
+    price: str, delta: str | None = None, age: int = 60, wide: str = "0.02"
+) -> Quote:
+    """A price, and for an option (it has a delta) a bid and an ask around it."""
+    middle, half = Decimal(price), Decimal(price) * Decimal(wide) / 2
+    around = {} if delta is None else {"bid": middle - half, "ask": middle + half}
     return Quote(
-        price=Decimal(price),
+        price=middle,
         as_of=NOW - timedelta(seconds=age),
         delta=None if delta is None else Decimal(delta),
+        **around,
     )
 
 

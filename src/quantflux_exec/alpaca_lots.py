@@ -17,7 +17,13 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from quantflux_exec.broker import Adjustment, Fill, timeline
-from quantflux_exec.models import EXCHANGE_TIME, LossSale
+from quantflux_exec.models import (
+    EXCHANGE_TIME,
+    LossSale,
+    key_multiplier,
+    key_underlying,
+)
+from quantflux_exec.options import read_key, share_basis
 
 # Five trading days span at most eight calendar days, one holiday included.
 DAY_TRADE_WINDOW_DAYS = 7
@@ -40,6 +46,8 @@ class Unread(NamedTuple):
     # None when it does not say. It is then taken to come last, and a review of the
     # position covers it whenever it was.
     at: datetime | None
+    # Named even when the fills say that none of it is held.
+    always: bool = False
 
 
 class Walk(NamedTuple):
@@ -90,6 +98,8 @@ class _Walker:
         # Fills Alpaca calls short sales. No other sale may open a short.
         self.short_sales = short_sales
         self.lots: dict[str, list[Lot]] = {}
+        # What an option that was exercised or assigned had cost, by the event.
+        self.premiums: dict[str, tuple[str, Decimal]] = {}
         self.losses: list[LossSale] = []
         self.opened: set[tuple[str, date]] = set()
         self.round_trips: dict[tuple[str, date, str], None] = {}
@@ -100,29 +110,77 @@ class _Walker:
         return sum((lot.quantity for lot in self.lots.get(symbol, [])), Decimal(0))
 
     def _lose(self, symbol: str, day: date) -> None:
-        self.losses.append(LossSale(underlying=symbol, sold_on=day))
+        name = key_underlying(symbol)
+        self.losses.append(LossSale(underlying=name, sold_on=day))
 
     def fill(self, fill: Fill) -> None:
         symbol, day = fill.instrument, fill.filled_at.astimezone(EXCHANGE_TIME).date()
+        if fill.event is not None:
+            self._event(fill, day)
+            return
         held, short_sale = self.held(symbol), fill.fill_id in self.short_sales
         opens = held * fill.quantity >= 0
-        if opens and (fill.quantity > 0 or short_sale):
+        # An option is sold to open without a mark of its own.
+        may_open = fill.quantity > 0 or short_sale or key_multiplier(symbol) != 1
+        if opens and may_open:
             self.opened.add((symbol, day))
-            self.lots.setdefault(symbol, []).append(Lot(fill.quantity, fill.price, day))
+            self._open(fill, day)
             return
         if (symbol, day) in self.opened:
             self.round_trips[(symbol, day, fill.broker_order_id)] = None
         if opens or short_sale or abs(fill.quantity) > abs(held):
-            self.gaps.setdefault(
-                symbol, "its fills close more than they and the actions followed opened"
-            )
-            self.lots.pop(symbol, None)
-            self._lose(symbol, day)  # not known, so counted as a loss
+            self._too_much(symbol, day)
             return
+        self._shut(fill, day)
+
+    def _event(self, fill: Fill, day: date) -> None:
+        """An option that is gone, or the shares it moved. Nobody traded.
+
+        Such shares can open a position, short as well, or take one past flat.
+        """
+        symbol, held = fill.instrument, self.held(fill.instrument)
+        against = held * fill.quantity < 0
+        if key_multiplier(symbol) != 1:
+            if not against or abs(fill.quantity) > abs(held):
+                self._too_much(symbol, day)
+                return
+            if fill.event != "expiry":
+                # What it cost or brought in goes into the shares it moves, so that it
+                # is no loss by itself.
+                paid = sum(lot.quantity * lot.price for lot in self.lots[symbol]) / held
+                self.premiums[fill.broker_order_id] = symbol, paid
+                fill = fill.model_copy(update={"price": paid})
+            self._shut(fill, day, judged=fill.event == "expiry")
+            return
+        if fill.broker_order_id in self.premiums:
+            option, paid = self.premiums[fill.broker_order_id]
+            basis = share_basis(read_key(option)[1], paid)
+            fill = fill.model_copy(update={"price": basis})
+        closes = min(abs(held), abs(fill.quantity)) if against else Decimal(0)
+        sign = 1 if fill.quantity > 0 else -1
+        if closes:
+            self._shut(fill.model_copy(update={"quantity": sign * closes}), day)
+        rest = fill.quantity - sign * closes
+        if rest:
+            self._open(fill.model_copy(update={"quantity": rest}), day)
+
+    def _open(self, fill: Fill, day: date) -> None:
+        lot = Lot(fill.quantity, fill.price, day)
+        self.lots.setdefault(fill.instrument, []).append(lot)
+
+    def _shut(self, fill: Fill, day: date, judged: bool = True) -> None:
+        symbol = fill.instrument
         left, loss = _close(self.lots[symbol], abs(fill.quantity), fill.price)
         self.lots[symbol] = left
-        if loss:
+        if loss and judged:
             self._lose(symbol, day)
+
+    def _too_much(self, symbol: str, day: date) -> None:
+        self.gaps.setdefault(
+            symbol, "its fills close more than they and the actions followed opened"
+        )
+        self.lots.pop(symbol, None)
+        self._lose(symbol, day)  # not known, so counted as a loss
 
     def adjust(self, change: Adjustment) -> None:
         if change.kind == "review":
@@ -190,11 +248,11 @@ class _Walker:
         self.lots.pop(symbol, None)
         self._lose(symbol, day)  # what went before is not known, a loss included
         if change.added:
-            price = change.cost_basis / change.added
+            price = change.cost_basis / change.added / key_multiplier(symbol)
             self.lots[symbol] = [Lot(change.added, price, day)]
 
     def unread(self, item: Unread) -> None:
-        if self.held(item.symbol):
+        if item.always or self.held(item.symbol):
             self.gaps.setdefault(item.symbol, item.what)
 
 

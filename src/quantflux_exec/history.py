@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import AwareDatetime
 
-from quantflux_exec.broker import Adjustment, timeline
+from quantflux_exec.broker import Adjustment, OptionEvent, timeline
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import (
     BrokerName,
@@ -54,6 +54,7 @@ class LedgerFill(Frozen):
     # which is never earlier, so a wait measured from it is never shorter.
     filled_at: AwareDatetime
     recorded_at: AwareDatetime
+    event: OptionEvent | None = None
 
 
 class LedgerAdjustment(Adjustment):
@@ -139,6 +140,7 @@ def _ledger_fill(event: dict[str, Any]) -> LedgerFill:
         price=payload["price"],
         filled_at=payload.get("filled_at", event["at"]),
         recorded_at=event["at"],
+        event=payload.get("event"),
     )
 
 
@@ -181,7 +183,8 @@ def _adjust(book: Book, change: LedgerAdjustment) -> None:
     source = (change.broker, change.from_instrument)
     target = (change.broker, change.to_instrument)
     if change.kind == "review":
-        each = change.cost_basis / change.added if change.added else Decimal(0)
+        size = change.added * key_multiplier(change.to_instrument)
+        each = change.cost_basis / size if size else Decimal(0)
         book[target] = (change.added, each)
         return
     held, average = book.get(source, (Decimal(0), Decimal(0)))

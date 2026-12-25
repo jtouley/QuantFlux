@@ -1,8 +1,9 @@
 """An Alpaca paper account behind the gate: US stocks and ETFs, long and short.
 
 It trades on Alpaca's paper host and nowhere else (`alpaca_http`), and it refuses
-an account that does not identify itself as paper. Options, crypto and borrowed money
-are refused, and so is a short of anything that is not easy to borrow.
+an account that does not identify itself as paper. Crypto and borrowed money are
+refused, and so is a short of anything that is not easy to borrow. Options are bought,
+or sold where shares, cash or a bought option in the same order cover them.
 Whatever it cannot read exactly is an error and never a guess, so the gate has nothing
 to pass on.
 
@@ -31,7 +32,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote as url_part
 from uuid import uuid4
 
-from quantflux_exec import alpaca_http
+from quantflux_exec import alpaca_http, alpaca_options, options
 from quantflux_exec.alpaca_http import (
     DATA_HOST,
     PAPER_HOST,
@@ -44,12 +45,15 @@ from quantflux_exec.alpaca_lots import DAY_TRADE_WINDOW_DAYS, Unread, Walk, walk
 from quantflux_exec.alpaca_shapes import (
     Account,
     Asset,
+    Contract,
     Execution,
     Holding,
     LastTrade,
     LastTrades,
     MarketClock,
     MarketDay,
+    OptionSnapshot,
+    OptionSnapshots,
     OrderStub,
     OtherActivity,
     PlacedOrder,
@@ -73,10 +77,14 @@ from quantflux_exec.models import (
     Borrow,
     BrokerName,
     LossSale,
+    OptionContract,
     Order,
     Position,
     Quote,
+    key_underlying,
+    order_quantities,
 )
+from quantflux_exec.options import our_key, read_key
 
 STATUSES: dict[str, OrderStatus] = {
     "new": "open",
@@ -121,6 +129,9 @@ SHORT_MULTIPLIER = Decimal(2)
 SHORT_MARKUP = Decimal("1.03")
 # reference/patchorderbyorderid: an order in one of these states cannot be replaced.
 UNMOVABLE = frozenset({"accepted", "pending_new", "pending_cancel", "pending_replace"})
+# reference/optionsnapshots: "A comma-separated list of contract symbols with a limit of
+# 100."
+SNAPSHOTS = 100
 LOOK_UP_WAITS = (0.5, 1.0, 2.0, 4.0)
 # How long an entry with a stop may take to fill. A part fill has no stop at work, so
 # what has not filled by then is cancelled.
@@ -132,7 +143,8 @@ FOLLOW_UP = (
 )
 # Activities that move shares. Splits and name changes are followed when they add up;
 # the reference is not exact enough about the others, so they are only named.
-SHARE_ACTIVITIES = "FILL,SPLIT,NC,SPIN,MA,REO,REORG,VOF,CIL,JNLS,ACATS,FOPT"
+SHARE_ACTIVITIES = "FILL,SPLIT,NC,SPIN,MA,REO,REORG,VOF,CIL,JNLS,ACATS,FOPT,"
+SHARE_ACTIVITIES += "OPEXP,OPEXC,OPASN,OPTRD"
 SPLITS = {"FSPLIT": 1, "RSPLIT": -1}
 NAME_CHANGES = frozenset({"SNC", "CNC", "SCNC"})
 SETTLE_WAITS = (0.25, 0.5, 1.0, 1.0, 2.0)
@@ -167,6 +179,16 @@ REASONS = (
     ("stop_price", "the stop price does not fit the market price"),
     ("not tradable", "this stock cannot be traded"),
     ("not active", "this stock cannot be traded"),
+    ("options buying power", "not enough cash for this option"),
+    ("uncovered", "an option in it is sold without cover"),
+    ("not eligible to trade", "the account's options level does not allow this"),
+    ("options trading level", "the account's options level does not allow this"),
+)
+
+
+NOT_THE_ONE_SENT = (
+    "Alpaca took an order that is not the one sent. Look at it in its dashboard, then "
+    "run quantflux-exec-admin reconcile."
 )
 
 
@@ -215,6 +237,8 @@ def _families[StubT: OrderStub](
     pairs: dict[str, tuple[StubT, StubT | None]] = {}
     for top in orders:
         pairs.setdefault(top.id, (top, None))
+        if top.order_class == "mleg":
+            continue  # its legs are parts of it, and fill or end with it
         for leg in top.legs or ():
             pairs[leg.id] = (leg, top)
     entries = {
@@ -277,9 +301,12 @@ def _status(order: PlacedOrder) -> OrderStatus:
 
 
 def _record(order: PlacedOrder, parent: PlacedOrder | None, stop: bool) -> OrderRecord:
+    if order.asset_class == "us_option" or order.order_class == "mleg":
+        return _option_record(order)
     if order.asset_class != "us_equity" or not SYMBOL.fullmatch(order.symbol or ""):
         raise BrokerError(
-            "The paper account holds an order for something other than a US stock. "
+            "The paper account holds an order for something else than US stocks or "
+            "their options. "
             "This adapter cannot follow it: use a paper account kept for QuantFlux."
         )
     if order.side not in ("buy", "sell"):
@@ -309,11 +336,24 @@ def _record(order: PlacedOrder, parent: PlacedOrder | None, stop: bool) -> Order
     )
 
 
+def _option_record(order: PlacedOrder) -> OrderRecord:
+    ours = OUR_ORDER_ID.fullmatch(order.client_order_id) is not None
+    return OrderRecord(
+        broker_order_id=order.id,
+        client_order_id=order.client_order_id if ours else None,
+        status=_status(order),
+        quantities=alpaca_options.ordered(order),
+        limit_price=order.limit_price,
+        stop_price=order.stop_price,
+        submitted_at=order.submitted_at,
+    )
+
+
 def _fill(item: Execution) -> Fill:
     return Fill(
         fill_id=item.id,
         broker_order_id=item.order_id,
-        instrument=item.symbol,
+        instrument=our_key(item.symbol),
         quantity=item.qty if item.side == "buy" else -item.qty,
         price=item.price,
         filled_at=item.transaction_time,
@@ -362,21 +402,80 @@ def _change(pair: Sequence[OtherActivity], at: datetime) -> Adjustment | None:
     )
 
 
+def _signed(item: Holding) -> Holding | None:
+    """A holding with a short's size and cost below zero. None when it has no side."""
+    wrong = item.side == "long" and item.qty < 0
+    if item.side not in ("long", "short") or not item.qty or wrong:
+        return None
+    if item.side == "long":
+        return item
+    size = {
+        "qty": -abs(item.qty),
+        "qty_available": abs(item.qty_available),
+        "cost_basis": -abs(item.cost_basis),
+    }
+    return item.model_copy(update=size)
+
+
+def _measured(item: Holding) -> tuple[str, Holding | None, str | None]:
+    """A holding by our key, signed, and what is wrong with it if anything is."""
+    key = our_key(item.symbol)
+    option = item.asset_class == "us_option" and key != item.symbol
+    stock = item.asset_class == "us_equity" and SYMBOL.fullmatch(item.symbol)
+    if not option and not stock:
+        named = SYMBOL.fullmatch(key) is not None
+        return (
+            key if named else "an asset with an unusual name",
+            None,
+            "it is no US stock or option this adapter can measure. Close it in "
+            "Alpaca's dashboard",
+        )
+    if stock and not item.current_price:
+        raise BrokerError("Alpaca shows a stock without a price")
+    wrong = None
+    if item.current_price is None:
+        wrong = "Alpaca shows no price for this option"
+        item = item.model_copy(update={"current_price": Decimal(0)})
+    signed = _signed(item)
+    if signed is None:
+        wrong = (
+            "Alpaca shows it as neither long nor short. Look at it in Alpaca's "
+            "dashboard"
+        )
+    return key, signed, wrong
+
+
+def _page_ends(items: Sequence[Any]) -> str | None:
+    """The ID to go on from, or None when a page does not say.
+
+    The two entries of an exercise can share one ID, and a page can end between them.
+    So a page that ends with one is read again from there.
+    """
+    ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+    last = items[-1]
+    if (
+        isinstance(last, dict)
+        and last.get("activity_type") in alpaca_options.OPTION_ACTIVITIES
+    ):
+        earlier = [found for found in ids if found != ids[-1]]
+        ids = earlier or ids
+    return ids[-1] if isinstance(ids[-1], str) else None
+
+
+def _without(items: list[Any], again: list[Any]) -> list[Any]:
+    """A page without what is only on it because the page before was cut short."""
+    left = list(again)
+    found = []
+    for item in items:
+        if item in left:
+            left.remove(item)
+        else:
+            found.append(item)
+    return found
+
+
 def _day_starts(day: date) -> datetime:
     return datetime.combine(day, time(), EXCHANGE_TIME)
-
-
-def _posted_at(activity_id: Any) -> datetime | None:
-    """When an entry was posted, from the front of its ID: New York time, to the
-    millisecond. None when that cannot be read."""
-    digits = str(activity_id)[:17]
-    if not re.fullmatch(r"[0-9]{17}", digits):
-        return None
-    try:
-        at = datetime.strptime(digits + "000", "%Y%m%d%H%M%S%f")
-    except ValueError:
-        return None
-    return at.replace(tzinfo=EXCHANGE_TIME)
 
 
 def _named(item: OtherActivity) -> list[Unread]:
@@ -385,7 +484,11 @@ def _named(item: OtherActivity) -> list[Unread]:
         return []
     kind = item.activity_type[:8] if item.activity_type.isalpha() else "unknown"
     what = f"Alpaca posted an entry of type {kind} for it on {item.date or 'no date'}"
-    at = _posted_at(item.id) if item.date is None else _day_starts(item.date)
+    at = (
+        alpaca_options.posted_at(item.id)
+        if item.date is None
+        else _day_starts(item.date)
+    )
     return [Unread(item.symbol, what, at)]
 
 
@@ -469,7 +572,11 @@ class AlpacaPaperBroker:
         account_alias: Alias,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         reviews: Callable[[], Sequence[Adjustment]] = lambda: (),
+        indicative_quotes: bool = False,
     ) -> None:
+        # docs/historical-option-data: the free feed's "quotes are not actual OPRA
+        # quotes". Without the owner's word only the real ones are asked for.
+        self._option_feed = "indicative" if indicative_quotes else "opra"
         # Positions the owner has reviewed, from the ledger.
         self._reviews = reviews
         self._trading = Line(
@@ -479,6 +586,14 @@ class AlpacaPaperBroker:
         self._alias = account_alias
         self._clock = clock
         self._multiples: dict[tuple[str, date], Decimal | None] = {}
+        self._contracts: dict[tuple[str, date], Contract | None] = {}
+        self._waited_for: dict[str, str] = {}
+        # Fills whose order was waited for once.
+        self._waited_orders: set[str] = set()
+        # The order each leg belongs to: fills may name either.
+        self._parents: dict[str, str] = {}
+        # Every order Alpaca has shown.
+        self._shown: set[str] = set()
         self._identity: tuple[str, str] | None = None
         self._kill_switch_on: Callable[[], bool] = lambda: False
         # Shares each order had filled when it was last read.
@@ -521,20 +636,23 @@ class AlpacaPaperBroker:
         """Every item of a list, oldest first. A list cut short raises."""
         seen: set[str] = set()
         after: dict[str, str] = {}
+        again: list[Any] = []
         for _ in range(MAX_PAGES):
             items = self._get(path, params | after)
             if not isinstance(items, list):
                 raise BrokerError(f"Alpaca's list of {path.split('/')[2]} is no list")
-            yield from items
+            yield from _without(items, again)
             # Whether a page of orders counts nested ones is not documented, so only
             # an empty page ends that list.
             if not items or (len(items) < size and cursor == "page_token"):
                 return
-            last = items[-1].get("id") if isinstance(items[-1], dict) else None
-            if not isinstance(last, str) or last in seen:
+            last = _page_ends(items)
+            if last is None or last in seen:
                 raise BrokerError("Alpaca's pages do not advance")
             seen.add(last)
             after = {cursor: last}
+            ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+            again = items[len(ids) - ids[::-1].index(last) :]
         raise BrokerError("The account has more history than this adapter reads")
 
     def _raw_orders(self) -> list[Any]:
@@ -559,6 +677,11 @@ class AlpacaPaperBroker:
             # is a rival a flatten could cancel alone.
             paired = parent is not None and _group(order, parent) in guarded
             records.append(_record(order, parent, stop or paired))
+            self._shown.add(order.id)
+            if order.order_class == "mleg":
+                self._parents |= {leg.id: order.id for leg in order.legs or ()}
+                self._filled[order.id] = alpaca_options.filled(order)
+                continue
             # A replacement may carry the fills of the first, which are listed there.
             before = by_id.get(order.replaces)
             if order.replaces is None or (before is not None and not before.filled_qty):
@@ -574,7 +697,7 @@ class AlpacaPaperBroker:
         raw = list(
             self._pages("/v2/account/activities", FILL_PAGE, params, "page_token")
         )
-        others, garbled, short_sales = [], [], set()
+        others, moved, garbled, short_sales = [], [], [], set()
         fills: dict[str, Fill] = {}
         for value in raw:
             if isinstance(value, dict) and value.get("activity_type") == "FILL":
@@ -584,48 +707,130 @@ class AlpacaPaperBroker:
                     short_sales.add(item.id)
                 continue
             try:
-                others.append(read(OtherActivity, value))
+                entry = read(OtherActivity, value)
             except BrokerError:
                 garbled += self._garbled(value)
+                continue
+            of_options = entry.activity_type in alpaca_options.OPTION_ACTIVITIES
+            (moved if of_options else others).append(entry)
+        events, unclear = alpaca_options.option_events(moved)
         # A stable sort, so fills of one moment keep Alpaca's order.
-        ordered = tuple(sorted(fills.values(), key=lambda fill: fill.filled_at))
+        ordered = tuple(
+            sorted([*fills.values(), *events], key=lambda fill: fill.filled_at)
+        )
         changes, unread = _changes(others)
-        return _Activity(ordered, frozenset(short_sales), changes, (*unread, *garbled))
+        unread = (*unread, *unclear, *garbled)
+        return _Activity(ordered, frozenset(short_sales), changes, unread)
+
+    def _by_order(self, activity: _Activity) -> _Activity:
+        """The same, with the fill of a leg under the order it is a part of."""
+        fills = tuple(
+            fill.model_copy(
+                update={
+                    "broker_order_id": self._parents.get(
+                        fill.broker_order_id, fill.broker_order_id
+                    )
+                }
+            )
+            for fill in activity.fills
+        )
+        return activity._replace(fills=fills)
 
     @staticmethod
     def _garbled(value: Any) -> list[Unread]:
         """An entry that cannot be read is about its stock, if it names one."""
         symbol = value.get("symbol") if isinstance(value, dict) else None
-        if not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol):
+        if isinstance(symbol, str):
+            symbol = our_key(symbol)
+        if not isinstance(symbol, str) or not SYMBOL.fullmatch(key_underlying(symbol)):
             return []  # should it move a share, the positions show it
         what = "Alpaca posted an entry for it that cannot be read"
-        return [Unread(symbol, what, _posted_at(value.get("id")))]
+        return [Unread(symbol, what, alpaca_options.posted_at(value.get("id")))]
 
     def _activity(self) -> _Activity:
         """Fills and corporate actions, once the fills cover what the orders say."""
         for wait in (*SETTLE_WAITS, None):
             activity = self._read_activity()
+            if self._unknown_legs(activity):  # the orders say of which they are
+                self.order_history()
+            unknown = self._unknown_legs(activity)
+            activity = self._by_order(activity)
             listed: dict[str, Decimal] = {}
             for fill in activity.fills:
                 so_far = listed.get(fill.broker_order_id, Decimal(0))
                 listed[fill.broker_order_id] = so_far + abs(fill.quantity)
-            if all(listed.get(key, 0) >= size for key, size in self._filled.items()):
-                return activity
+            covered = all(listed.get(k, 0) >= size for k, size in self._filled.items())
+            ids = {fill.fill_id for fill in unknown}
+            if covered and (ids <= self._waited_orders or wait is None):
+                self._waited_orders = ids
+                return self._timed(self._without_orders(activity))
             if wait is not None:
                 alpaca_http._pause(wait)
         raise BrokerError(
             "Alpaca has not listed every fill of an order yet. Try again."
         )
 
+    def _unknown_legs(self, activity: _Activity) -> list[Fill]:
+        """Option fills of an order nobody has shown yet: maybe a leg of another."""
+        shown = self._shown.union(self._parents, self._parents.values())
+        return [
+            fill
+            for fill in activity.fills
+            if fill.event is None
+            and ":" in fill.instrument
+            and fill.broker_order_id not in shown
+        ]
+
+    def _without_orders(self, activity: _Activity) -> _Activity:
+        """The same, with a word on every option that such a fill is about."""
+        what = "Alpaca posted a fill for it and shows no order it belongs to"
+        named = tuple(
+            Unread(key, what, None, always=True)
+            for key in {fill.instrument for fill in self._unknown_legs(activity)}
+        )
+        return activity._replace(unread=(*activity.unread, *named))
+
     @_sealed
     def executions(self) -> tuple[Fill, ...]:
-        """Every fill, once it covers what the orders read so far say they filled."""
-        return self._activity().fills
+        """Every fill, once it covers what the orders read so far say they filled.
+
+        A fill of an unknown order is held back: the ledger would keep it under an ID
+        that can turn out to be a leg's.
+        """
+        activity = self._activity()
+        unknown = self._unknown_legs(activity)
+        return tuple(fill for fill in activity.fills if fill not in unknown)
 
     def _walk(self) -> Walk:
-        activity = self._activity()
+        return self._followed(self._activity())
+
+    def _followed(self, activity: _Activity) -> Walk:
         changes = (*activity.changes, *self._reviews())
         return walk(activity.fills, changes, activity.unread, activity.short_sales)
+
+    def _timed(self, activity: _Activity) -> _Activity:
+        """What options did, at the start of their day where only that adds up.
+
+        Alpaca says the day and not the hour. After the close is the rule.
+        """
+        days = {
+            (
+                key_underlying(fill.instrument),
+                fill.filled_at.astimezone(EXCHANGE_TIME).date(),
+            )
+            for fill in activity.fills
+            if fill.event
+        }
+        for name, day in sorted(days):
+            gaps = self._followed(activity).gaps.keys()
+            if not any(key_underlying(key) == name for key in gaps):
+                continue
+            for moved in alpaca_options.by_day(activity.fills, name, day):
+                other = activity._replace(fills=moved)
+                if len(self._followed(other).gaps) < len(gaps):
+                    activity = other
+                    break
+        return activity
 
     @_sealed
     def adjustments(self) -> tuple[tuple[Adjustment, ...], frozenset[str]]:
@@ -648,29 +853,11 @@ class AlpacaPaperBroker:
         """
         held, other = {}, {}
         for item in read_list(Holding, self._get("/v2/positions")):
-            named = SYMBOL.fullmatch(item.symbol) is not None
-            name = item.symbol if named else "an asset with an unusual name"
-            if item.asset_class != "us_equity" or not named:
-                other[name] = (
-                    "it is not a US stock this adapter can measure. Close it in "
-                    "Alpaca's dashboard"
-                )
-            elif item.side not in ("long", "short") or (
-                item.qty == 0 or (item.side == "long" and item.qty < 0)
-            ):
-                other[name] = (
-                    "Alpaca shows it as neither long nor short. Look at it in Alpaca's "
-                    "dashboard"
-                )
-            elif item.side == "short":
-                size = {
-                    "qty": -abs(item.qty),
-                    "qty_available": abs(item.qty_available),
-                    "cost_basis": -abs(item.cost_basis),
-                }
-                held[item.symbol] = item.model_copy(update=size)
-            else:
-                held[item.symbol] = item
+            key, holding, wrong = _measured(item)
+            if holding is not None:
+                held[key] = holding
+            if wrong is not None:
+                other[key] = wrong
         return held, other
 
     def _positions(self) -> tuple[dict[str, Holding], Walk, dict[str, str]]:
@@ -690,9 +877,17 @@ class AlpacaPaperBroker:
                 for symbol in sorted(held.keys() | history.lots.keys())
                 if history.held(symbol) != (held[symbol].qty if symbol in held else 0)
             }
-            if differ.keys() <= history.gaps.keys() | other.keys() or wait is None:
+            known = differ.keys() <= history.gaps.keys() | other.keys()
+            # On paper what became of an option is posted the day after. What was waited
+            # for once is not waited for again.
+            if known or differ == self._waited_for or wait is None:
                 break
             alpaca_http._pause(wait)
+        self._waited_for = differ
+        other |= {
+            key: "; ".join(filter(None, (other.get(key), why)))
+            for key, why in self._changed_contracts(held).items()
+        }
         reasons = {
             symbol: "; ".join(
                 part[symbol] for part in (differ, history.gaps, other) if symbol in part
@@ -700,6 +895,26 @@ class AlpacaPaperBroker:
             for symbol in sorted(differ.keys() | history.gaps.keys() | other.keys())
         }
         return held, history, reasons
+
+    def _changed_contracts(self, held: dict[str, Holding]) -> dict[str, str]:
+        """Held options that deliver something else than 100 shares, in words."""
+        found = {}
+        for key in held:
+            name, option = read_key(key)
+            if option is None:
+                continue
+            try:
+                contract = self._contract(name, option)
+            except BrokerError:
+                found[key] = "what this option delivers could not be read"
+                continue
+            if contract is None or not options.standard(contract, name):
+                found[key] = (
+                    "Alpaca does not show this option as one for 100 shares: a split "
+                    "or a special dividend can have changed it. What it is worth and "
+                    "what it covers are not known here"
+                )
+        return found
 
     @_sealed
     def review(self, symbol: str, quantity: Decimal) -> Adjustment:
@@ -764,6 +979,8 @@ class AlpacaPaperBroker:
     def book(self, account_alias: str, today: date) -> Book:
         account = self._account()
         held, history, unexplained = self._positions()
+        contracts = {key: read_key(key) for key in held}
+        seen = self._option_quotes({key for key, (_, o) in contracts.items() if o})
         return Book(
             unexplained=unexplained,
             equity=account.equity,
@@ -774,11 +991,14 @@ class AlpacaPaperBroker:
                 Position(
                     account_alias=account_alias,
                     broker=self.name,
-                    underlying=symbol,
-                    asset_class="stock",
+                    underlying=contracts[symbol][0],
+                    asset_class="option" if contracts[symbol][1] else "stock",
+                    option=contracts[symbol][1],
                     quantity=item.qty,
                     cost_basis=item.cost_basis,
                     price=item.current_price,
+                    # Without one the gate counts the option as its shares.
+                    delta=seen[symbol].delta if symbol in seen else None,
                     # Today when it is not known: the day-trade check then counts it.
                     opened_on=(
                         today
@@ -798,17 +1018,18 @@ class AlpacaPaperBroker:
         cancelled or corrected is left out, and the gate then fails.
         """
         symbols = sorted(key for key in keys if SYMBOL.fullmatch(key))
+        found = self._option_quotes({key for key in keys if ":" in key})
         if not symbols:
-            return {}
+            return found
         reply = self._prices.get(
             "/v2/stocks/trades/latest", {"symbols": ",".join(symbols), "feed": "iex"}
         )
         if reply.status == 404:
-            return {}
+            return found
         answer = read(LastTrades, reply.body)
         if answer.currency not in (None, "USD"):
             raise BrokerError("Alpaca's prices are not in US dollars")
-        quotes = {}
+        quotes = found
         for symbol in symbols:
             try:
                 trade = read(LastTrade, answer.trades.get(symbol))
@@ -817,6 +1038,52 @@ class AlpacaPaperBroker:
             if trade.u in (None, "corrected"):
                 quotes[symbol] = Quote(price=trade.p, as_of=trade.t)
         return quotes
+
+    def _option_quotes(self, keys: set[str]) -> dict[str, Quote]:
+        """Bid, ask and delta of each contract, from the feed the owner allowed.
+
+        reference/optionsnapshots. One that is malformed, or a feed the account may not
+        read, leaves the quote out, and the gate then refuses an entry.
+        """
+        wanted = {options.occ(*read_key(key)): key for key in keys}
+        names, quotes = sorted(wanted), {}
+        for start in range(0, len(names), SNAPSHOTS):
+            some = names[start : start + SNAPSHOTS]
+            params = {"symbols": ",".join(some), "feed": self._option_feed}
+            try:
+                reply = self._prices.get("/v1beta1/options/snapshots", params)
+                shown = read(OptionSnapshots, reply.body).snapshots
+            except BrokerError:
+                continue
+            for name in some:
+                try:
+                    one = read(OptionSnapshot, shown.get(name))
+                except BrokerError:
+                    continue
+                seen = one.latest_quote
+                if seen.ap <= 0:
+                    continue
+                quotes[wanted[name]] = Quote(
+                    price=(seen.bp + seen.ap) / 2,
+                    as_of=seen.t,
+                    delta=one.greeks.delta if one.greeks else None,
+                    bid=seen.bp,
+                    ask=seen.ap,
+                    indicative=self._option_feed == "indicative",
+                )
+        return quotes
+
+    def _contract(self, name: str, option: OptionContract) -> Contract | None:
+        """What a contract delivers, looked up once a day."""
+        symbol = options.occ(name, option)
+        key = (symbol, self._clock().astimezone(EXCHANGE_TIME).date())
+        if key not in self._contracts:
+            reply = self._trading.get(f"/v2/options/contracts/{symbol}")
+            found = None if reply.status == 404 else read(Contract, reply.body)
+            if found is not None and found.symbol != symbol:
+                raise BrokerError("Alpaca answered for another contract")
+            self._contracts[key] = found
+        return self._contracts[key]
 
     def _asset(self, symbol: str) -> Asset | None:
         reply = self._trading.get(f"/v2/assets/{url_part(symbol, safe='')}")
@@ -861,6 +1128,9 @@ class AlpacaPaperBroker:
     # What may be sent ------------------------------------------------------
 
     def refusal(self, order: Order) -> str | None:
+        if all(leg.asset_class == "option" for leg in order.legs):
+            why = options.refusal(order)
+            return why and f"The Alpaca paper adapter does not support {why}."
         leg = order.legs[0]
         entry = order.purpose == "entry"
         kinds = {item.asset_class for item in order.legs}
@@ -887,12 +1157,15 @@ class AlpacaPaperBroker:
             if applies:
                 return (
                     f"The Alpaca paper adapter does not support {what}. "
-                    "It trades US stocks and ETFs, long, or short with a stop."
+                    "It trades US stocks and ETFs, long, or short with a stop, and "
+                    "their options."
                 )
         return None
 
     def _time_in_force(self, order: Order) -> str:
         """A stop has to outlive the day. Alpaca takes fractions for the day only."""
+        if options.is_option(order):
+            return "day"
         if not _whole(order.quantity) or order.order_type == "market":
             return "day"
         if order.purpose == "entry" and order.attached_stop is None:
@@ -910,6 +1183,13 @@ class AlpacaPaperBroker:
                 "What has not filled 15 seconds after it was sent is cancelled"
             )
             lines.append(self.follow_up)
+        if options.is_option(order):
+            if self._option_feed == "indicative":
+                lines.append(
+                    "THE OPTION QUOTES ARE INDICATIVE: Alpaca says that they are not "
+                    "the exchanges' own. What it really costs can differ"
+                )
+            return (*lines, *options.terms(order))
         if order.purpose == "entry" and order.legs[0].side == "sell":
             lines += SHORT_TERMS
         if order.purpose == "flatten":
@@ -920,6 +1200,8 @@ class AlpacaPaperBroker:
         return tuple(lines)
 
     def _body(self, order: Order, client_order_id: str) -> dict[str, Any]:
+        if options.is_option(order):
+            return alpaca_options.body(order, client_order_id, _plain)
         entry = order.purpose == "entry"
         body: dict[str, Any] = {
             "symbol": order.underlying,
@@ -954,6 +1236,18 @@ class AlpacaPaperBroker:
         )
         if any(blocks):
             raise OrderRefused("Refused: trading is blocked on the paper account")
+        if order.purpose != "flatten":
+            self._check_open()
+        if options.is_option(order):
+            if order.purpose == "entry":
+                self._check_stock(order)
+                self._check_option_entry(order, account)
+            return  # what is held can be closed, whatever became of its stock
+        asset = self._check_stock(order)
+        if order.purpose == "entry":
+            self._check_entry(order, account, asset)
+
+    def _check_stock(self, order: Order) -> Asset:
         asset = self._asset(order.underlying)
         if asset is None or asset.asset_class != "us_equity":
             raise OrderRefused("Refused: Alpaca lists no such US stock or ETF")
@@ -961,10 +1255,7 @@ class AlpacaPaperBroker:
             raise OrderRefused("Refused: Alpaca does not trade this stock now")
         if not _whole(order.quantity) and not asset.fractionable:
             raise OrderRefused("Refused: this stock trades in whole shares only")
-        if order.purpose != "flatten":
-            self._check_open()
-        if order.purpose == "entry":
-            self._check_entry(order, account, asset)
+        return asset
 
     def _check_open(self) -> None:
         if not read(MarketClock, self._get("/v2/clock")).is_open:
@@ -1008,6 +1299,89 @@ class AlpacaPaperBroker:
         fits = sizes[-1] <= max(size, 0) and sizes[1] <= max(-size, 0)
         return [] if fits else found
 
+    def _check_option_entry(self, order: Order, account: Account) -> None:
+        """What an option entry needs of the account, its contracts and the book."""
+        needed = options.level(order)
+        if (account.options_trading_level or 0) < needed:
+            raise OrderRefused(
+                f"Refused: this needs options level {needed}, and the account does not "
+                "show it. Set it in the account's settings."
+            )
+        for leg in order.legs:
+            contract = self._contract(order.underlying, leg.option)
+            if contract is None or not contract.tradable or contract.status != "active":
+                raise OrderRefused("Refused: Alpaca does not trade this contract now")
+            if not options.standard(contract, order.underlying):
+                raise OrderRefused(
+                    "Refused: this contract delivers something else than 100 shares"
+                )
+        records, held = self.order_history(), self._holdings()[0]
+        waiting = self._opening(records, held, None)
+        if waiting:
+            raise self._still_open(waiting[0])
+        for key, size in order_quantities(order).items():
+            if key in held and held[key].qty * size < 0:
+                raise OrderRefused(
+                    "Refused: the account holds the other side of one of these "
+                    "options. Close that first."
+                )
+        self._check_option_cash(order, account, held)
+
+    def _check_option_cash(
+        self, order: Order, account: Account, held: dict[str, Holding]
+    ) -> None:
+        """The account's own cash, less all that is promised already, has to do."""
+        leg = order.legs[0]
+        if len(order.legs) == 1 and leg.side == "sell" and leg.option.right == "call":
+            shares = held.get(order.underlying)
+            if shares is None or shares.qty_available < 100 * order.quantity:
+                raise OrderRefused(
+                    "Refused: the shares that would cover this call are not free"
+                )
+        own = self._own_cash(account, held)
+        if options.cash_needed(order) > own:
+            raise OrderRefused(
+                "Refused: the account's own cash does not cover the most this can come "
+                "to owe, beside what is promised already."
+            )
+
+    @staticmethod
+    def _own_cash(account: Account, held: dict[str, Holding]) -> Decimal:
+        """Cash that is neither borrowed, nor owed for a short, nor kept for options."""
+        owed = account.short_market_value
+        if owed is None:
+            raise OrderRefused(
+                "Refused: Alpaca does not show what the account is short"
+            )
+        # What a short was sold for is in the cash, and is owed. As much again is kept
+        # for it, as if it had been bought.
+        books: dict[str, dict[OptionContract, Decimal]] = {}
+        owed = abs(owed)
+        for key, item in held.items():
+            name, option = read_key(key)
+            if option is not None:
+                books.setdefault(name, {})[option] = item.qty
+                # What a sold option is worth is in that figure too. The most it can
+                # come to owe is taken off below.
+                sold = min(Decimal(0), item.qty) * item.current_price
+                owed += sold * options.OPTION_MULTIPLIER
+        free = account.cash - 2 * max(Decimal(0), owed)
+        if options.naked_calls({key: item.qty for key, item in held.items()}):
+            raise OrderRefused(
+                "Refused: a call is sold here without cover. Buy it back first."
+            )
+        for name, contracts in books.items():
+            shares = held[name].qty if name in held else Decimal(0)
+            free -= options.worst_payout(options.without_covered(contracts, shares))
+        return min(free, account.non_marginable_buying_power)
+
+    @staticmethod
+    def _still_open(order_id: str) -> OrderRefused:
+        return OrderRefused(
+            f"Refused: entry {order_id} is still open. The gate measures "
+            "positions, so it cannot see that one: wait for it or cancel it."
+        )
+
     def _check_entry(self, order: Order, account: Account, asset: Asset) -> None:
         short = order.legs[0].side == "sell"
         if short:
@@ -1015,20 +1389,13 @@ class AlpacaPaperBroker:
         price = order.limit_price or Decimal(0)
         if short:
             price *= SHORT_MARKUP
-        # What a short was sold for is in the cash, and is owed. As much again is kept
-        # for it, as if it had been bought.
-        owed = account.short_market_value
-        if owed is None:
-            raise OrderRefused(
-                "Refused: Alpaca does not show what the account is short"
-            )
-        own = min(account.cash - 2 * abs(owed), account.non_marginable_buying_power)
+        held = self._holdings()[0]
+        own = self._own_cash(account, held)
         if not price or order.quantity * price > own:
             raise OrderRefused(
                 "Refused: the account's own cash does not cover this order, and this "
                 "adapter does not borrow money. A short has to be covered like a buy."
             )
-        held = self._holdings()[0]
         holding = held.get(order.underlying)
         if holding is not None and (holding.qty < 0) != short:
             raise OrderRefused(
@@ -1044,10 +1411,7 @@ class AlpacaPaperBroker:
             )
         waiting = self._opening(records, held, None)
         if waiting:
-            raise OrderRefused(
-                f"Refused: entry {waiting[0]} is still open. The gate measures "
-                "positions, so it cannot see that one: wait for it or cancel it."
-            )
+            raise self._still_open(waiting[0])
 
     def _check_short(self, account: Account, asset: Asset) -> None:
         if account.equity < SHORT_EQUITY:
@@ -1067,7 +1431,7 @@ class AlpacaPaperBroker:
         """What has to hold when an entry is sent, and not only when it is checked."""
         if order.purpose != "entry":
             return
-        if order.legs[0].side == "sell":
+        if order.legs[0].side == "sell" and not options.is_option(order):
             _check_borrow(self._asset(order.underlying))
         if self._kill_switch_on():
             raise OrderRefused("Refused: the kill switch was turned on")
@@ -1152,15 +1516,24 @@ class AlpacaPaperBroker:
     def _confirmed(self, order: Order, client_order_id: str, body: Any) -> BrokerOrder:
         """The order in Alpaca's answer, if it is the one that was sent."""
         placed = read(PlacedOrder, body)
+        if options.is_option(order):
+            return self._confirmed_option(order, client_order_id, placed)
         side, prices = order.legs[0].side, (order.limit_price, order.stop_price)
         sent = (client_order_id, order.underlying, side, order.quantity, *prices)
         got = (placed.client_order_id, placed.symbol, placed.side, placed.qty)
         if (*got, placed.limit_price, placed.stop_price) != sent:
-            raise BrokerError(
-                "Alpaca took an order that is not the one sent. Look at it in its "
-                "dashboard, then run quantflux-exec-admin reconcile."
-            )
+            raise BrokerError(NOT_THE_ONE_SENT)
         return self._result(placed, order.attached_stop is not None)
+
+    def _confirmed_option(
+        self, order: Order, client_order_id: str, placed: PlacedOrder
+    ) -> BrokerOrder:
+        sent = (client_order_id, order.limit_price, order_quantities(order))
+        got = placed.client_order_id, placed.limit_price
+        if (*got, alpaca_options.ordered(placed)) != sent:
+            raise BrokerError(NOT_THE_ONE_SENT)
+        self._parents |= {part.id: placed.id for part in placed.legs or ()}
+        return self._result(placed, False)
 
     def _look_up(self, client_order_id: str) -> BrokerOrder:
         """Find an order whose answer was lost. It is never sent again."""
@@ -1223,6 +1596,56 @@ class AlpacaPaperBroker:
             raise OrderRefused(f"Refused: the account does not {side} that many shares")
         return holding
 
+    def _refuse_uncovering(
+        self, order: Order, records: Sequence[OrderRecord], held: dict[str, Holding]
+    ) -> None:
+        """No sale of shares that a call still waiting to be sold would stand on.
+
+        The sale of a call that was bought is none of those.
+        """
+
+        def opens_a_call(key: str, quantity: Decimal) -> bool:
+            name, option = read_key(key)
+            if name != order.underlying or option is None or option.right != "call":
+                return False
+            size = held[key].qty if key in held else Decimal(0)
+            return quantity < 0 and size + quantity < 0
+
+        for record in records:
+            size = sum(map(abs, record.quantities.values()))
+            left = 1 - self._filled.get(record.broker_order_id, Decimal(0)) / size
+            calls = any(
+                opens_a_call(key, quantity * left)
+                for key, quantity in record.quantities.items()
+            )
+            if record.status == "open" and calls and order.legs[0].side == "sell":
+                raise OrderRefused(
+                    f"Refused: order {record.broker_order_id} sells calls on this "
+                    "stock. Cancel it before the shares go."
+                )
+
+    def _check_closable_options(
+        self, order: Order, held: dict[str, Holding], records: Sequence[OrderRecord]
+    ) -> None:
+        """Every leg closes what is held and free. All of them go in one order."""
+        for key, size in order_quantities(order).items():
+            entries = self._opening(records, held, key)
+            if entries:
+                raise OrderRefused(
+                    f"Refused: entry {entries[0]} is still open in this option. Cancel "
+                    "it first, then close what is held."
+                )
+            item = held.get(key)
+            if item is None or item.qty * size >= 0 or abs(item.qty) < abs(size):
+                raise OrderRefused(
+                    "Refused: the account does not hold that many of one of these "
+                    "options, or holds the other side"
+                )
+            if item.qty_available < abs(size):
+                raise OrderRefused(
+                    "Refused: open orders reserve these options. Cancel them first."
+                )
+
     def _free_shares(
         self, order: Order, cancelled: list[str], send_by: datetime
     ) -> None:
@@ -1233,8 +1656,12 @@ class AlpacaPaperBroker:
         """
         symbol = order.underlying
         held = self._holdings()[0]
-        holding = self._closable(order, held)
         records = self.order_history()
+        if options.is_option(order):
+            self._check_closable_options(order, held, records)
+            return
+        holding = self._closable(order, held)
+        self._refuse_uncovering(order, records, held)
         entries = self._opening(records, held, symbol)
         if entries:
             # Its stop would wake for the whole of it, past what this leaves. And Alpaca
@@ -1476,9 +1903,10 @@ class AlpacaPaperBroker:
         }
         found = []
         for order in stops:
-            holding, buys = held.get(order.symbol), order.side == "buy"
+            symbol = our_key(order.symbol or "")
+            holding, buys = held.get(symbol), order.side == "buy"
             if holding is None:
-                opens = order.symbol not in unexplained.keys() | renamed
+                opens = symbol not in unexplained.keys() | renamed
             else:
                 opens = (holding.qty > 0) == buys
             if opens:

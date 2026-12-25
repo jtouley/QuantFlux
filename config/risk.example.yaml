@@ -11,6 +11,8 @@ options:
   max_premium_per_trade_pct: 0
   max_premium_total_pct: 0
   min_days_to_expiry: 7
+  max_spread_pct: 0         # widest bid to ask, in % of the middle; 0 refuses every option entry
+  indicative_quotes: false  # true lets paper entries go on Alpaca's free quotes, which are not the real ones
 shorts:                     # 0 refuses every short, whatever the account allows
   max_per_name_pct: 0
   max_gross_pct: 0

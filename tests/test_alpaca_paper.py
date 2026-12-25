@@ -216,7 +216,7 @@ def test_an_old_equity_snapshot_fails_entries_only(paper) -> None:
     [
         {"status": "a new state"},
         {"asset_class": "crypto", "symbol": "BTC/USD"},
-        {"asset_class": "us_option", "symbol": "ACME260417C00100000"},
+        {"asset_class": "us_option", "symbol": "ACME260417X00100000"},
         {"side": None},
         {"qty": None, "notional": "500"},
         {"filled_qty": None},
@@ -302,7 +302,10 @@ def test_a_fill_that_is_not_listed_yet_is_waited_for(paper) -> None:
 @pytest.mark.parametrize(
     ("asked", "why"),
     [
-        (order(leg(option=contract(100)), limit_price="5"), "option orders"),
+        (
+            order(leg(option=contract(100)), limit_price="5", quantity="1.5"),
+            "a fraction of a contract",
+        ),
         (order(leg(asset_class="crypto"), underlying="BTC/USD"), "crypto orders"),
         (order(leg("sell")), "a short without a stop"),
         (order(leg("sell"), quantity="1.5", attached_stop="105"), "sold short"),
