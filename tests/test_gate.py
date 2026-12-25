@@ -378,6 +378,11 @@ def test_closing_a_long_put_needs_cash_for_the_short_put() -> None:
     buy_stock = order(quantity=1)
     assert status(check, buy_stock, context(position(-2, PUT), cash=20_000)) == "fail"
     assert status(check, buy_stock, context(position(-2, PUT), cash=20_100)) == "pass"
+    held_put = check(buy_stock, context(position(-2, PUT), cash=20_000))
+    assert held_put.detail == "Short puts would exceed long puts and free cash"
+    no_puts = check(buy_stock, context(cash=50))
+    assert no_puts.status == "fail"
+    assert no_puts.detail == "The order can cost more than the free cash"
     spread_stop = order(
         leg("sell", option=PUT),
         leg("sell", option=FAR_PUT),
