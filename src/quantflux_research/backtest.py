@@ -36,6 +36,7 @@ import json
 import math
 import os
 import random
+import re
 import statistics
 import sys
 from collections.abc import Callable, Iterable
@@ -62,6 +63,7 @@ from quantflux_research.trading_costs import LEVELS, Level, trading_costs
 TRADING_DAYS = 252
 BLOCK_DAYS = 21
 RESAMPLES = 1000
+STRATEGY_ID = r"[a-z][a-z0-9-]{1,63}"
 EULER_GAMMA = 0.5772156649015329
 
 
@@ -198,7 +200,7 @@ class StrategyFile(BaseModel):
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
-    id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,63}$")
+    id: str = Field(pattern=f"^{STRATEGY_ID}$")
     asset_classes: frozenset[str]
     universe: frozenset[str] = Field(min_length=1)
     research: Research
@@ -703,9 +705,23 @@ class ShortReport(Strict):
     limits: tuple[str, ...]
 
 
+class RivalReport(Strict):
+    """The strategy against another one on the same days, both at the judged costs
+    and each on its own middle start day."""
+
+    strategy: str
+    strategy_sha256: str
+    cagr: Interval
+    excess_cagr: Interval  # this strategy's less the rival's
+    beats_rival: bool
+    # The bar: the interval of the excess is above zero against both.
+    beats_benchmark_and_rival: bool
+
+
 @dataclass
 class Outcome:
     by_cost: CostedScores
+    kept: Series  # the run that is judged
     starts: Starts | None
     shorts: ShortReport | None
 
@@ -831,6 +847,8 @@ class BacktestReport(Strict):
     starts: Starts | None = None
     # Set for a strategy with short legs.
     shorts: ShortReport | None = None
+    # Set when it was run against another strategy.
+    rival: RivalReport | None = None
     notes: list[str]
     method: str
     # Set on an answer, never in what is recorded: a proposal cites it.
@@ -862,7 +880,14 @@ class Backtester:
         strategy: StrategyFile,
         strategy_sha256: str,
         bars: Bars,
+        rival: "Backtester | None" = None,
     ) -> None:
+        self.rival = rival
+        if rival is not None and len(rival.research.variants()) > 1:
+            raise ValueError(
+                f"{rival.strategy.id} has a grid. A strategy is compared with one "
+                "fixed rule, never with the best of several picked on the same days"
+            )
         self.lake = lake
         self.strategy = strategy
         self.sha = strategy_sha256
@@ -984,7 +1009,33 @@ class Backtester:
         if any(signal.short for signal, _ in runs):
             shorts = self._shorts(runs, by_start, benchmarks[judge], trials)
         starts = _starts(by_start) if len(by_start) > 1 else None
-        return Outcome(CostedScores(**scored), starts, shorts)
+        return Outcome(CostedScores(**scored), by_start[middle], starts, shorts)
+
+    def _against(
+        self, found: Outcome, windows: list[Window], trials: int
+    ) -> RivalReport | None:
+        """The judged run against the rival's own on the same days. It is a look at
+        the rival on those days, so it is one of its trials and never sealed data."""
+        rival = self.rival
+        if rival is None:
+            return None
+        whole = Window(start=windows[0].start, end=windows[-1].end)
+        rival._guard(whole)
+        (signal,) = rival.research.variants()
+        rival._record_trials([signal], whole)
+        judge = trading_costs().judge_under
+        runs = [(signal, window) for window in windows]
+        series = [rival._joined(runs, judge, None, s) for s in rival._starts]
+        against = score(found.kept, series[_middle(series)], trials)
+        beats = against.beats_benchmark
+        return RivalReport(
+            strategy=rival.strategy.id,
+            strategy_sha256=rival.sha,
+            cagr=against.benchmark_cagr,
+            excess_cagr=against.excess_cagr,
+            beats_rival=beats,
+            beats_benchmark_and_rival=beats and _judged(found.by_cost).beats_benchmark,
+        )
 
     def _shorts(
         self,
@@ -1193,7 +1244,14 @@ class Backtester:
                 )
             )
         best = max(range(len(results)), key=lambda i: results[i].scores.sharpe.estimate)
-        return self._report("train", window, outcomes[best], notes, variants=results)
+        return self._report(
+            "train",
+            window,
+            outcomes[best],
+            notes,
+            variants=results,
+            rival=self._against(outcomes[best], [window], trials),
+        )
 
     def validation(self) -> BacktestReport:
         """Walk-forward by year: each year runs the variant best before it."""
@@ -1214,8 +1272,11 @@ class Backtester:
             chosen = self._best(signals, history)
             folds.append(Fold(year=year, signal=chosen))
             runs.append((chosen, fold))
-        scores = self._score(runs, trials, notes)
-        return self._report("validation", window, scores, notes, folds=folds)
+        found = self._score(runs, trials, notes)
+        rival = self._against(found, [fold for _, fold in runs], trials)
+        return self._report(
+            "validation", window, found, notes, folds=folds, rival=rival
+        )
 
     def sealed(self) -> BacktestReport:
         """Score unspent sealed data once, with the variant best before it."""
@@ -1425,6 +1486,23 @@ def load_bars(lake: Path, symbols: set[str]) -> Bars:
     return Bars(series)
 
 
+def load_tester(
+    lake: Path, directory: Path, strategy_id: str, against: str | None = None
+) -> "Backtester":
+    """A registered strategy ready to run, with a rival to compare it with if named."""
+    if against == strategy_id:
+        raise ValueError("A strategy is not compared with itself")
+    ids = [strategy_id, *([against] if against else [])]
+    if not all(re.fullmatch(STRATEGY_ID, name) for name in ids):
+        raise ValueError("Not a strategy id")
+    loaded = [load_strategy(directory / f"{name}.yaml") for name in ids]
+    symbols = {s for strategy, _ in loaded for s in strategy.universe}
+    symbols |= {strategy.research.benchmark for strategy, _ in loaded}
+    bars = load_bars(lake, symbols)
+    rival = Backtester(lake, *loaded[1], bars) if against else None
+    return Backtester(lake, *loaded[0], bars, rival)
+
+
 def strategies_dir() -> Path:
     return Path(os.environ.get("QUANTFLUX_STRATEGIES", "strategies")).resolve()
 
@@ -1433,16 +1511,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("train", "validation", "sealed", "freeze"))
     parser.add_argument("strategy")
+    parser.add_argument(
+        "--against",
+        metavar="STRATEGY",
+        help="train and validation: also compare with this strategy on the same days",
+    )
     args = parser.parse_args()
     try:
         lake = lake_root()
-        strategy, sha = load_strategy(strategies_dir() / f"{args.strategy}.yaml")
+        if args.against and args.action not in ("train", "validation"):
+            raise ValueError("--against goes with train and validation only")
         if args.action == "freeze":
+            strategy, sha = load_strategy(strategies_dir() / f"{args.strategy}.yaml")
             freeze(lake, strategy.id, sha)
             print(f"Froze {strategy.id} at {sha}")
             return
-        symbols = set(strategy.universe) | {strategy.research.benchmark}
-        tester = Backtester(lake, strategy, sha, load_bars(lake, symbols))
+        tester = load_tester(lake, strategies_dir(), args.strategy, args.against)
         report = getattr(tester, args.action)()
     except (OSError, ValueError) as exc:
         sys.exit(f"Backtest refused: {exc}")

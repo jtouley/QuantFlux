@@ -19,6 +19,7 @@ from quantflux_research.backtest import (
     Taxes,
     Window,
     load_strategy,
+    load_tester,
     rebalance_days,
     signal_targets,
     signed_targets,
@@ -406,6 +407,58 @@ def test_both_ends_and_no_stock_in_two_legs() -> None:
     floor = signal.model_copy(update={"min_dollar_volume": 2e7})
     context = FeatureContext(bars=Bars(thin))
     assert "S0" not in signed_targets(Bars(thin), names, floor, context)(DAYS[1])
+
+
+# Against a second strategy ----------------------------------------------------------
+
+
+def test_a_report_can_be_held_to_a_second_strategy(tmp_path: Path) -> None:
+    def picks(select: str) -> dict:
+        params = {"lookback_days": 40}
+        return {"feature": "momentum", "params": params, "count": 3, "select": select}
+
+    def pair(ours: str, theirs: str) -> Backtester:
+        rival = strategy(tmp_path, theirs, signal=picks(theirs))
+        found = strategy(tmp_path, ours, signal=picks(ours))
+        return Backtester(found.lake, found.strategy, found.sha, found.bars, rival)
+
+    winner = pair("top", "bottom")
+    for report in (winner.train(), winner.validation()):
+        rival = report.rival
+        assert rival and rival.strategy == "bottom" and rival.beats_rival
+        gap = report.scores.cagr.estimate - rival.cagr.estimate
+        assert rival.excess_cagr.estimate == pytest.approx(gap) and gap > 0
+        both = report.scores.beats_benchmark
+        assert rival.beats_benchmark_and_rival == both
+    loser = pair("bottom", "top").train()
+    assert loser.rival and not loser.rival.beats_rival
+    assert not loser.rival.beats_benchmark_and_rival
+    # The rival's own score on those days is the one it was compared at.
+    alone = strategy(tmp_path, "top", signal=picks("top")).train()
+    assert loser.rival.cagr.estimate == pytest.approx(alone.scores.cagr.estimate)
+    # It was looked at, so it is counted as one of its trials.
+    assert list((winner.lake / "eval" / "trials" / "bottom").glob("*.json"))
+
+
+def test_what_cannot_be_a_rival(tmp_path: Path) -> None:
+    ours = strategy(tmp_path)
+    grid = strategy(tmp_path, "many", grid=[{"count": 1}])
+    with pytest.raises(ValueError, match="one fixed rule"):
+        Backtester(ours.lake, ours.strategy, ours.sha, ours.bars, grid)
+    early = SPLIT | {
+        "train": {"start": "2019-02-01", "end": "2019-06-28"},
+        "validation": {"start": "2019-07-01", "end": "2019-10-31"},
+        "sealed": {"start": "2019-11-01", "end": "2019-12-31"},
+    }
+    sealed = strategy(tmp_path, "early", split=early)
+    ours = Backtester(ours.lake, ours.strategy, ours.sha, ours.bars, sealed)
+    with pytest.raises(ValueError, match="reaches into the sealed period"):
+        ours.train()
+    with pytest.raises(ValueError, match="with itself"):
+        load_tester(tmp_path, tmp_path, "early", "early")
+    for ids in (("../early", None), ("early", "../many")):
+        with pytest.raises(ValueError, match="Not a strategy id"):
+            load_tester(tmp_path, tmp_path, *ids)
 
 
 # Looks taken elsewhere ------------------------------------------------------------

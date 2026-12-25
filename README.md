@@ -542,6 +542,10 @@ strategy and the buy-and-hold benchmark are liquidated and taxed at the end.
   The report shows a short strategy at 0%, 25%, 100% and 300% a year, says that
   the fee decides the answer, and is judged under 300% (`judge_fee`, the owner's
   to change). The paper scorecard does not compare shorts yet.
+- `--against <strategy>` (the `backtest` tool's `against`) also compares the
+  judged run with a second registered strategy on the same days, such as the
+  owner's own rule, and says whether it beats both that and the benchmark. The
+  second one has no grid, and its own sealed period is never read.
 - `quantflux-looks` records tests run outside these tools, such as in a script:
   how many, on which features and dates. They count in every evaluation and
   backtest on overlapping dates, and a sealed window they read is refused to a
