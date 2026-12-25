@@ -1,4 +1,5 @@
-"""FRED series observations: the adapter type, and the reader of a series.
+"""FRED series observations: the adapter type. No tool reads one: the three series
+in the catalog are barred by their terms.
 
 The API key travels as a query parameter. It is never stored: the fetcher adds
 it to the request only, and manifests, landing files and errors hold the
@@ -8,7 +9,7 @@ request URL without it.
 import json
 import re
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -28,9 +29,7 @@ from quantflux_research.store import (
     VERSION_PATTERN,
     RawFetch,
     RawPayload,
-    manifests,
     new_version,
-    read_payload,
     save_manifest,
 )
 
@@ -116,17 +115,3 @@ def observations(raw: bytes) -> list[tuple[date, Decimal]]:
             raise ValueError("Invalid FRED observation value")
         values[observed] = value
     return sorted(values.items())
-
-
-def latest_series(
-    root: Path, source_id: str, retrieved_by: datetime
-) -> SeriesSnapshot | None:
-    """The newest snapshot retrieved at or before a cutoff."""
-    for snapshot in manifests(root, source_id, SeriesSnapshot, newest_first=True):
-        if snapshot.retrieved_at <= retrieved_by:
-            return snapshot
-    return None
-
-
-def read_series(root: Path, snapshot: SeriesSnapshot) -> list[tuple[date, Decimal]]:
-    return observations(read_payload(root, snapshot))

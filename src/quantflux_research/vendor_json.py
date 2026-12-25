@@ -110,9 +110,16 @@ def save(
     return save_manifest(root, source.id, entry)
 
 
-def _check_drop(root: Path, source_id: str, period: str, records: int) -> None:
+def check_drop(
+    root: Path,
+    source_id: str,
+    period: str,
+    records: int,
+    model: type[RawPayload] = JsonFile,
+) -> None:
     """Refuse a load that lost most of what the accepted copy of its period holds."""
-    held = {e.period: e.records for e in newest_per_period(root, source_id)}
+    found = store.newest_per_period(root, source_id, model)
+    held = {e.period: e.records for e in found}
     before = held.get(period, 0)
     if records < before * ingestion().row_drop_refuse_fraction:
         raise ValueError(
@@ -131,7 +138,7 @@ def _accept(
     records: int,
 ) -> JsonFile:
     if "accept_drop" not in scope:
-        _check_drop(root, source.id, period, records)
+        check_drop(root, source.id, period, records)
     pages = [(f.url, f.content, f.retrieved_at) for f in fetches]
     return save(root, source, period, pages, records)
 

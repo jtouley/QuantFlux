@@ -35,6 +35,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from quantflux_research.build import BuildManifest, file_sha256, latest_build
 from quantflux_research.calendar import EXCHANGE
 from quantflux_research.contracts import Contract, load_contracts, stale_contracts
+from quantflux_research.csv_file import CsvFile
 from quantflux_research.quality import QualityResult
 from quantflux_research.registry import load_catalog
 from quantflux_research.sec_datasets import DatasetFile
@@ -474,7 +475,7 @@ class BuildProvenance(Strict):
     warehouse_sha256: str
     model: str
     model_contract_version: str
-    sources: dict[str, list[DatasetFile | JsonFile]]
+    sources: dict[str, list[DatasetFile | JsonFile | CsvFile]]
     quality_warnings: list[QualityResult] = Field(
         default_factory=list,
         description="Quality rules on this model or its inputs that did not pass "

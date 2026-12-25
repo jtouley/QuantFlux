@@ -9,13 +9,22 @@ source:
 max_bytes: 16777216
 access: private
 license_url: https://fred.stlouisfed.org/legal/
+terms:
+  read_on: 2026-12-25
+  may_store: false # until the owner holds written permission; name it here
+  basis:
+    - "https://fred.stlouisfed.org/legal/ (FRED Services Terms of Use), Prohibitions for FRED API (l): you may not use the API in connection with storing, caching, or archiving any portion of the FRED Services or FRED Content, or incorporating any FRED Content in any database, compilation, archive, cache, or other medium. This bars the lake and any private Hugging Face copy."
+    - "Same page, Prohibitions for FRED API (k), bars use in connection with the development or training of any software program or system or machine learning. Whether a model may read a derived value is not said; with no stored copy the question does not arise."
+    - "https://fred.stlouisfed.org/docs/api/terms_of_use.html: the API's own page says a series owner's restrictions still apply. The terms above name the FRED API among the services they cover."
+    - "FRED tags it Copyrighted: Citation Required, with no note of its own."
+    - "The publisher, https://www.chicagofed.org/utilities/legal-notices: permission is given to reproduce written materials provided that reproduction is not for the purpose of private and/or commercial gain, and uploading or creating derivative works is expressly prohibited. This project trades for its owner's gain, so the grant does not reach it. Neither NFCI page gives another."
 requests_per_second: 2
 rate_limit_scope: FRED allows 120 requests per minute per API key
 user_agent_required: false
 refresh: weekdays
 row_grain: One observation date and its value as FRED published it on the retrieval date.
 caveats:
-  - "Weekly, ending Friday. Federal Reserve Bank of Chicago. FRED marks it copyrighted with citation required. Keep private."
+  - "Weekly, ending Friday. Federal Reserve Bank of Chicago."
   - "The Chicago Fed revises the whole history every week. A snapshot holds the history as revised on its retrieval date, not as first published."
   - A snapshot is what FRED showed when it was retrieved. Values are available from the snapshot's retrieval time, never earlier.
   - Missing observations appear as "." and are skipped.

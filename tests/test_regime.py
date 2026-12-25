@@ -1,15 +1,19 @@
-"""FRED ingestion, the regime rule, and the regime reaching the risk gate."""
+"""The regime rule on made-up files, its reach to the risk gate, and FRED's adapter."""
 
 import asyncio
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
 
+import duckdb
 import httpx
 import pytest
+import yaml
 from exec_fixtures import LIMITS, STRATEGY, order
+from fsi_fixtures import fsi_csv, held_since, load_fsi, today, wave
 from ingest_fixtures import landing_docs, no_pause
 from mcp.shared.memory import create_connected_server_and_client_session
 
@@ -17,12 +21,18 @@ from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
 from quantflux_exec.models import Quote
 from quantflux_exec.server import Gateway
-from quantflux_research import fred, ingest, store
-from quantflux_research.regime import RegimeRule, load_rule, query_regime
-from quantflux_research.registry import load_catalog
+from quantflux_research import fred, ingest, server, store
+from quantflux_research.backup import backup
+from quantflux_research.build import build
+from quantflux_research.calendar import EXCHANGE, load_calendar, sessions
+from quantflux_research.contracts import load_contracts
+from quantflux_research.csv_file import held_at, series
+from quantflux_research.regime import _sessions_behind, load_rule, query_regime
+from quantflux_research.registry import load_catalog, refuse_barred
 from quantflux_research.server import create_server
 
 KEY = "0123456789abcdef0123456789abcdef"
+ROOT = Path(__file__).parents[1]
 SERIES = ("fred-vixcls", "fred-baa10y", "fred-nfci")
 
 
@@ -44,11 +54,6 @@ def payload(last: date, values: list[str], step: int = 1) -> bytes:
     return json.dumps({"observations": rows}).encode()
 
 
-def history(latest: str, count: int = 300) -> list[str]:
-    """count - 1 values from 1 to 100 in a cycle, then the latest value."""
-    return [str(1 + n % 100) for n in range(count - 1)] + [latest]
-
-
 def load(root: Path, bodies: dict[str, bytes]) -> dict:
     seen = []
 
@@ -64,19 +69,8 @@ def load(root: Path, bodies: dict[str, bytes]) -> dict:
     return snaps
 
 
-def calm_lake(root: Path, today: date, vix: str = "50", spread: str = "50") -> None:
-    load(
-        root,
-        {
-            "fred-vixcls": payload(today - timedelta(days=1), history(vix)),
-            "fred-baa10y": payload(today - timedelta(days=1), history(spread)),
-            "fred-nfci": payload(today - timedelta(days=3), history("50"), step=7),
-        },
-    )
-
-
 def test_api_key_never_lands_in_the_lake(tmp_path: Path) -> None:
-    calm_lake(tmp_path, date(2026, 3, 4))
+    load(tmp_path, {s: payload(date(2026, 3, 4), ["1"]) for s in SERIES})
     stored = b"".join(
         path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()
     )
@@ -124,7 +118,6 @@ def test_a_payload_the_reader_cannot_use_is_kept_but_never_a_snapshot(
     assert "missing observations" in doc["problem"] and doc["manifest"] is None
     assert KEY not in doc["fetches"][0]["url"]
     assert not (tmp_path / "manifests").exists()
-    assert fred.latest_series(tmp_path, "fred-vixcls", datetime.now(UTC)) is None
 
 
 def test_ingest_refuses_bad_keys(tmp_path: Path) -> None:
@@ -154,77 +147,266 @@ def test_missing_values_are_skipped() -> None:
     assert fred.observations(body) == [(date(2026, 1, 1), Decimal(1))]
 
 
-def test_rule_ships_with_the_package() -> None:
+def new_york(day: date, hour: int = 11) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, tzinfo=EXCHANGE)
+
+
+def read(root: Path, at: datetime):
+    return query_regime(root, at, at, load_rule())
+
+
+def held(root: Path, day: date, at: datetime, **file) -> None:
+    """A lake whose newest copy was fetched at `at` and reads as that day's file."""
+    held_since(root, load_fsi(root, fsi_csv(day, **file)), at)
+
+
+def test_the_rule_ships_and_reads_only_what_may_be_stored() -> None:
     rule = load_rule()
-    assert {c.source_id for c in rule.components} == set(SERIES)
-    assert set(SERIES) <= set(load_catalog())
+    assert [c.source_id for c in rule.components] == ["ofr-fsi"]
+    refuse_barred(load_catalog()[c.source_id] for c in rule.components)
+    assert load_contracts()["ofr_fsi"].column(rule.components[0].column)
 
 
-def at(today: date) -> datetime:
-    return datetime.combine(today, datetime.min.time(), UTC) + timedelta(hours=20)
+TUESDAY = date(2026, 3, 10)
 
 
 def test_calm_and_stressed(tmp_path: Path) -> None:
-    today = datetime.now(UTC).date()
-    calm_lake(tmp_path, today)
-    now = datetime.now(UTC)
-    calm = query_regime(tmp_path, now, now, load_rule())
-    assert calm.state == "calm"
-    assert [r.percentile for r in calm.components] == [Decimal("50.3")] * 3
-    assert calm.components[0].history == 300
+    held(tmp_path, TUESDAY, new_york(TUESDAY))
+    calm = read(tmp_path, new_york(TUESDAY, 12))
+    (reading,) = calm.components
+    assert calm.state == "calm" and 45 < reading.percentile < 60
+    assert reading.observation_date == "2026-03-06" and reading.sessions_behind == 1
+    assert calm.as_of == new_york(TUESDAY, 12)
 
-    calm_lake(tmp_path, today, vix="99")
-    now = datetime.now(UTC)
-    one = query_regime(tmp_path, now, now, load_rule())
-    assert (one.state, one.stressed_components) == ("calm", 1)
+    held(tmp_path, TUESDAY, new_york(TUESDAY, 13), latest=4.9)
+    assert read(tmp_path, new_york(TUESDAY, 14)).state == "stressed"
+    # Asked about noon, it still says what was held at noon.
+    assert read(tmp_path, new_york(TUESDAY, 12)).state == "calm"
 
-    calm_lake(tmp_path, today, vix="99", spread="100")
-    now = datetime.now(UTC)
-    stressed = query_regime(tmp_path, now, now, load_rule())
-    assert (stressed.state, stressed.stressed_components) == ("stressed", 2)
-    assert stressed.components[1].percentile == 100
 
-    earlier = query_regime(tmp_path, calm.as_of, now, load_rule())
-    assert earlier.state == "calm"
+def test_a_later_correction_is_not_known_before_it_was_fetched(tmp_path: Path) -> None:
+    held(tmp_path, TUESDAY, new_york(TUESDAY))
+    before = read(tmp_path, new_york(TUESDAY, 12))
+    raised = lambda n: wave(n) + 1  # noqa: E731
+    held(tmp_path, TUESDAY, new_york(TUESDAY, 13), value=raised, latest=4.0)
+    again = read(tmp_path, new_york(TUESDAY, 12))
+    assert again == before
+    after = read(tmp_path, new_york(TUESDAY, 14)).components[0]
+    assert (after.value, before.components[0].value) == (Decimal(4), Decimal(3))
+    with pytest.raises(ValueError, match="No ofr-fsi snapshot by as_of"):
+        read(tmp_path, new_york(TUESDAY, 10))
+
+
+@pytest.mark.parametrize(
+    ("last", "asked", "behind"),
+    [
+        (date(2026, 11, 20), date(2026, 11, 23), 0),  # a weekend is no session
+        (date(2026, 11, 23), date(2026, 11, 27), 2),  # the day after Thanksgiving
+        (date(2026, 12, 22), date(2026, 12, 28), 2),  # the Monday after Christmas
+        (date(2026, 11, 9), date(2026, 11, 13), 3),  # after Veterans Day
+        (date(2026, 4, 1), date(2026, 4, 6), 1),  # Easter Monday
+        (date(2026, 11, 6), date(2026, 11, 13), None),  # four sessions
+        (date(2026, 11, 20), date(2026, 11, 30), None),  # hidden by the holiday
+    ],
+)
+def test_staleness_counts_sessions_not_days(
+    tmp_path: Path, last: date, asked: date, behind: int | None
+) -> None:
+    body = fsi_csv(asked, last=last)
+    assert body.splitlines()[-1].startswith(str(last).encode())
+    held_since(tmp_path, load_fsi(tmp_path, body), new_york(asked, 9))
+    if behind is None:
+        with pytest.raises(ValueError, match="is stale: 4 sessions"):
+            read(tmp_path, new_york(asked))
+    else:
+        assert read(tmp_path, new_york(asked)).components[0].sessions_behind == behind
+
+
+def test_one_fetch_a_day_is_enough_on_every_session_to_the_end_of_2028() -> None:
+    """The OFR publishes on federal business days, two behind. The day before's copy
+    is read; the 48 hours then hold over every weekend, and 3 sessions every holiday."""
+    federal = {c.day for c in load_calendar().closures if c.reason != "Good Friday"}
+    for year in range(2026, 2029):
+        october = [date(year, 10, day) for day in range(8, 15)]
+        federal |= {next(day for day in october if day.weekday() == 0)}
+        veterans = date(year, 11, 11)
+        shift = {5: -1, 6: 1}.get(veterans.weekday(), 0)
+        federal |= {veterans + timedelta(days=shift)}
+
+    def back(day: date, steps: int) -> date:
+        """The business day `steps` before the newest one up to `day`."""
+        while True:
+            if day.weekday() < 5 and day not in federal:
+                if steps == 0:
+                    return day
+                steps -= 1
+            day -= timedelta(days=1)
+
+    limit = load_rule().components[0].max_sessions_behind
+    behind = [
+        _sessions_behind(back(day - timedelta(days=1), 2), day)
+        for day in sessions(date(2026, 1, 15), date(2028, 12, 29))
+    ]
+    assert max(behind) == limit  # no slack that a stale copy could hide in
 
 
 def test_missing_stale_or_thin_data_is_an_error(tmp_path: Path) -> None:
-    now = datetime.now(UTC)
-    rule = load_rule()
-    with pytest.raises(ValueError, match="No fred-vixcls snapshot"):
-        query_regime(tmp_path, now, now, rule)
-    calm_lake(tmp_path, now.date())
-    now = datetime.now(UTC)
+    rule, now = load_rule(), new_york(TUESDAY)
+    with pytest.raises(ValueError, match="No ofr-fsi snapshot"):
+        read(tmp_path, now)
+    held(tmp_path, TUESDAY, now)
     with pytest.raises(ValueError, match="too old"):
-        query_regime(tmp_path, now + timedelta(hours=49), now + timedelta(days=3), rule)
+        read(tmp_path, now + timedelta(hours=48, seconds=1))
     with pytest.raises(ValueError, match="future"):
         query_regime(tmp_path, now + timedelta(minutes=1), now, rule)
     with pytest.raises(ValueError, match="timezone"):
         query_regime(tmp_path, now.replace(tzinfo=None), now, rule)
-    strict = rule.model_copy(update={"min_history": 301})
-    with pytest.raises(ValueError, match="too little history"):
-        query_regime(tmp_path, now, now, strict)
     greedy = rule.model_copy(update={"stressed_when_at_least": 4})
     with pytest.raises(ValueError, match="more stressed components"):
         query_regime(tmp_path, now, now, greedy)
+    with pytest.raises(ValueError, match="too little history"):
+        held(tmp_path / "cut", TUESDAY, now, count=2000)
+        read(tmp_path / "cut", now)
+    # Past the declared calendar nothing is guessed.
+    with pytest.raises(ValueError, match="declared range"):
+        _sessions_behind(date(2028, 12, 28), date(2029, 1, 3))
+    # A day that has not ended cannot have been observed.
+    with pytest.raises(ValueError, match="is not before"):
+        _sessions_behind(TUESDAY, TUESDAY)
 
-    old = tmp_path / "old"
-    load(old, {"fred-vixcls": payload(now.date() - timedelta(days=7), history("1"))})
-    one = RegimeRule.model_validate(
-        rule.model_dump()
-        | {"stressed_when_at_least": 1, "components": [rule.components[0]]}
+
+@pytest.mark.parametrize(
+    ("spoil", "said"),
+    [
+        (lambda b: b.replace(b"OFR FSI", b"FSI", 1), "cannot be read"),
+        (lambda b: b.replace(b"3.000,3.000", b"3.000,30.00"), "categories_add_up"),
+        (lambda b: b.replace(b"3.000,3.000", b"n/a,3.000"), "values_are_read"),
+        (lambda b: b + b.splitlines()[-1] + b"\n", "one_row_per_day"),
+        (lambda b: b.splitlines()[0] + b"\n", "has_rows"),
+        (lambda b: b"<html>busy</html>", "cannot be read"),
+        # A second column of the same name: which one is the index?
+        (lambda b: b.replace(b"markets\n", b"markets,OFR FSI\n"), "a column twice"),
+        (lambda b: b.replace(b"Date,", b"ofr fsi,Date,"), "a column twice"),
+        (lambda b: fsi_csv(today(), last=today()), "two_business_days_behind"),
+    ],
+)
+def test_a_file_that_breaks_its_contract_is_never_read(
+    tmp_path: Path, spoil, said: str
+) -> None:
+    good = load_fsi(tmp_path, fsi_csv(today()))
+    with pytest.raises(ingest.Refused, match=said) as refused:
+        load_fsi(tmp_path, spoil(fsi_csv(today())))
+    assert "3.000" not in str(refused.value)  # the refresh's log is public
+    assert held_at(tmp_path, "ofr-fsi", datetime.now(UTC)) == good
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        # A quote in a column nobody contracted once hid the rows after it.
+        lambda rows: [
+            f"{row},{'Notes' if n == 0 else chr(34) + 'p' if n == 2598 else 'p'}"
+            for n, row in enumerate(rows)
+        ],
+        lambda rows: [*rows[:-1], " " + rows[-1]],
+        lambda rows: [rows[0], *reversed(rows[1:])],
+    ],
+)
+def test_what_is_read_is_what_was_judged(tmp_path: Path, spoil) -> None:
+    rows = fsi_csv(today(), latest=4.9).decode().splitlines()
+    load_fsi(tmp_path, "\n".join(spoil(rows)).encode())
+    entry = held_at(tmp_path, "ofr-fsi", datetime.now(UTC))
+    values = series(tmp_path, entry, "ofr-fsi", "ofr_fsi")
+    assert len(values) == 2600 and values[-1][1] == Decimal("4.9")
+
+
+def test_an_older_file_never_replaces_a_newer_one(tmp_path: Path) -> None:
+    newest = fsi_csv(today())
+    load_fsi(tmp_path, newest)
+    load_fsi(tmp_path, newest)  # the same file again, as on a weekend
+    with pytest.raises(ingest.Refused, match="ends before the accepted copy"):
+        load_fsi(tmp_path, fsi_csv(today() - timedelta(days=7)))
+
+
+def test_a_rejection_counts_from_when_it_was_made(tmp_path: Path) -> None:
+    good = load_fsi(tmp_path, fsi_csv(today()))
+    bad = load_fsi(tmp_path, fsi_csv(today(), latest=4.9))
+    held_then = held_at(tmp_path, "ofr-fsi", bad.retrieved_at)
+    store.decide(
+        tmp_path, "ofr-fsi", bad.dataset_version, type(bad), "reject", "a test"
     )
-    with pytest.raises(ValueError, match="stale"):
-        query_regime(old, now + timedelta(seconds=1), now + timedelta(seconds=1), one)
-    empty = tmp_path / "empty"
-    load(empty, {"fred-vixcls": json.dumps({"observations": []}).encode()})
-    later = datetime.now(UTC)
-    with pytest.raises(ValueError, match="no observations"):
-        query_regime(empty, later, later, one)
+    now = datetime.now(UTC)
+    assert held_then == bad and held_at(tmp_path, "ofr-fsi", now) == good
+    log = tmp_path / "rejected" / "ofr-fsi.jsonl"
+    entry = json.loads(log.read_text())
+    later = {**entry, "at": (now + timedelta(hours=1)).isoformat()}
+    log.write_text(json.dumps(later) + "\n")
+    assert held_at(tmp_path, "ofr-fsi", now) == bad
+
+
+def test_a_file_that_lost_most_of_its_days_is_refused(tmp_path: Path) -> None:
+    load_fsi(tmp_path, fsi_csv(today()))
+    with pytest.raises(ingest.Refused, match="rows may be missing"):
+        load_fsi(tmp_path, fsi_csv(today(), count=1000))
+
+
+def test_the_index_is_built_from_the_same_file(tmp_path: Path) -> None:
+    load_fsi(tmp_path, fsi_csv(today()))
+    built = build(tmp_path)
+    warehouse = tmp_path / "builds" / built.build_id / "warehouse.duckdb"
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        found = con.execute(
+            "select count(*), last(ofr_fsi order by day) from staging.stg_ofr_fsi"
+        ).fetchone()
+    assert found == (2600, 3.0)
+    assert built.inputs["ofr-fsi"][0].records == 2600
+
+
+def test_no_regime_is_read_from_a_source_its_terms_bar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    load_fsi(tmp_path, fsi_csv(today()))  # data alone is not enough
+    catalog = load_catalog()
+    fsi = catalog["ofr-fsi"]
+    terms = fsi.terms.model_copy(update={"may_store": False})
+    barred_fsi = fsi.model_copy(update={"terms": terms})
+    monkeypatch.setattr(server, "load_catalog", lambda: catalog | {fsi.id: barred_fsi})
+
+    async def ask() -> str:
+        async with create_connected_server_and_client_session(
+            create_server(tmp_path)
+        ) as session:
+            result = await session.call_tool("get_regime", {})
+            assert result.isError
+            return result.content[0].text
+
+    assert "ofr-fsi: its publisher's terms" in asyncio.run(ask())
+    assert not (tmp_path / "results").exists()  # nothing for a proposal to cite
+
+
+def test_the_refresh_covers_each_regime_source_every_day() -> None:
+    """Fetched and backed up by a job that runs weekends too: a Friday copy is over
+    48 hours old on Monday."""
+    text = (ROOT / ".github/workflows/refresh.yml").read_text()
+    flow = yaml.safe_load(text)
+    fetched, daily = set(), set()
+    for job in flow["jobs"].values():
+        ran = "\n".join(step.get("run", "") for step in job["steps"])
+        sources = set(re.findall(r"quantflux-ingest ([a-z0-9-]+)", ran))
+        fetched |= sources
+        crons = re.findall(r"schedule == '([^']+)'", job["if"])
+        assert set(crons) <= {c["cron"] for c in flow[True]["schedule"]}
+        if any(cron.endswith(" * * *") for cron in crons):
+            daily |= sources
+    kept = {source for part in backup().datasets.values() for source in part.sources}
+    assert fetched <= kept
+    assert {c.source_id for c in load_rule().components} <= daily
 
 
 def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
-    calm_lake(tmp_path, datetime.now(UTC).date())
+    load_fsi(tmp_path, fsi_csv(today()))
+
+    picked: list[str] = []
 
     async def ask() -> dict:
         async with create_connected_server_and_client_session(
@@ -232,19 +414,23 @@ def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
         ) as session:
             result = await session.call_tool("get_regime", {})
             assert not result.isError, result.content
-            assert (
-                await session.call_tool("describe_dataset", {"source_id": "fred-nfci"})
-            ).structuredContent["loaded"] is True
-            version = result.structuredContent["components"][2]["dataset_version"]
-            provenance = await session.call_tool(
-                "get_provenance", {"source_id": "fred-nfci", "dataset_version": version}
+            # A reading of a moment the caller picks is no evidence for the gate.
+            past = await session.call_tool(
+                "get_regime", {"as_of": result.structuredContent["as_of"]}
             )
-            assert provenance.structuredContent["series_id"] == "NFCI"
+            assert not past.isError, past.content
+            picked.append(past.structuredContent["result_id"])
+            version = result.structuredContent["components"][0]["dataset_version"]
+            provenance = await session.call_tool(
+                "get_provenance", {"source_id": "ofr-fsi", "dataset_version": version}
+            )
+            assert provenance.structuredContent["records"] == 2600
             return result.structuredContent
 
     regime = asyncio.run(ask())
     assert regime["state"] == "calm"
     now = datetime.now(UTC)
+    clock = [now]
     gateway = Gateway(
         limits=LIMITS,
         limits_sha256="0" * 64,
@@ -256,7 +442,19 @@ def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
         },
         ledger=Ledger(tmp_path),
         results_dir=tmp_path / "results",
+        clock=lambda: clock[0],
     )
     proposal = gateway.propose(order(), "Calm regime", [regime["result_id"]], "Stop 90")
     report = gateway.check(proposal)
     assert report.passed, [c for c in report.checks if c.status == "fail"]
+    chosen = gateway.propose(order(), "Calm then", picked, "Stop 90")
+    checks = {c.name: c for c in gateway.check(chosen).checks}
+    assert checks["data_freshness"].detail == "No regime reading"
+    # Once it is old the same reading no longer lets an entry through.
+    later = now + timedelta(seconds=LIMITS.freshness.regime_seconds + 60)
+    clock[0] = later
+    quotes = {"ACME": Quote(price=Decimal(100), as_of=later)}
+    gateway.brokers["alpaca"] = SimBroker(Decimal(100_000), quotes)
+    checks = {c.name: c for c in gateway.check(proposal).checks}
+    assert checks["data_freshness"].status == "fail"
+    assert "Regime reading is" in checks["data_freshness"].detail

@@ -34,7 +34,12 @@ from quantflux_research.query import (
     screen_measures,
 )
 from quantflux_research.regime import RegimeResult, load_rule, query_regime
-from quantflux_research.registry import Source, adapter_type, load_catalog
+from quantflux_research.registry import (
+    Source,
+    adapter_type,
+    load_catalog,
+    refuse_barred,
+)
 from quantflux_research.results import record_result
 from quantflux_research.status import source_status
 from quantflux_research.store import lake_root, manifest_by_version, manifests
@@ -88,6 +93,20 @@ def _ticker(symbol: str) -> str:
     """Upper case, unless the case is mixed: BACpK is a preferred share's ticker."""
     symbol = symbol.strip()
     return symbol.upper() if symbol.islower() else symbol
+
+
+def _read_regime(
+    root: Path, sources: dict[str, Source], as_of: datetime | None
+) -> RegimeResult:
+    rule = load_rule()
+    refuse_barred(sources[c.source_id] for c in rule.components)
+    now = datetime.now(UTC)
+    result = query_regime(root, as_of or now, now, rule)
+    # The gate reads records named get_regime. A reading of the past, chosen by the
+    # caller, would let a calm yesterday stand in for a stressed today.
+    name = "get_regime" if as_of is None else "get_regime_history"
+    result_id = record_result(root, name, result.model_dump(mode="json"))
+    return result.model_copy(update={"result_id": result_id})
 
 
 def create_server(root: Path | None = None) -> FastMCP:
@@ -184,16 +203,16 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
-        """Calm or stressed as of a cutoff (default now), from FRED stress gauges.
+        """Calm or stressed as of a cutoff (default now), from OFR's stress index.
 
+        The index runs two business days behind; sessions_behind says how far. A
+        label is a limit on risk, not a tested signal.
         Each component reports its value, percentile within its trailing
         history and provenance. The result is recorded under result_id, which
-        an order proposal cites: the risk gate reads the regime from it.
+        an order proposal cites: the risk gate reads the regime from it. An answer
+        about an as_of you give is history: the gate does not take it.
         """
-        now = datetime.now(UTC)
-        result = query_regime(root, now if as_of is None else as_of, now, load_rule())
-        result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
-        return result.model_copy(update={"result_id": result_id})
+        return _read_regime(root, sources, as_of)
 
     def metric_tool(
         metric_id: str,

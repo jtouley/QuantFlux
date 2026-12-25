@@ -141,6 +141,27 @@ def test_nothing_is_overwritten_or_lost(tmp_path: Path, hub: Hub) -> None:
         push(hub, raw, "owner/other", PRICES)
 
 
+def test_a_rejection_reaches_a_lake_that_already_holds_the_log(
+    tmp_path: Path, hub: Hub
+) -> None:
+    here, server = tmp_path / "here", tmp_path / "server"
+    name = "rejected/massive-splits.jsonl"
+    _load(here, "massive-splits", "one")
+    _write(here / name, "first\n")
+    push(hub, here, REPO, PRICES)
+    pull(hub, server, REPO, PRICES)
+    _write(here / name, "first\nsecond\n")
+    push(hub, here, REPO, PRICES)
+    assert pull(hub, server, REPO, PRICES) == 1
+    assert (server / name).read_text() == "first\nsecond\n"
+    assert pull(hub, server, REPO, PRICES) == 0
+    _write(server / name, "first\nsecond\nits own\n")  # not sent yet: it stays
+    assert pull(hub, server, REPO, PRICES) == 0
+    _write(server / name, "another\n")
+    with pytest.raises(ValueError, match="disagree on rejected/massive-splits"):
+        pull(hub, server, REPO, PRICES)
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -169,5 +190,8 @@ def test_the_config_names_each_source_once() -> None:
     twice = {"a": {"sources": ["massive-splits"]}, "b": {"sources": ["massive-splits"]}}
     with pytest.raises(ValueError, match="one dataset only"):
         Backup.model_validate({"datasets": twice})
+    # A source whose terms bar a stored copy is refused, whoever lists it.
+    with pytest.raises(ValueError, match="fred-nfci: .* do not allow a stored copy"):
+        Backup.model_validate({"datasets": {"a": {"sources": ["fred-nfci"]}}})
     with pytest.raises(ValueError, match="one of the two"):
         Dataset()

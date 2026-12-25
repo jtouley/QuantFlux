@@ -96,6 +96,8 @@ schedule only from `main`, so nothing runs until this branch is merged there.
 - **SEC data sets, every Sunday:** fetch any file the lake does not hold
   (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
+- **The stress index behind `get_regime`, every day:** fetch it, check it against its
+  contract and push. Needs `HF_TOKEN`.
 
 A job without its secrets says so and stops. This repository is public, so the
 jobs print counts and rule names only and keep no artifacts. They serve nothing:
@@ -145,30 +147,44 @@ include archives. The result counts facts excluded for missing acceptance timest
 Each `get_fundamentals` result is recorded in the lake under `results/` and
 returns a `result_id`. Order proposals cite these IDs as evidence.
 
-## Load FRED and read the regime
+## Load the stress index and read the regime
 
-`get_regime` says whether the market is calm or stressed. It ranks the latest
-VIX close, the Baa corporate spread over 10-year Treasuries, and the Chicago
-Fed's NFCI against their own past 10 years. The regime is stressed when at least
-two of the three reach the 80th percentile. Those thresholds live in
-`semantic/regime.yaml` and are an untested starting point, so validate them
-before relying on them. Realized volatility from price bars is not included yet.
-
-All three series are copyrighted and need citation, so they are catalogued as
-private. Get a free key from FRED, then:
+`get_regime` says whether markets are calm or stressed. It takes the newest day of
+the Office of Financial Research's Financial Stress Index and ranks it against the
+index's own past 10 years; at the 80th percentile or above it is stressed. The OFR
+is part of the US Treasury, claims no copyright and asks for credit.
 
 ```sh
 export QUANTFLUX_LAKE="$PWD/lake"
-export QUANTFLUX_FRED_API_KEY=...   # never stored: manifests omit it
-for series in fred-vixcls fred-baa10y fred-nfci; do
-  uv run --locked --no-editable quantflux-ingest "$series"
-done
+uv run --locked --no-editable quantflux-ingest ofr-fsi
 ```
 
-A regime read fails, rather than guessing, when a snapshot is more than 48 hours
-old, a series' latest observation is stale, or a series has under 250
-observations. Each result is recorded under `result_id` for an order proposal
-to cite.
+No key and no build are needed: a load is accepted only once it passes every error
+rule of its contract (`contracts/ofr_fsi.odcs.yaml`), and the tool reads it from there.
+
+**A label is a limit on risk, not a tested signal.** `semantic/regime.yaml` holds the
+rule and what it called in 2008, 2011, 2020 and 2022, and what those dates cannot
+show: the OFR worked out the years before October 2017 afterwards, and corrects past
+values now and then.
+
+- The index runs two business days behind. Each reading gives its day and
+  `sessions_behind`, the whole NYSE sessions it has missed. More than 3 is refused.
+- A copy fetched over 48 hours ago is refused, so the refresh runs every day, weekends
+  included. Where the server runs, `quantflux-backup pull quantflux-lake-regime` or
+  the load above has to run each day too.
+- An older `as_of` reads the copy fetched by then, never a later correction. Before the
+  first copy there is no regime. The gate takes no answer about an `as_of` you give, so
+  a calm yesterday cannot stand in for a stressed today.
+- The gate's `regime_seconds` runs from when the regime was asked for, and adds to the
+  48 hours. A reading made before a new file or a rejection counts until it runs out, so
+  the example sets 6 hours. Asking again is free.
+
+FRED's VIX, Baa spread and NFCI stay in the catalog, barred. Their terms were read on
+2026-12-25 and none allows a stored copy: FRED bars using its API "in connection with
+storing, caching, or archiving" any of its content, Cboe and Moody's bar storage
+without their consent, and the Chicago Fed's permission leaves out "private and/or
+commercial gain". `quantflux-ingest`, `quantflux-backup` and `get_regime` refuse a
+source whose entry says `may_store: false`.
 
 ## Insider activity and 13F crowding: contracts, dbt and metrics
 
@@ -221,8 +237,9 @@ uv run --locked --no-editable quantflux-ingest sec-form13f 01jun2026-31aug2026_f
 uv run --locked --no-editable quantflux-build
 ```
 
-With every 13F data set since 2013 a build takes about 20 minutes, 35 GB of free disk
-(14 GB of it only while it runs) and 8 GB of memory.
+With every 13F data set since 2013 a build takes about 20 minutes, 21 GB of disk (4 GB
+of it the raw files, 13 GB the finished warehouse) and 8 GB of memory. Each raw file is
+unpacked only while it is read; unpacking all of them first took 14 GB more.
 
 Managers file 13F values in dollars or in thousands whatever the form asks, and
 some swap columns or repeat a report. The `int_13f_*` models settle that in
