@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_forward_returns
 name: 'Forward total returns after each trading day (outcomes, never features)'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Measure what an investor deciding at a day's close earned over the following weeks, to score
@@ -27,27 +27,27 @@ schema:
     physicalType: DOUBLE
     logicalType: number
     required: false
-    description: Total return from the next close over the following 5 bars; null near the end of the data.
+    description: Total return from the next close over the following 5 bars; null when the series ends first.
     customProperties:
-    - {property: expression, value: "lead(src.close, 6) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+    - {property: expression, value: "lead(src.close, 6) over (partition by symbol, src.series_start order by day) / lead(src.close, 1) over (partition by symbol, src.series_start order by day) - 1"}
   - name: ret_21
     physicalType: DOUBLE
     logicalType: number
     required: false
     description: Total return from the next close over the following 21 bars.
     customProperties:
-    - {property: expression, value: "lead(src.close, 22) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+    - {property: expression, value: "lead(src.close, 22) over (partition by symbol, src.series_start order by day) / lead(src.close, 1) over (partition by symbol, src.series_start order by day) - 1"}
   - name: ret_63
     physicalType: DOUBLE
     logicalType: number
     required: false
     description: Total return from the next close over the following 63 bars.
     customProperties:
-    - {property: expression, value: "lead(src.close, 64) over (partition by symbol order by day) / lead(src.close, 1) over (partition by symbol order by day) - 1"}
+    - {property: expression, value: "lead(src.close, 64) over (partition by symbol, src.series_start order by day) / lead(src.close, 1) over (partition by symbol, src.series_start order by day) - 1"}
   - name: outcome_available_at
     physicalType: TIMESTAMP WITH TIME ZONE
     logicalType: timestamp
     required: false
     description: When the 63-bar outcome is known, the close of its last bar.
     customProperties:
-    - {property: expression, value: "lead(src.available_at, 64) over (partition by symbol order by day)"}
+    - {property: expression, value: "lead(src.available_at, 64) over (partition by symbol, src.series_start order by day)"}

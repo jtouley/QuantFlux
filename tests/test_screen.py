@@ -306,7 +306,7 @@ def _prices(lake: Path, symbol: str = "AAAA", **kwargs: Any) -> MetricResult:
 def test_prices_are_point_in_time(lake: Path, past: Path) -> None:
     result = _prices(lake)
     rows = [line.split(",") for line in result.csv.splitlines()]
-    assert rows[0] == ["day", "unadjusted_close", "total_return_index"]
+    assert rows[0] == ["day", "unadjusted_close", "total_return_index", "series_start"]
     assert [r[0] for r in rows[1:]] == [d.isoformat() for d in DAYS[: KNOWN + 1]]
     assert float(rows[3][1]) == pytest.approx(5.2)  # as traded, after the split
     # The holder's return across the split, from the index's ratio.

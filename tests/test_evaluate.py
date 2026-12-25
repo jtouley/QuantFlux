@@ -19,7 +19,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from quantflux_research import evaluate as ev
 from quantflux_research import features
 from quantflux_research.backtest import Window, check_feature_lookahead
-from quantflux_research.features import Bars, FeatureContext, close_of
+from quantflux_research.features import Bar, Bars, FeatureContext, close_of
 from quantflux_research.server import create_server
 
 DAYS = weekdays(date(2020, 1, 1), date(2021, 6, 30))
@@ -157,6 +157,11 @@ def test_a_delisted_name_keeps_its_last_close() -> None:
     assert returns == [0.0] and stopped == 1
     with pytest.raises(ValueError, match="no bar by"):
         ev.forward_returns(bars, ("LATE",), days[0], days[9])
+    # The ticker came back as another security: the first one's holder kept 8.
+    back = Bar(day=days[8], close=900.0, series=days[8])
+    again = Bars({"GONE": [*path(days[:4], [10.0, 10.0, 10.0, 8.0]), back]})
+    returns, stopped = ev.forward_returns(again, ("GONE",), days[2], days[9])
+    assert returns == pytest.approx([-0.2]) and stopped == 1
 
 
 def test_delisted_names_are_counted_not_dropped(tmp_path: Path, monkeypatch) -> None:
@@ -260,6 +265,22 @@ def test_liquid_universe_ranks_what_was_known(tmp_path: Path) -> None:
     assert members(warehouse, [], top=2) == {}
     weekend = date(2020, 1, 11)
     assert members(warehouse, [weekend], top=2)[weekend].traded == 0
+
+
+def test_a_ticker_that_comes_back_starts_its_history_again(tmp_path: Path) -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 3, 31))
+    rows = [Row("STAY", day, 1.0) for day in days]
+    rows += [Row("BACK", day, 1.0, volume=9e9) for day in days[:10]]
+    rows += [Row("BACK", day, 1.0, volume=9e9, series=days[40]) for day in days[40:]]
+    warehouse = write_mart(tmp_path, rows)
+    rule = ev.LiquidUniverse(top=5, lookback_bars=5)
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        found = ev.liquid_members(connection, [days[9], days[42], days[44]], rule)
+        bars = ev.read_bars(connection, {"BACK"}, days[-1])
+    assert "BACK" in found[days[9]].members and "BACK" in found[days[44]].members
+    # Three bars into the new series, the old one's do not make up its history.
+    assert found[days[42]].members == ("STAY",)
+    assert len(bars.tail("BACK", days[41], 9)) == 2
 
 
 def test_later_bars_cannot_change_membership(tmp_path: Path) -> None:

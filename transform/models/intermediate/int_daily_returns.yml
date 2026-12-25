@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_daily_returns
-    contract_version: 1.1.0
+    contract_version: 1.2.0
   columns:
   - name: symbol
     data_type: varchar
@@ -30,9 +30,14 @@ models:
     description: Shares traded.
     data_tests:
     - not_null
+  - name: series_start
+    data_type: date
+    description: The first day of the unbroken series the bar belongs to.
+    data_tests:
+    - not_null
   - name: total_return
     data_type: double
-    description: (close x split ratio + dividend) / previous close - 1; null on a symbol's first bar.
+    description: (close x split ratio + dividend) / previous close - 1; null on the first bar of a series.
   - name: chl_term
     data_type: double
     description: 4 (c[t-1] - eta[t-1]) (c[t-1] - eta[t]), with c the log close and eta the mean of log

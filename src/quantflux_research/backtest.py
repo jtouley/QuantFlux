@@ -178,6 +178,17 @@ class Position:
     value: float = 0.0
     lots: list[Lot] = field(default_factory=list)
     last_price: float = 0.0
+    # The last day of the price series held: after it no return is known.
+    held_until: date | None = None
+
+
+def _revalue(position: Position, bar: Bar | None) -> None:
+    """Move a position to the day's close, where the stock traded."""
+    if bar is None:
+        return
+    if position.last_price:
+        position.value *= bar.close / position.last_price
+    position.last_price = bar.close
 
 
 @dataclass
@@ -298,6 +309,7 @@ def simulate(
             position.last_price = bar.close
         if delta > 0:
             _buy(position, delta, day)
+            position.held_until = bars.series_end(symbol, day)
         else:
             _sell(position, -delta, day, ledger)
         cash -= delta + cost
@@ -306,17 +318,13 @@ def simulate(
 
     for index, day in enumerate(calendar):
         for symbol, position in list(positions.items()):
-            bar = bars.on(symbol, day)
-            if bar is not None:
-                if position.last_price:
-                    position.value *= bar.close / position.last_price
-                position.last_price = bar.close
-            last = bars.last_day(symbol)
+            last = position.held_until
             if position.value and (last is None or last < day):
                 series.notes.append(
-                    f"{symbol} has no bars after {last}; sold at its last close"
+                    f"{symbol} has no known return after {last}; sold at its last close"
                 )
                 trade(symbol, -position.value, day)
+            _revalue(position, bars.on(symbol, day))
         if pending is not None:
             current = cash + sum(p.value for p in positions.values())
             deltas = {
@@ -915,17 +923,19 @@ def load_bars(lake: Path, symbols: set[str]) -> Bars:
                 "source (spec: vendor bars) built into marts.fct_daily_bars."
             )
         rows = connection.execute(
-            "SELECT symbol, day, close, half_spread_bps FROM marts.fct_daily_bars "
+            "SELECT symbol, day, close, half_spread_bps, series_start "
+            "FROM marts.fct_daily_bars "
             "WHERE list_contains(?, symbol) ORDER BY symbol, day",
             [sorted(symbols)],
         ).fetchall()
     series: dict[str, list[Bar]] = {}
-    for symbol, day, close, spread in rows:
+    for symbol, day, close, spread, start in rows:
         series.setdefault(symbol, []).append(
             Bar(
                 day=day,
                 close=float(close),
                 half_spread_bps=None if spread is None else float(spread),
+                series=start,
             )
         )
     return Bars(series)

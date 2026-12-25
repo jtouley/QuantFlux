@@ -65,8 +65,18 @@ GOOD = {
     "fct_daily_bars": {
         "symbol": SYMBOL,
         "day": DAY,
+        "series_start": f"DATE '{DAYS[0]}'",
+        "raw_close": "100",
+        "volume": "1000",
         # A symbol's first bar has no return.
         "total_return": f"CASE WHEN i >= {PER_FILE} THEN (i % 7 - 3) / 200.0 END",
+    },
+    "int_daily_bar_events": {
+        "symbol": SYMBOL,
+        "day": DAY,
+        "split_ratio": "CASE WHEN i % 7 = 0 THEN 2 END",
+        "declared_ratio": "NULL",
+        "declared_cash": "NULL",
     },
     "fct_insider_transactions": {"trans_date": f"{TODAY} - CAST(i AS INTEGER) - 2"},
 }
@@ -262,6 +272,23 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
     },
     "fct_daily_bars.extreme_returns_rising": {
         "half a percent of returns from a split missed": change("total_return = -0.9"),
+    },
+    "fct_daily_bars.rise_without_trading": {
+        "two reverse splits nobody listed": (
+            "update {rows} set total_return = 9, volume = 100 where rowid in (150, 171)"
+        ),
+    },
+    "int_daily_bar_events.declared_event_is_still_missing": {
+        "a declared split the vendor lists a day later": (
+            "update {rows} set declared_ratio = CASE WHEN day = DATE '2026-04-07' "
+            "THEN 0.1 END, split_ratio = CASE WHEN day = DATE '2026-04-08' "
+            "THEN 0.1 END where symbol = 'SYN1'"
+        ),
+        "a declared payment the vendor lists a day later": (
+            "update {rows} set declared_cash = CASE WHEN day = DATE '2026-04-07' "
+            "THEN 4 END, dividend = CASE WHEN day = DATE '2026-04-08' THEN 4 END "
+            "where symbol = 'SYN1'"
+        ),
     },
     "fct_daily_bars.no_missing_trading_days": {
         "a day between two others with no bars": (

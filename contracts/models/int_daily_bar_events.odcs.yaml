@@ -2,12 +2,15 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_bar_events
 name: 'Daily bars with that day''s splits and dividends'
-version: 1.1.1
+version: 1.2.0
 status: active
 description:
   purpose: Put each day's corporate actions beside its bar, so returns can account for them.
   usage: Feed int_daily_returns.
-  limitations: An event on a day with no bar is on the next bar, as the events models place it.
+  limitations: >-
+    An event on a day with no bar is on the next bar, as the events models place it. A declared event is one the
+    vendor's lists lack, read in an SEC filing by a person or an agent and named with it below; others may be
+    missing still. Prices suggest where to look and are never the source.
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_daily_bars}
@@ -31,6 +34,58 @@ schema:
     description: New shares per old share, from splits since the bar before.
     customProperties:
     - {property: from, value: int_split_events.split_ratio}
+  - name: declared_ratio
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      New shares per old share where the vendor's split list lacks the event (read 2026-12-25). BREA 2025-06-26,
+      1-for-10 reverse split: 6-K, sec.gov/Archives/edgar/data/1939965/000121390025056896. OP 2025-08-25,
+      1-for-25 reverse split: 6-K exhibit 99.1, sec.gov/Archives/edgar/data/1869467/000091957425005044. STRR
+      2025-09-05, each old Star Equity share became 0.23 Hudson Global shares, which took the ticker: 8-Ks,
+      sec.gov/Archives/edgar/data/1210708/000119312525124297 and 000121070825000081. WOLF 2025-09-29, old
+      shares cancelled for 0.008352 new ones on leaving Chapter 11: 8-Ks,
+      sec.gov/Archives/edgar/data/895419/000119312525223057 and 000119312525224251; a contingent 0.005568 more,
+      due only on regulatory approval, is not counted.
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - property: expression
+      value: >-
+        case
+        when src.symbol = 'BREA' and src.day = DATE '2025-06-26' then 0.1
+        when src.symbol = 'OP' and src.day = DATE '2025-08-25' then 0.04
+        when src.symbol = 'STRR' and src.day = DATE '2025-09-05' then 0.23
+        when src.symbol = 'WOLF' and src.day = DATE '2025-09-29' then 0.008352
+        end
+  - name: declared_cash
+    physicalType: DOUBLE
+    logicalType: number
+    required: false
+    description: >-
+      USD per share gone ex where the vendor's dividend list lacks the payment (read 2026-12-25). ARI 2026-10-30,
+      a first liquidating distribution of 4.10: the company's release of 9 October 2026 on apollocref.com, "Apollo
+      Commercial Real Estate Finance, Inc. Declares Initial Cash Liquidating Distribution".
+    logicalTypeOptions: {minimum: 0}
+    customProperties:
+    - {property: expression, value: "case when src.symbol = 'ARI' and src.day = DATE '2026-10-30' then 4.10 end"}
+  - name: starts_series
+    physicalType: BOOLEAN
+    logicalType: boolean
+    required: true
+    description: >-
+      Whether the bar has no known return from the one before: a symbol's first bar, one more than 21 sessions
+      after it, or a declared change of security. A ticker that comes back is often another company or class.
+      Calibrated on December 2024 to December 2026: returns over 50% are 1.2% of rows after 6 to 21 sessions,
+      as after 2 to 5, then 3% after 22 to 63 (FIG at 46 and SPCX at 48 are other securities) and 33% after 64
+      or more. Declared (read 2026-12-25): CTVA 2026-10-01, when Corteva gave its holders Vylor's shares, whose value
+      no list here holds: 10-Q, sec.gov/Archives/edgar/data/1755672/000175567226000035; RNA 2026-02-27, when Atrium Therapeutics took the ticker of Avidity
+      Biosciences, whose holders were bought out: 8-K, sec.gov/Archives/edgar/data/2093101/000119312526083227.
+    customProperties:
+    - property: expression
+      value: >-
+        coalesce(src.session_number - lag(src.session_number) over (partition by src.symbol order by src.day) > 21, true)
+        or (src.symbol = 'CTVA' and src.day = DATE '2026-10-01')
+        or (src.symbol = 'RNA' and src.day = DATE '2026-02-27')
   - name: dividend
     physicalType: DOUBLE
     logicalType: number
@@ -38,3 +93,16 @@ schema:
     description: USD per share gone ex since the bar before.
     customProperties:
     - {property: from, value: int_dividend_events.dividend}
+  quality:
+  - name: declared_event_is_still_missing
+    description: No declared ratio has a listed split, nor any declared payment a listed dividend, of the same symbol within ten bars. One that does could count twice, so remove the declaration once the vendor lists the event. Counts those that do.
+    type: sql
+    query: >-
+      select count(*) from (select declared_ratio, declared_cash,
+      count(split_ratio) over near as splits, count(dividend) over near as dividends from {object}
+      window near as (partition by symbol order by day rows between 10 preceding and 10 following))
+      where (declared_ratio is not null and splits > 0) or (declared_cash is not null and dividends > 0)
+    mustBe: 0
+    dimension: accuracy
+    severity: error
+    businessImpact: The event would be applied twice, a false loss or gain as large as the one it mends.

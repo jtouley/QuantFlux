@@ -34,6 +34,9 @@ class Bar:
     day: date
     close: float
     half_spread_bps: float | None = None
+    # The first day of the unbroken series the bar is in (fct_daily_bars): between
+    # closes of two series there is no known return.
+    series: date | None = None
 
 
 class Bars:
@@ -68,9 +71,13 @@ class Bars:
 
     def tail(self, symbol: str, day: date, count: int) -> list[Bar]:
         """The last `count` bars known at the close of `day` (fewer if that is
-        all there are), without copying the history before them."""
+        all there are), without copying the history before them. They are of one
+        series, so a return between any two of them is known."""
         end = self._count(symbol, day)
-        return self._bars.get(symbol, [])[max(0, end - count) : end]
+        found = self._bars.get(symbol, [])[max(0, end - count) : end]
+        if found and found[0].series != found[-1].series:
+            return [bar for bar in found if bar.series == found[-1].series]
+        return found
 
     def asof(self, symbol: str, day: date) -> Bar | None:
         """The newest bar known at the close of `day`, which may be older."""
@@ -90,6 +97,14 @@ class Bars:
             cut._bars[symbol] = bars[:end]
             cut._days[symbol] = self._days[symbol][:end]
         return cut
+
+    def series_end(self, symbol: str, day: date) -> date | None:
+        """The last day of the series the newest bar at `day` is in, which may be
+        later than `day`: a holder then knows no return after it."""
+        held = self.asof(symbol, day)
+        if held is None:
+            return None
+        return max(b.day for b in self._bars[symbol] if b.series == held.series)
 
     def last_day(self, symbol: str) -> date | None:
         days = self._days.get(symbol)

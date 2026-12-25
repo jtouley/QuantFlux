@@ -82,6 +82,9 @@ class Measure(Strict):
     count: str | None = None
     squares: str | None = None
     when: Condition | None = None
+    # For a change: the column that must be the same on both days, or the change
+    # is not known and has no value.
+    within: str | None = None
     # The column whose values this measure is never added across, such as the
     # quarter a balance is held at; false when it adds up across every column.
     # A measure that adds rows up must say one or the other.
@@ -103,6 +106,8 @@ class Measure(Strict):
             )
         if self.when is not None and (pooled or self.agg in ("none", *SPANNED)):
             raise ValueError(f"a {self.agg} measure takes no when")
+        if self.within is not None and self.agg != "change":
+            raise ValueError("only a change takes within")
         if bool(self.non_additive) != bool((self.non_additive_reason or "").strip()):
             raise ValueError("a non_additive column and its reason go together")
         return self
@@ -223,10 +228,13 @@ class Metric(Strict):
         named += self.dimensions
         named += [m.when.column for m in measures if m.when]
         named += [m.non_additive for m in measures if m.non_additive]
+        named += [m.within for m in measures if m.within]
         for name in filter(None, named):
             contract.column(name)
         for name, measure in self.measures.items():
             types = [contract.column(c).physicalType for c in measure.columns()]
+            if measure.agg == "none" and types == ["DATE"]:
+                continue  # read as stored
             if measure.agg not in ("count_distinct", "min", "max") and not all(
                 NUMERIC.match(kind) for kind in types
             ):
@@ -308,7 +316,14 @@ def _spanned(measure: Measure, time_column: str) -> str:
     first = (
         f"max({column}) FILTER (WHERE {time} = span.oldest AND {time} < span.newest)"
     )
-    return f"{last} / nullif({first}, 0) - 1"
+    change = f"{last} / nullif({first}, 0) - 1"
+    if measure.within is None:
+        return change
+    kept = _q(measure.within)
+    ends = [
+        f"max({kept}) FILTER (WHERE {time} = span.{e})" for e in ("oldest", "newest")
+    ]
+    return f"CASE WHEN {' = '.join(ends)} THEN {change} END"
 
 
 def _measure(measure: Measure, args: list[Any], time_column: str = "") -> str:

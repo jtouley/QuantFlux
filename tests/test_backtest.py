@@ -106,8 +106,38 @@ def test_delisted_names_are_sold_at_their_last_close() -> None:
         {"AAA": path(days[:5], [10.0] * 5), "SPY": path(days, [1.0] * len(days))}
     )
     series = simulate(bars, days, hold("AAA"), {days[0]}, COSTS, TAXES)
-    assert any("AAA has no bars after" in note for note in series.notes)
+    assert any("AAA has no known return after" in note for note in series.notes)
     assert math.prod(1 + r for r in series.returns) < 1
+
+
+def test_a_ticker_that_comes_back_pays_no_return_across_the_gap() -> None:
+    days = weekdays(date(2020, 1, 6), date(2020, 3, 6))
+    old = [
+        Bar(day=d, close=p, series=days[0])
+        for d, p in zip(days, (1.0, 1.0, 0.9), strict=False)
+    ]
+    # Another security under the ticker, whose own index starts at 1 again.
+    new = [Bar(day=d, close=1.0 + i, series=days[30]) for i, d in enumerate(days[30:])]
+    bars = Bars({"AAA": old + new, "SPY": path(days, [1.0] * len(days))})
+    assert bars.series_end("AAA", days[1]) == days[2]
+    assert bars.series_end("AAA", days[20]) == days[2]
+    assert bars.series_end("AAA", days[31]) == days[-1]
+    assert bars.series_end("AAA", date(2019, 1, 1)) is None
+    assert bars.tail("AAA", days[31], 5) == new[:2]
+    momentum_1 = momentum(FeatureContext(bars=bars), {"lookback_days": 2})
+    assert momentum_1("AAA", days[2]) == pytest.approx(-0.1)
+    assert momentum_1("AAA", days[31]) is None
+    assert momentum_1("AAA", days[32]) == pytest.approx(2.0)
+    costs = Costs(slippage_bps=5, default_half_spread_bps=0)
+    series = simulate(bars, days, hold("AAA"), {days[0]}, costs, TAXES)
+    # Bought at day 1's close, sold at the old series' last: -10%, never +9,900%.
+    assert math.prod(1 + r for r in series.returns) == pytest.approx(0.9, abs=0.002)
+    assert any("AAA has no known return after" in note for note in series.notes)
+    # A ticker taken over the next day pays nothing across the change either.
+    taken = [Bar(day=days[3], close=50.0, series=days[3])]
+    swapped = Bars({"AAA": old + taken, "SPY": path(days, [1.0] * len(days))})
+    series = simulate(swapped, days[:5], hold("AAA"), {days[0]}, costs, TAXES)
+    assert math.prod(1 + r for r in series.returns) == pytest.approx(0.9, abs=0.002)
 
 
 def test_missing_spread_refuses() -> None:
