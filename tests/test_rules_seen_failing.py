@@ -40,6 +40,14 @@ MIDNIGHT = "epoch_ms(timezone('America/New_York', CAST({day} AS TIMESTAMP)))"
 ACCESSION = "'0000000001-26-' || lpad(CAST(i AS VARCHAR), 6, '0')"
 SYMBOL = f"'SYN' || (i % {PER_FILE})"
 CUSIP = "'000000AA0'"
+FAILS_DAY = f"make_date(2025, CAST(i // {PER_FILE} + 1 AS INTEGER), 10)"
+# A raw contract whose rows say which file they are in: the file's name, as SQL over i.
+FILE_NAMES = {
+    "sec_fails_to_deliver": (
+        f"'cnsfails2025' || lpad(CAST(i // {PER_FILE} + 1 AS VARCHAR), 2, '0') "
+        "|| 'a.zip'"
+    )
+}
 
 # What a column's good value is where its type's (DEFAULTS) will not do, as SQL over i.
 GOOD = {
@@ -53,6 +61,11 @@ GOOD = {
     },
     "massive_dividends": {"symbol": SYMBOL, "cash_amount": "0.25", "currency": "'USD'"},
     "massive_splits": {"symbol": SYMBOL, "split_from": "1", "split_to": "2"},
+    "ofr_fsi": {  # weekdays from Monday 4 January 2016
+        "day": "DATE '2016-01-04' + CAST(i // 5 * 7 + i % 5 AS INTEGER)",
+        "credit": "10 + i % 2",
+        "ofr_fsi": "50 + i % 2",
+    },
     "sec_13f_coverpage": {
         "isamendment": "i % 10 = 0",
         "amendmenttype": "CASE WHEN i % 10 = 0 THEN 'RESTATEMENT' END",
@@ -62,6 +75,18 @@ GOOD = {
         "putcall": "CASE WHEN i % 10 = 0 THEN 'Put' END",
     },
     "fct_13f_holdings": {"cusip": CUSIP},
+    # A file is the first half of a month, named as the SEC names it.
+    "sec_fails_to_deliver": {
+        "settlement_date": FAILS_DAY,
+        "cusip": "lpad(CAST(i + 1 AS VARCHAR), 9, '0')",
+        "price": "CASE WHEN i % 10 = 0 THEN '.' ELSE '12.50' END",
+    },
+    "fct_security_tickers": {
+        "ticker": f"'SYN' || chr(65 + CAST(i % {PER_FILE} AS INTEGER))",
+        "file": f"'file ' || (i // {PER_FILE})",
+        "last_day": f"{TODAY} - CAST(i AS INTEGER)",
+    },
+    "fct_cusip_changes": {"is_linked": "true"},
     "fct_daily_bars": {
         "symbol": SYMBOL,
         "day": DAY,
@@ -145,6 +170,44 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
     "massive_splits.positive_ratio": {
         "a split from zero shares": change("split_from = '0'"),
         "a split to zero shares": change("split_to = '0'"),
+    },
+    "ofr_fsi.one_row_per_day": {
+        "a day sent twice": change("day = '2016-01-05'"),
+    },
+    "ofr_fsi.categories_add_up": {
+        "two columns that changed places": change("ofr_fsi = credit, credit = ofr_fsi"),
+    },
+    "ofr_fsi.weekdays_only": {
+        "a day read as a Saturday": change("day = '2016-01-09'"),
+    },
+    "ofr_fsi.two_business_days_behind": {
+        "a Monday in a file fetched on that Tuesday": change(
+            "_snapshot_id = '20160105160000'"
+        ),
+        "a Thursday in a file fetched that Saturday, UTC Sunday": change(
+            "_snapshot_id = '20160110040000', day = '2016-01-07'"
+        ),
+    },
+    "ofr_fsi.last_days_complete": {
+        "one session of the last month left out": (
+            "delete from {rows} where rowid = 190"
+        ),
+    },
+    "ofr_fsi.values_move": {
+        "a day that repeats the one before": change(
+            "credit = '10', ofr_fsi = '50'", rows=2
+        ),
+    },
+    "ofr_fsi.no_long_gap": {
+        "two weeks left out": "delete from {rows} where rowid between 50 and 59",
+    },
+    "ofr_fsi.no_missing_sessions": {
+        "one day of each of five weeks left out": (
+            "delete from {rows} where rowid in (51, 56, 61, 66, 71)"
+        ),
+    },
+    "ofr_fsi.no_feed_jump": {
+        "a decimal point lost": change("ofr_fsi = '500'"),
     },
     "sec_13f_coverpage.known_amendment_type": {
         "an amendment of a new kind": change("amendmenttype = 'WITHDRAWAL'"),
@@ -256,6 +319,43 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
             "cusip = ltrim(cusip, '0')", rows=2
         ),
     },
+    "sec_fails_to_deliver.cusip_format": {
+        "a CUSIP with its leading zeros lost": change("cusip = ltrim(cusip, '0')"),
+    },
+    "sec_fails_to_deliver.price_format": {
+        "a price pushed out by a pipe in a name": change("price = 'NEW INC'"),
+    },
+    "sec_fails_to_deliver.one_row_per_day": {
+        "a row sent twice": "insert into {rows} select * from {rows} limit 1",
+    },
+    "sec_fails_to_deliver.days_in_the_files_half": {
+        "a day of the month's second half": change("settlement_date = '20250120'"),
+        "a day of another month": change("settlement_date = '20250310'"),
+    },
+    "sec_fails_to_deliver.complete_files": {
+        "a file cut to 6 of its 20 rows": "delete from {rows} where rowid > 185",
+    },
+    "fct_security_tickers.ticker_format": {
+        "a ticker that is a placeholder for a payment": change("ticker = 'W103PAY'"),
+    },
+    "fct_security_tickers.tickers_with_two_cusips": {
+        "every twentieth ticker on two CUSIPs": (
+            "insert into {rows} select * replace ('000000ZZ0' as cusip) from {rows} "
+            "where rowid % 20 = 0"
+        ),
+    },
+    "fct_security_tickers.fresh_files": {
+        "nothing listed in the last 75 days": (
+            f"delete from {{rows}} where last_day > {TODAY} - 76"
+        ),
+    },
+    "fct_cusip_changes.known_verdict": {
+        "a verdict off the list": change("verdict = 'probably'"),
+    },
+    "fct_cusip_changes.one_successor_per_cusip": {
+        "one CUSIP linked to two later ones": change("old_cusip = 'same'", rows=2),
+        "two CUSIPs linked to one later one": change("new_cusip = 'same'", rows=2),
+    },
     "fct_daily_bars.returns_present": {
         "every return missing": change("total_return = NULL", rows=ROWS),
         "one return missing": (
@@ -342,6 +442,7 @@ SPARSE = {"amendmenttype", "putcall"}
 
 def _emptied(contract: Contract) -> dict[str, str]:
     """Each optional column sent empty, by every file and by the newest alone."""
+    newest = "cnsfails202510a.zip" if contract.id in FILE_NAMES else "file 9"
     return {
         f"{prop.name} empty in {files}": (
             f"update {{rows}} set {quote(prop.name)} = NULL where {which}"
@@ -350,7 +451,7 @@ def _emptied(contract: Contract) -> dict[str, str]:
         if not prop.required and not prop.custom("mayBeAbsent")
         for files, which in (
             ("every file", "true"),
-            ("the newest file", "_period = 'file 9'"),
+            ("the newest file", f"_period = {literal(newest)}"),
         )
         if which == "true" or prop.name not in SPARSE
     }
@@ -441,7 +542,8 @@ def _load(con: duckdb.DuckDBPyConnection, contract: Contract) -> None:
         columns += [
             "'snapshot' AS _snapshot_id",
             "'sha' AS _raw_sha256",
-            f"'file ' || (i // {PER_FILE}) AS _period",
+            FILE_NAMES.get(contract.id, f"'file ' || (i // {PER_FILE})")
+            + " AS _period",
         ]
     rows = f"select {', '.join(columns)} from range({ROWS}) as numbers(i)"
     con.execute(f"create table {table} as {rows}")

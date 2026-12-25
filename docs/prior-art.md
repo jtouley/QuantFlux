@@ -214,8 +214,8 @@ pass four times in five, 0.05 to 0.09 over five years and 0.03 to 0.06 over elev
 | FirstRate Stocks Complete | $499.95 once | Jan 2000 | 7,000, "not the complete universe" | perpetual licence |
 | Alpaca Basic | free | 2016 | not stated | delete in 5 business days |
 
-- **Alpaca is refused**, not only waiting: `catalog/alpaca-stocks-daily.yaml` quotes the terms and carries
-  `fetch_refused`. It needs a Use Declaration that names non-display use, or Alpaca's written consent to store bars.
+- **Alpaca is refused**, not only waiting: `catalog/alpaca-stocks-daily.yaml` quotes the terms and says
+  `may_store: false`. It needs a Use Declaration that names non-display use, or Alpaca's written consent to store bars.
 - **Sharadar** lets a model on a machine the owner controls process the data, but a hosted AI service only "limited
   excerpts", never a security's full history, so its entry would be `raw_to_model: false`.
 - **Norgate** bars public AI services used through a personal account with its content.

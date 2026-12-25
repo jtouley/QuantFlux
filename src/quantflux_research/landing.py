@@ -85,14 +85,15 @@ class Landing:
 
     def keep(self, fetch: RawFetch) -> RawFetch:
         write_raw(self.lake, fetch)
-        self.doc["fetches"].append(
-            {
-                "url": fetch.url,
-                "retrieved_at": fetch.retrieved_at.astimezone(UTC).isoformat(),
-                "sha256": fetch.sha256,
-                "size": len(fetch.content),
-            }
-        )
+        entry = {
+            "url": fetch.url,
+            "retrieved_at": fetch.retrieved_at.astimezone(UTC).isoformat(),
+            "sha256": fetch.sha256,
+            "size": len(fetch.content),
+        }
+        if fetch.last_modified is not None:
+            entry["last_modified"] = fetch.last_modified.isoformat()
+        self.doc["fetches"].append(entry)
         self.doc["got"] = len(self.doc["fetches"])
         self.save()
         return fetch

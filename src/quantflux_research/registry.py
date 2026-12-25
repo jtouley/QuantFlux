@@ -7,7 +7,7 @@ catalog entry, whose `source:` block holds the type's own settings.
 The registration is ported from health-data-registry's adapters/__init__.py.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from importlib import import_module
@@ -29,7 +29,7 @@ from pydantic import (
 from quantflux_research.store import RawFetch, RawPayload
 
 # The modules that register an adapter type when imported.
-ADAPTER_MODULES = ("sec", "sec_datasets", "fred", "vendor_json")
+ADAPTER_MODULES = ("sec", "sec_datasets", "fred", "vendor_json", "csv_file")
 
 Scope = dict[str, str]  # what one load asks for: a period, a CIK, a symbol
 Get = Callable[[str], RawFetch]
@@ -90,6 +90,17 @@ def _types() -> dict[str, AdapterType]:
     return TYPES
 
 
+class Terms(Strict):
+    """What the publisher's own terms let us do, as read on a day (hard rule 7)."""
+
+    read_on: date
+    # Whether we may keep a copy at all. Without that nothing is fetched, backed up or
+    # read, and only a new review of the terms changes it.
+    may_store: bool
+    # Each page read, and the sentence the answer rests on.
+    basis: tuple[str, ...] = Field(min_length=1)
+
+
 class Source(Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]+$")
     title: str = Field(min_length=1)
@@ -109,16 +120,14 @@ class Source(Strict):
     # through an MCP server: tools may then return only derived results.
     raw_to_model: bool = True
     license_url: HttpUrl
-    # Why nothing may be fetched, where a review of the terms ended that way:
-    # fetch.get refuses the source. Files the lake already holds are unaffected.
-    # Only a new review of the terms removes it.
-    fetch_refused: str | None = Field(default=None, min_length=1)
+    # Absent where nobody has recorded a reading; the caveats then say what is known.
+    terms: Terms | None = None
     requests_per_second: int = Field(gt=0)
     rate_limit_scope: str = Field(min_length=1)
     user_agent_required: bool
     # How often the source is to be loaded again; quantflux-status judges it.
-    # weekdays: once each trading session has closed.
-    refresh: Literal["weekdays", "quarterly"]
+    # weekdays: once each trading session has closed. daily: every day, at any hour.
+    refresh: Literal["daily", "weekdays", "twice-monthly", "quarterly"]
     row_grain: str = Field(min_length=1)
     caveats: tuple[str, ...] = Field(min_length=1)
 
@@ -143,6 +152,22 @@ class Source(Strict):
         if endpoint.username or endpoint.password or endpoint.port != 443:
             raise ValueError("Endpoint must use standard HTTPS without credentials")
         return self
+
+
+def barred(source: Source) -> str | None:
+    """Why no copy of the source may be kept, or None."""
+    if source.terms is None or source.terms.may_store:
+        return None
+    return (
+        f"{source.id}: its publisher's terms, read {source.terms.read_on}, do not "
+        "allow a stored copy; see terms in its catalog entry"
+    )
+
+
+def refuse_barred(sources: Iterable[Source]) -> None:
+    refused = [why for source in sources if (why := barred(source))]
+    if refused:
+        raise ValueError("; ".join(refused))
 
 
 def adapter_type(source: Source) -> AdapterType:

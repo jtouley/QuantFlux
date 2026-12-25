@@ -18,7 +18,8 @@ margin:
   min_maintenance_cushion_pct: 15 # equity over the estimated requirement
   assumed_maintenance_rate_pct: 30
 crypto_max_pct: 0
-position_max_per_underlying_pct: 0
+position_max_per_underlying_pct: 0  # a 3x fund counts three times here, in margin and in shorts
+leverage: {}                # your word where a fund's name does not say, e.g. {MSOX: 2, BBW: 1}
 order:
   max_limit_distance_pct: 1
   llm_orders_per_day: 0
@@ -41,7 +42,9 @@ day_trades:
 freshness:
   llm_quote_seconds: 900
   runner_quote_seconds: 5
-  regime_seconds: 86400
+  # How long a get_regime answer may be cited. It adds to the 48 hours a copy may have when it is read, and an answer
+  # from before a new file or a rejection still counts until it runs out. Asking again is free, so keep it short.
+  regime_seconds: 21600
 wash_sale:
   window_days: 30
   advisory: true            # true until holdings outside these brokers are fed in

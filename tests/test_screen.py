@@ -64,6 +64,9 @@ def _trailing_days(document: dict) -> None:
     """The deliberate mistake: holdings filed in the last year, added together."""
     document["window"] = {"kind": "days", "default": 365, "maximum": 365}
     document.pop("compare_previous")
+    # Following a security across CUSIPs needs quarters, and is not what this is about.
+    document["entity"].pop("linked_cusips")
+    document["measures"]["shares"].pop("per_share_basis")
 
 
 def _filtered(op: str) -> Callable[[dict], None]:
@@ -511,7 +514,7 @@ def test_conditions_are_typed(bad: dict) -> None:
         "net_value",
         "insider_activity.signed_value",
         'insider_activity.net_value" OR 1=1',
-        "crowding.holders",  # 13F names CUSIPs, not tickers
+        "crowding.holders",  # counted per report quarter, not per trailing window
         "price_history.unadjusted_close",
     ],
 )

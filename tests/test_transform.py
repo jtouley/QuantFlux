@@ -152,7 +152,7 @@ def test_contracts_name_their_sources() -> None:
     for contract in load_contracts().values():
         if contract.kind_ == "raw":
             adapter = catalog[contract.custom("catalogSource")].adapter
-            assert adapter in ("sec_dataset", "massive")
+            assert adapter in ("sec_dataset", "massive", "csv_file")
 
 
 def test_index_links_are_checked() -> None:
@@ -236,16 +236,18 @@ def test_crowding_is_point_in_time(lake: Path) -> None:
     now = run_metric(lake, "crowding", CUSIP, datetime(2026, 10, 1, tzinfo=UTC))
     assert now.csv == (
         "period_of_report,holders,shares,value_usd,lines_without_shares,"
-        "lines_without_value_usd,holders_change,shares_change\n"
-        "2026-03-31,2,1500,150000,0,0,,\n"
-        "2026-06-30,3,10899,1089999,0,0,1,9399\n"
+        "lines_without_value_usd,filed_cusips,holders_change,shares_change\n"
+        "2026-03-31,2,1500,150000,0,0,000000AA0,,\n"
+        "2026-06-30,3,10899,1089999,0,0,000000AA0,1,9399\n"
     )
     # Manager A restated its report on 20 August, so the day before it still said this.
     noon = datetime(2026, 8, 20, 12, tzinfo=UTC)
     before = run_metric(lake, "crowding", CUSIP, noon)
-    assert before.csv.splitlines()[2] == "2026-06-30,3,2100,210000,0,0,1,600"
+    assert before.csv.splitlines()[2] == (
+        "2026-06-30,3,2100,210000,0,0,000000AA0,1,600"
+    )
     then = run_metric(lake, "crowding", CUSIP, datetime(2026, 8, 12, 12, tzinfo=UTC), 1)
-    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,0,0,,"]
+    assert then.csv.splitlines()[1:] == ["2026-06-30,1,1200,120000,0,0,000000AA0,,"]
 
 
 def test_an_answer_says_what_its_data_does_not_reach(lake: Path) -> None:
@@ -352,6 +354,39 @@ def test_fields_added_later_read_as_null(tmp_path: Path) -> None:
         read_sql(member, entry, {"a": "A", "c": "C"}, ["b"])
 
 
+def test_only_the_file_being_read_is_unpacked(tmp_path: Path, monkeypatch) -> None:
+    """All 13F files unpacked at once took 14 GB of disk."""
+    from dbt.adapters.duckdb.utils import SourceConfig
+
+    from quantflux_research import dbt_raw
+
+    root = tmp_path / "lake"
+    synthetic_lake(root)
+    source = "sec-insider-transactions"
+    for quarter in ("2026q1", "2026q2"):
+        store(root, source, f"{quarter}_form345.zip", _older(form345()))
+    plugin = dbt_raw.Plugin("qf_raw", {"lake": str(root)})
+    held, real = [], dbt_raw.extract
+
+    def extract(lake, entry, member, into, shape):
+        path = real(lake, entry, member, into, shape)
+        held.append(len(list(into.iterdir())))
+        return path
+
+    monkeypatch.setattr(dbt_raw, "extract", extract)
+    columns = {"accession_number": "ACCESSION_NUMBER", "aff10b5one": "AFF10B5ONE"}
+    meta = {
+        "catalog_source": source,
+        "member": "SUBMISSION.tsv",
+        "columns": columns,
+        "may_be_absent": ["aff10b5one"],
+    }
+    config = SourceConfig("x", "raw", "x", "", meta, [])
+    table = plugin.load(config).read_all()
+    assert held == [1, 1, 1] and list(plugin.copies.iterdir()) == []
+    assert table.num_rows == 15 and len(set(table["_period"].to_pylist())) == 3
+
+
 def test_changed_raw_bytes_fail_the_build(tmp_path: Path) -> None:
     root = tmp_path / "lake"
     synthetic_lake(root)
@@ -385,7 +420,7 @@ def test_tools_over_mcp(lake: Path) -> None:
             assert not crowding.isError
             body = crowding.structuredContent
             newest = body["csv"].splitlines()[2]
-            assert newest == "2026-06-30,3,10899,1089999,0,0,1,9399"
+            assert newest == "2026-06-30,3,10899,1089999,0,0,000000AA0,1,9399"
             assert len(body["result_id"]) == 64
             assert (lake / "results" / f"{body['result_id']}.json").exists()
             insider = await session.call_tool(
@@ -398,6 +433,10 @@ def test_tools_over_mcp(lake: Path) -> None:
             )
             assert not insider.isError
             assert insider.structuredContent["columns"][0] == "is_10b5_1"
+            for both in ({}, {"cusip": CUSIP, "ticker": "SYNA"}):
+                assert (await session.call_tool("get_crowding", both)).isError
+            unknown = await session.call_tool("get_crowding", {"ticker": "SYNA"})
+            assert unknown.isError and "Ask by CUSIP" in unknown.content[0].text
             future = await session.call_tool(
                 "get_crowding", {"cusip": CUSIP, "as_of": "2999-01-01T00:00:00Z"}
             )

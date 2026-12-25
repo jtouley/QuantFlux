@@ -9,9 +9,16 @@ import pytest
 from ingest_fixtures import SPLITS_URL
 from release_fixtures import NEW, OLD, old_build
 
-from quantflux_research import release, sec_datasets, status, vendor_json
+from quantflux_research import (
+    fred,
+    release,
+    status,
+    store,
+    vendor_json,
+)
 from quantflux_research.landing import Landing
 from quantflux_research.registry import load_catalog
+from quantflux_research.store import RawFetch
 
 CATALOG = load_catalog()
 DAILY, SPLITS = CATALOG["massive-stocks-daily"], CATALOG["massive-splits"]
@@ -69,7 +76,9 @@ def test_a_quarterly_source_is_overdue_after_a_quarter(tmp_path: Path) -> None:
 
     store(tmp_path, INSIDER.id, "2026q1_form345.zip", form345())
     # A quarter's file may be out up to 137 days after the last one held ends.
-    in_time = datetime(2026, 3, 31, tzinfo=UTC) + sec_datasets.PUBLISHED_WITHIN
+    in_time = datetime(2026, 3, 31, tzinfo=UTC) + timedelta(
+        days=INSIDER.source.published_within_days
+    )
     assert status.overdue(tmp_path, INSIDER, in_time) is None
     late = status.overdue(tmp_path, INSIDER, in_time + timedelta(days=2))
     assert late == "no file covers after 2026-03-31"
@@ -185,3 +194,35 @@ def test_the_command_exits_1_while_something_needs_attention(
     release.serve(tmp_path / "builds", OLD, reason="first")
     code, printed = run("--json")
     assert code == 0 and json.loads(printed)["build"]["build_id"] == OLD
+
+
+def test_a_source_barred_by_its_terms_is_named_and_never_overdue(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    vix = CATALOG["fred-vixcls"]
+    found = status.source_status(tmp_path, vix, NOW)
+    assert found.barred and not found.overdue and found.problems == ()
+    printed = "\n".join(status._lines(status.status(tmp_path, NOW)))
+    assert "fred-vixcls: BARRED BY ITS TERMS" in printed
+    assert "do not allow a stored copy" in printed
+    # A copy from before the terms were read is not overdue: it is to go.
+    page = RawFetch(vix.endpoint_template, b"{}", "0" * 64, NOW - timedelta(days=9))
+    snapshot = fred.SeriesSnapshot(
+        source_url=page.url,
+        retrieved_at=page.retrieved_at,
+        raw_sha256=page.sha256,
+        series_id="VIXCLS",
+        dataset_version=store.new_version(page.retrieved_at),
+    )
+    store.save_manifest(tmp_path, vix.id, snapshot)
+    found = status.source_status(tmp_path, vix, NOW)
+    assert found.overdue is None and "delete it" in found.problems[0]
+
+
+def test_a_daily_source_is_fresh_the_morning_after(tmp_path: Path) -> None:
+    source = SPLITS.model_copy(update={"refresh": "daily"})
+    fetched = datetime(2026, 3, 13, 16, 37, tzinfo=UTC)  # before Friday's close
+    _splits(tmp_path, fetched)
+    assert status.overdue(tmp_path, source, fetched + timedelta(hours=30)) is None
+    late = status.overdue(tmp_path, source, fetched + timedelta(hours=37))
+    assert late is not None and "last loaded 2026-03-13" in late

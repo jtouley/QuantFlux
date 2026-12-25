@@ -2,12 +2,12 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_filing_units
 name: 'What the lines of each 13F filing say of it'
-version: 1.0.0
+version: 1.0.1
 status: active
 description:
   purpose: 'Decide once per filing whether its values are in dollars or in thousands, and count what the later checks need.'
   usage: 'Read through int_13f_filing_checks, which also compares the filing with the manager''s own reports.'
-  limitations: 'Prices alone cannot tell a value in thousands from a share count 1,000 times too big; int_13f_filing_checks can. A filing that holds no security four other managers also hold keeps the unit the form asked for. The peers include filings made later for the same quarter, so a verdict can change as they arrive.'
+  limitations: 'Prices alone cannot tell a value in thousands from a share count 1,000 times too big; int_13f_filing_checks can. A filing that holds no security four other managers also hold keeps the unit the form asked for. The peers are the filings made within 47 days of the quarter''s end, so a verdict is settled on the 48th day.'
 customProperties:
 - {property: layer, value: intermediate}
 - {property: source, value: int_13f_compared_holdings}

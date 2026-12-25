@@ -1,0 +1,133 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_ticker_spells
+name: "Each CUSIP's time under each ticker"
+version: 1.0.0
+status: active
+description:
+  purpose: >-
+    Give the first and last day each CUSIP was listed under each ticker, with its price at both ends.
+  usage: >-
+    Read through int_ticker_turns.
+  limitations: >-
+    The days are those the security is in the files, so a spell can have begun earlier or ended later.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_fails_sightings}
+- {property: grain, value: [ticker, cusip]}
+schema:
+- name: int_ticker_spells
+  physicalName: int_ticker_spells
+  physicalType: table
+  description: Fails-to-deliver sightings rolled up over all files.
+  dataGranularityDescription: One row per ticker and CUSIP.
+  properties:
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: >-
+      The ticker, without a change mark.
+  - name: cusip
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: >-
+      The security's CUSIP.
+  - name: first_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day listed under the plain ticker. Empty where it only ever had a change mark.
+    customProperties:
+    - property: expression
+      value: >-
+        min(first_day) FILTER (WHERE change_mark IS NULL)
+  - name: last_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The last day listed under the plain ticker.
+    customProperties:
+    - property: expression
+      value: >-
+        max(last_day) FILTER (WHERE change_mark IS NULL)
+  - name: pending_day
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The first day listed under the ticker with ZZZZ.
+    customProperties:
+    - property: expression
+      value: >-
+        min(first_day) FILTER (WHERE change_mark = 'ZZZZ')
+  - name: first_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The first day with a price under the plain ticker and that price.
+    customProperties:
+    - property: expression
+      value: >-
+        min(first_priced) FILTER (WHERE change_mark IS NULL)
+  - name: last_priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last day with a price under the plain ticker and that price.
+    customProperties:
+    - property: expression
+      value: >-
+        max(last_priced) FILTER (WHERE change_mark IS NULL)
+  - name: last_named
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The last day and the name listed that day.
+    customProperties:
+    - property: expression
+      value: >-
+        max(last_named)
+  - name: first_named
+    physicalType: VARCHAR
+    logicalType: string
+    description: >-
+      The first file's last day and the name listed that day.
+    customProperties:
+    - property: expression
+      value: >-
+        min(last_named) FILTER (WHERE change_mark IS NULL)
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file that lists the first day was published.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(try_strptime(substring(min(strftime(first_day, '%Y%m%d') || ' ' || strftime(published_on, '%Y%m%d'))
+        FILTER (WHERE change_mark IS NULL), 10), '%Y%m%d') AS DATE)
+  - name: priced_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file with the first price was published.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(try_strptime(substring(min(strftime(first_day, '%Y%m%d') || ' ' || strftime(published_on, '%Y%m%d'))
+        FILTER (WHERE change_mark IS NULL AND first_priced IS NOT NULL), 10), '%Y%m%d') AS DATE)
+  - name: last_published_on
+    physicalType: DATE
+    logicalType: date
+    description: >-
+      The day the file that lists the last day was published.
+    customProperties:
+    - property: expression
+      value: >-
+        CAST(try_strptime(substring(max(strftime(last_day, '%Y%m%d') || ' ' || strftime(published_on, '%Y%m%d'))
+        FILTER (WHERE change_mark IS NULL), 10), '%Y%m%d') AS DATE)

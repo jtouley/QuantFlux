@@ -9,7 +9,7 @@ models:
     materialized: table
   meta:
     contract: int_13f_filing_units
-    contract_version: 1.0.0
+    contract_version: 1.0.1
   columns:
   - name: accession_number
     data_type: varchar

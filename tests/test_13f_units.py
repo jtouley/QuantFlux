@@ -128,7 +128,8 @@ FILINGS: dict[str, tuple[str, str, str, list[tuple]]] = {
 }
 
 
-def _archive() -> bytes:
+def _archive(late: int = 0) -> bytes:
+    """The filings, and `late` more in October that report AA at ten times its price."""
     subs, cover, info = [], [], []
     managers = {
         who: n for n, who in enumerate(dict.fromkeys(f[0] for f in FILINGS.values()))
@@ -144,6 +145,12 @@ def _archive() -> bytes:
             key, security = str(len(info) + 1), f"SYNTHETIC {cusip}"
             line = [accession, key, security, "COM", cusip, str(value), str(shares)]
             info.append([*line, kind, option, "SOLE"])
+    for n in range(late):
+        accession = f"0000000005-26-{n:06}"
+        subs.append([accession, "10-OCT-2026", "13F-HR", f"{900 + n:010}", Q2_2026])
+        cover.append([accession, Q2_2026, "N", "", "Late", "13F HOLDINGS REPORT"])
+        line = [accession, str(len(info) + 1), "SYNTHETIC", "COM", AA, "50000", "100"]
+        info.append([*line, "SH", "", "SOLE"])
     return zipped(
         {
             "SUBMISSION.tsv": tsv(SUB13F, subs),
@@ -292,3 +299,43 @@ def test_a_restatement_counts_from_the_day_after_it_was_filed(lake: Path) -> Non
     assert sides[0]["holders"] != "0" and sides[0]["shares"] != "0"
     added = int(sides[1]["shares"]) - int(sides[0]["shares"])
     assert added == 41  # manager R's new holding, not manager Q's restated 31
+
+
+@pytest.fixture(scope="module")
+def late_lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The same lake with 25 late filers who are wrong about AA, more than all the
+    managers who reported it on time."""
+    root = tmp_path_factory.mktemp("late")
+    store(root, "sec-insider-transactions", "2026q3_form345.zip", form345())
+    store(root, "sec-form13f", "01jun2026-31aug2026_form13f.zip", _archive(late=25))
+    build(root, datetime(2026, 11, 2, tzinfo=UTC))
+    return root
+
+
+def _on_time(lake: Path) -> list[tuple]:
+    latest = (lake / "builds" / "LATEST").read_text().strip()
+    path = lake / "builds" / latest / "warehouse.duckdb"
+    with duckdb.connect(str(path), read_only=True) as con:
+        return con.execute(
+            "select accession_number, infotable_sk, value_status, shares, value_usd, "
+            "verdict_at from marts.fct_13f_holdings where filing_date < '2026-10-01' "
+            "order by all"
+        ).fetchall()
+
+
+def test_a_late_report_never_changes_what_was_said(lake: Path, late_lake: Path) -> None:
+    assert _on_time(lake) == _on_time(late_lake)
+    september = datetime(2026, 9, 1, tzinfo=UTC)
+    said = [run_metric(root, "crowding", AA, september) for root in (lake, late_lake)]
+    assert said[0].csv == said[1].csv
+    assert not any("after as_of" in note for note in said[0].not_covered)
+
+
+def test_an_early_question_says_its_verdicts_came_later(lake: Path) -> None:
+    # On 16 August other managers could still report; from the 17th, 48 days after the
+    # quarter, midnight in New York, nothing they file changes a verdict.
+    early = run_metric(lake, "crowding", AA, datetime(2026, 8, 17, 3, 59, tzinfo=UTC))
+    (note,) = [n for n in early.not_covered if "after as_of" in n]
+    assert "of 2026-06-30" in note and "up to 2026-08-17" in note
+    settled = run_metric(lake, "crowding", AA, datetime(2026, 8, 17, 4, tzinfo=UTC))
+    assert not any("after as_of" in n for n in settled.not_covered)

@@ -240,3 +240,28 @@ FEATURES: dict[str, Callable[[FeatureContext, dict[str, Any]], Feature]] = {
     "distance_from_high": distance_from_high,
     "insider_flow": insider_flow,
 }
+PARAMS: dict[str, type[BaseModel]] = {
+    "momentum": MomentumParams,
+    "reversal": DaysParams,
+    "volatility": DaysParams,
+    "distance_from_high": DaysParams,
+    "insider_flow": InsiderParams,
+}
+
+
+def check_known(name: str) -> None:
+    if name not in FEATURES:
+        raise ValueError(f"Unknown feature {name}; there are {', '.join(FEATURES)}")
+
+
+def feature_list() -> str:
+    """Each feature with its parameters and what it measures, one a line."""
+    lines = []
+    for name, model in PARAMS.items():
+        wanted = [
+            key if field.is_required() else f"{key}={field.default}"
+            for key, field in model.model_fields.items()
+        ]
+        about = " ".join((FEATURES[name].__doc__ or "").split("\n\n")[0].split())
+        lines.append(f"- {name}({', '.join(wanted)}): {about}")
+    return "\n".join(lines)

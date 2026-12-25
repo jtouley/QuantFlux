@@ -8,13 +8,14 @@ source:
   since: 2016-01-01
 access: private
 raw_to_model: false
-fetch_refused: >-
-  the terms were read on 2026-12-25 and do not clearly allow storing bars or backtesting on them.
-  Under the market data agreement (s.6(b), s.9(c)) only uses in the account holder's Use Declaration
-  are allowed; under a brokerage account (s.2(b)) the Customer Agreement (s.30) bars reproducing market
-  data without Alpaca's written consent. The owner must show a declaration that names non-display use,
-  or that consent, before this line is removed
 license_url: https://alpaca.markets/disclosures/market-data
+terms:
+  read_on: 2026-12-25
+  may_store: false
+  basis:
+    - "Neither agreement clearly allows storing bars or backtesting on them, so nothing is fetched. The owner must show a Use Declaration that names non-display use, or Alpaca's written consent, before this changes."
+    - "Market data agreement s.6(b) and s.9(c): only the uses in the account holder's Use Declaration are allowed."
+    - "Brokerage account (s.2(b) of the same agreement leaves its data there): Customer Agreement s.30 bars reproducing market data without Alpaca's written consent."
 requests_per_second: 3
 max_bytes: 33554432
 max_seconds: 120

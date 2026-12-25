@@ -321,6 +321,9 @@ class RiskLimits(Frozen):
     margin: MarginLimits
     crypto_max_pct: Percent
     position_max_per_underlying_pct: Percent
+    # The owner's word on how many times a fund moves what it follows. It wins over
+    # the fund's name.
+    leverage: dict[str, Annotated[Decimal, Field(ge=1, le=20)]]
     order: OrderLimits
     loss: LossLimits
     cooldown: CooldownLimits

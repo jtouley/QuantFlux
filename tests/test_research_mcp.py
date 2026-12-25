@@ -60,12 +60,14 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "massive-dividends",
                     "massive-splits",
                     "massive-stocks-daily",
+                    "ofr-fsi",
                     SOURCE_ID,
+                    "sec-fails-to-deliver",
                     "sec-form13f",
                     "sec-insider-transactions",
                     SUBMISSIONS_ID,
                 ]
-                dataset = datasets[7]
+                dataset = datasets[8]
                 assert dataset["source"]["id"] == "sec-companyfacts"
                 assert dataset["loaded"] is False
                 assert dataset["retrieved_at"] is None

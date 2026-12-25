@@ -45,6 +45,7 @@ from quantflux_research.build_manifest import BuildManifestError
 from quantflux_research.build_manifest import sha256_file as file_sha256
 from quantflux_research.contract_check import git
 from quantflux_research.contracts import Contract, contracts_dir, load_contracts
+from quantflux_research.csv_file import CsvFile
 from quantflux_research.dbt_raw import pin_inputs
 from quantflux_research.products import load_products
 from quantflux_research.quality import (
@@ -85,7 +86,7 @@ class BuildManifest(BaseModel):
     build_id: str = Field(pattern=BUILD_ID)
     built_at: AwareDatetime
     contracts: dict[str, str]
-    inputs: dict[str, list[DatasetFile | JsonFile]]
+    inputs: dict[str, list[DatasetFile | JsonFile | CsvFile]]
     warehouse_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     quality: tuple[QualityResult, ...] = ()
     # Absent from builds made before the id was the hash of the pin.
@@ -165,7 +166,7 @@ def _run(
     directory: Path,
     lake: Path,
     pinned: dict[str, Any],
-    inputs: dict[str, list[DatasetFile | JsonFile]],
+    inputs: dict[str, list[DatasetFile | JsonFile | CsvFile]],
     contracts: dict[str, Contract],
     built_at: datetime,
 ) -> BuildManifest:

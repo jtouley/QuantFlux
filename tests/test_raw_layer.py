@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from dataset_fixtures import form345
+from fsi_fixtures import fsi_csv, today
 from ingest_fixtures import SEC_ENV, no_pause, respond
 
 from quantflux_research import ingest
@@ -42,6 +43,12 @@ CASES: dict[str, tuple[str, dict[str, str], dict[str, str], dict[str, bytes]]] =
         {},
         {"QUANTFLUX_FRED_API_KEY": "0" * 32},
         {"/fred/": b'{"observations":[{"date":"2026-03-02","value":"19.50"}] }'},
+    ),
+    "csv_file": (
+        "ofr-fsi",
+        {"period": "snapshot"},
+        {},
+        {"/fin": fsi_csv(today())},
     ),
     "https_json": (
         "sec-submissions",
@@ -77,7 +84,7 @@ def test_a_type_keeps_every_response_as_sent(
 ) -> None:
     no_pause(monkeypatch)
     source_id, scope, env, sent = CASES[kind]
-    source = load_catalog()[source_id].model_copy(update={"fetch_refused": None})
+    source = load_catalog()[source_id].model_copy(update={"terms": None})
     assert source.adapter == kind
     manifest = ingest.load(tmp_path, source, scope, respond(sent), env=env)
     by_hash = {hashlib.sha256(body).hexdigest(): body for body in sent.values()}

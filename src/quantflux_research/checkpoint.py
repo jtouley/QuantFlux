@@ -50,6 +50,10 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
+def saved_time(text: str | None) -> datetime | None:
+    return None if text is None else datetime.fromisoformat(text)
+
+
 @dataclass
 class Crawl:
     """One source's load of one scope: its saved units, and when to stop."""
@@ -124,6 +128,7 @@ class Crawl:
             content=content,
             sha256=unit["sha256"],
             retrieved_at=datetime.fromisoformat(unit["retrieved_at"]),
+            last_modified=saved_time(unit.get("last_modified")),
         )
 
     def before_request(self) -> None:
@@ -154,6 +159,8 @@ class Crawl:
                 "sha256": got.sha256,
                 "retrieved_at": got.retrieved_at.isoformat(),
             }
+            if got.last_modified is not None:
+                self.units[url]["last_modified"] = got.last_modified.isoformat()
             self.errors.pop(url, None)
             self._write()  # ... the checkpoint last
             return got

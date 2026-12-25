@@ -18,7 +18,11 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from quantflux_research import evaluate as ev
 from quantflux_research import features
-from quantflux_research.backtest import Window, check_feature_lookahead
+from quantflux_research.backtest import (
+    Window,
+    check_feature_lookahead,
+    load_strategy,
+)
 from quantflux_research.features import Bar, Bars, FeatureContext, close_of
 from quantflux_research.server import create_server
 
@@ -518,8 +522,27 @@ def test_a_feature_that_reads_the_future_is_refused(
     with pytest.raises(ValueError, match="look-ahead bias, so the evaluation refuses"):
         ev.evaluate(market, spec, tmp_path)
     assert not (tmp_path / "eval").exists()  # a refused run is not a look
-    with pytest.raises(ValueError, match="Unknown feature"):
+    with pytest.raises(ValueError, match="Unknown feature astrology; there are mom"):
         known_spec(variants=(ev.Variant(feature="astrology"),))
+
+
+def test_the_tool_lists_every_feature_with_its_params() -> None:
+    assert features.PARAMS.keys() == features.FEATURES.keys()
+    listed = features.feature_list().splitlines()
+    assert len(listed) == len(features.FEATURES)
+    assert listed[0].startswith("- momentum(lookback_days, skip_days=0): Total return")
+    (tool,) = [
+        tool
+        for tool in asyncio.run(create_server().list_tools())
+        if tool.name == "evaluate_signal"
+    ]
+    assert all(line in tool.description for line in listed)
+
+
+def test_an_unknown_strategy_is_named_without_its_path(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No strategy momo .* there are: none") as said:
+        load_strategy(tmp_path / "momo.yaml")
+    assert str(tmp_path) not in str(said.value)
 
 
 STRATEGY = {
