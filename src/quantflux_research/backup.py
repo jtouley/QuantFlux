@@ -9,8 +9,9 @@ dataset holds what.
 - Push sends the raw bytes first and the manifests that name them after, so a
   dataset never lists a file it does not hold. Raw files and manifests never
   change, so only those missing there are sent.
-- Pull adds what this lake lacks and overwrites nothing. A build checks each raw
-  file against its manifest's hash, wherever the file came from.
+- Pull adds what this lake lacks and overwrites nothing. A log of files set aside is
+  brought up to date by its new lines, so a rejection reaches every machine. A build
+  checks each raw file against its manifest's hash, wherever the file came from.
 - A log that only grows is refused when the copy there holds lines this one lacks:
   pull on a fresh lake first.
 
@@ -204,7 +205,28 @@ def pull(api: Any, lake: Path, repo: str, dataset: Dataset) -> int:
 
         for batch in _batches(names):  # a manifest lands only after its bytes
             list(pool.map(fetch, batch))
-    return len(names)
+    return len(names) + _grow_rejections(api, repo, lake, set(there) - names, dataset)
+
+
+def _grow_rejections(
+    api: Any, repo: str, lake: Path, there: set[str], dataset: Dataset
+) -> int:
+    """Take the lines the dataset's logs of files set aside have and these lack. A log
+    with lines the dataset lacks stays; one that differs stops the pull."""
+    grown = 0
+    for name in sorted(f"rejected/{s}.jsonl" for s in dataset.sources):
+        if name not in there:
+            continue
+        copy = Path(api.hf_hub_download(repo, name, repo_type="dataset")).read_bytes()
+        own = (lake / name).read_bytes()
+        if own.startswith(copy):
+            continue
+        if not copy.startswith(own):
+            raise ValueError(f"{repo} and this lake disagree on {name}")
+        with (lake / name).open("ab") as log:
+            log.write(copy[len(own) :])
+        grown += 1
+    return grown
 
 
 def _elsewhere(lake: Path, config: Backup) -> list[str]:

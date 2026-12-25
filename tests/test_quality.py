@@ -413,7 +413,7 @@ def test_every_raw_contract_lists_its_unreadable_values() -> None:
         found = _data_tests(f"staging/{contract.model_name}", "values_are_read")
         test = found[f"{contract.id}_values_are_read"]
         assert test["config"]["severity"] == "error"
-    assert len(raw) == 9
+    assert len(raw) == 10
 
 
 # Outcomes ----------------------------------------------------------------------

@@ -53,6 +53,11 @@ GOOD = {
     },
     "massive_dividends": {"symbol": SYMBOL, "cash_amount": "0.25", "currency": "'USD'"},
     "massive_splits": {"symbol": SYMBOL, "split_from": "1", "split_to": "2"},
+    "ofr_fsi": {  # weekdays from Monday 4 January 2016
+        "day": "DATE '2016-01-04' + CAST(i // 5 * 7 + i % 5 AS INTEGER)",
+        "credit": "10 + i % 2",
+        "ofr_fsi": "50 + i % 2",
+    },
     "sec_13f_coverpage": {
         "isamendment": "i % 10 = 0",
         "amendmenttype": "CASE WHEN i % 10 = 0 THEN 'RESTATEMENT' END",
@@ -135,6 +140,44 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
     "massive_splits.positive_ratio": {
         "a split from zero shares": change("split_from = '0'"),
         "a split to zero shares": change("split_to = '0'"),
+    },
+    "ofr_fsi.one_row_per_day": {
+        "a day sent twice": change("day = '2016-01-05'"),
+    },
+    "ofr_fsi.categories_add_up": {
+        "two columns that changed places": change("ofr_fsi = credit, credit = ofr_fsi"),
+    },
+    "ofr_fsi.weekdays_only": {
+        "a day read as a Saturday": change("day = '2016-01-09'"),
+    },
+    "ofr_fsi.two_business_days_behind": {
+        "a Monday in a file fetched on that Tuesday": change(
+            "_snapshot_id = '20160105160000'"
+        ),
+        "a Thursday in a file fetched that Saturday, UTC Sunday": change(
+            "_snapshot_id = '20160110040000', day = '2016-01-07'"
+        ),
+    },
+    "ofr_fsi.last_days_complete": {
+        "one session of the last month left out": (
+            "delete from {rows} where rowid = 190"
+        ),
+    },
+    "ofr_fsi.values_move": {
+        "a day that repeats the one before": change(
+            "credit = '10', ofr_fsi = '50'", rows=2
+        ),
+    },
+    "ofr_fsi.no_long_gap": {
+        "two weeks left out": "delete from {rows} where rowid between 50 and 59",
+    },
+    "ofr_fsi.no_missing_sessions": {
+        "one day of each of five weeks left out": (
+            "delete from {rows} where rowid in (51, 56, 61, 66, 71)"
+        ),
+    },
+    "ofr_fsi.no_feed_jump": {
+        "a decimal point lost": change("ofr_fsi = '500'"),
     },
     "sec_13f_coverpage.known_amendment_type": {
         "an amendment of a new kind": change("amendmenttype = 'WITHDRAWAL'"),

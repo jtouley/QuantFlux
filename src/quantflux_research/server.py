@@ -95,6 +95,20 @@ def _ticker(symbol: str) -> str:
     return symbol.upper() if symbol.islower() else symbol
 
 
+def _read_regime(
+    root: Path, sources: dict[str, Source], as_of: datetime | None
+) -> RegimeResult:
+    rule = load_rule()
+    refuse_barred(sources[c.source_id] for c in rule.components)
+    now = datetime.now(UTC)
+    result = query_regime(root, as_of or now, now, rule)
+    # The gate reads records named get_regime. A reading of the past, chosen by the
+    # caller, would let a calm yesterday stand in for a stressed today.
+    name = "get_regime" if as_of is None else "get_regime_history"
+    result_id = record_result(root, name, result.model_dump(mode="json"))
+    return result.model_copy(update={"result_id": result_id})
+
+
 def create_server(root: Path | None = None) -> FastMCP:
     root = lake_root() if root is None else root
     sources = load_catalog()
@@ -189,19 +203,16 @@ def create_server(root: Path | None = None) -> FastMCP:
 
     @server.tool(annotations=read_only)
     def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
-        """Calm or stressed as of a cutoff (default now), from FRED stress gauges.
+        """Calm or stressed as of a cutoff (default now), from OFR's stress index.
 
+        The index runs two business days behind; sessions_behind says how far. A
+        label is a limit on risk, not a tested signal.
         Each component reports its value, percentile within its trailing
         history and provenance. The result is recorded under result_id, which
-        an order proposal cites: the risk gate reads the regime from it. It
-        refuses while a series' terms bar a stored copy, and then no entry passes.
+        an order proposal cites: the risk gate reads the regime from it. An answer
+        about an as_of you give is history: the gate does not take it.
         """
-        rule = load_rule()
-        refuse_barred(sources[c.source_id] for c in rule.components)
-        now = datetime.now(UTC)
-        result = query_regime(root, now if as_of is None else as_of, now, rule)
-        result_id = record_result(root, "get_regime", result.model_dump(mode="json"))
-        return result.model_copy(update={"result_id": result_id})
+        return _read_regime(root, sources, as_of)
 
     def metric_tool(
         metric_id: str,

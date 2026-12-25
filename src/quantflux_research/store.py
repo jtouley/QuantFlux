@@ -164,9 +164,14 @@ def decisions(root: Path, source_id: str) -> list[dict[str, str]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
-def rejected(root: Path, source_id: str) -> dict[str, str]:
-    """The versions set aside and why. The last decision on a version stands."""
-    last = {entry["version"]: entry for entry in decisions(root, source_id)}
+def rejected(root: Path, source_id: str, by: datetime | None = None) -> dict[str, str]:
+    """The versions set aside and why, as decided `by` a moment. The last decision on
+    a version stands."""
+    last = {
+        entry["version"]: entry
+        for entry in decisions(root, source_id)
+        if by is None or datetime.fromisoformat(entry["at"]) <= by
+    }
     return {v: e["reason"] for v, e in last.items() if e["action"] == "reject"}
 
 
@@ -203,12 +208,17 @@ def decide(
 
 
 def manifests[M: RawPayload](
-    root: Path, source_id: str, model: type[M], *, newest_first: bool = False
+    root: Path,
+    source_id: str,
+    model: type[M],
+    *,
+    newest_first: bool = False,
+    decided_by: datetime | None = None,
 ) -> Iterator[M]:
     """Every accepted manifest of a source that was not set aside, oldest first
     unless asked otherwise."""
     paths = (root / "manifests" / source_id).glob("*.json")
-    aside = rejected(root, source_id)
+    aside = rejected(root, source_id, decided_by)
     for path in sorted(paths, reverse=newest_first):
         if path.stem not in aside:
             yield _read_manifest(path, model)

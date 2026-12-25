@@ -29,6 +29,7 @@ from quantflux_research.registry import Source, adapter_type, barred, load_catal
 from quantflux_research.store import lake_root, manifests
 
 QUARTER = timedelta(days=92)
+DAILY = timedelta(hours=36)  # a day, and half of one for a late run
 
 
 class Strict(BaseModel):
@@ -87,6 +88,8 @@ def overdue(lake: Path, source: Source, now: datetime) -> str | None:
         if missing:
             return f"no file covers {', '.join(missing)}"
         return loaded if now - newest.retrieved_at > QUARTER else None
+    if source.refresh == "daily":
+        return loaded if now - newest.retrieved_at > DAILY else None
     try:
         session = last_full_session(now)
     except ValueError as exc:  # past the calendar's declared range

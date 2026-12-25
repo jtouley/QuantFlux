@@ -216,3 +216,12 @@ def test_a_source_barred_by_its_terms_is_named_and_never_overdue(
     store.save_manifest(tmp_path, vix.id, snapshot)
     found = status.source_status(tmp_path, vix, NOW)
     assert found.overdue is None and "delete it" in found.problems[0]
+
+
+def test_a_daily_source_is_fresh_the_morning_after(tmp_path: Path) -> None:
+    source = SPLITS.model_copy(update={"refresh": "daily"})
+    fetched = datetime(2026, 3, 13, 16, 37, tzinfo=UTC)  # before Friday's close
+    _splits(tmp_path, fetched)
+    assert status.overdue(tmp_path, source, fetched + timedelta(hours=30)) is None
+    late = status.overdue(tmp_path, source, fetched + timedelta(hours=37))
+    assert late is not None and "last loaded 2026-03-13" in late

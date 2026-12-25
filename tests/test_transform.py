@@ -152,7 +152,7 @@ def test_contracts_name_their_sources() -> None:
     for contract in load_contracts().values():
         if contract.kind_ == "raw":
             adapter = catalog[contract.custom("catalogSource")].adapter
-            assert adapter in ("sec_dataset", "massive")
+            assert adapter in ("sec_dataset", "massive", "csv_file")
 
 
 def test_index_links_are_checked() -> None:

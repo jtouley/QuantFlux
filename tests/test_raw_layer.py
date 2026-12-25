@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from dataset_fixtures import form345
+from fsi_fixtures import fsi_csv, today
 from ingest_fixtures import SEC_ENV, no_pause, respond
 
 from quantflux_research import ingest
@@ -42,6 +43,12 @@ CASES: dict[str, tuple[str, dict[str, str], dict[str, str], dict[str, bytes]]] =
         {},
         {"QUANTFLUX_FRED_API_KEY": "0" * 32},
         {"/fred/": b'{"observations":[{"date":"2026-03-02","value":"19.50"}] }'},
+    ),
+    "csv_file": (
+        "ofr-fsi",
+        {"period": "snapshot"},
+        {},
+        {"/fin": fsi_csv(today())},
     ),
     "https_json": (
         "sec-submissions",

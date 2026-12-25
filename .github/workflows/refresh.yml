@@ -4,16 +4,14 @@
 # counts, hashes and rule names, never a row, and no artifact is kept. GitHub runs a schedule from the default branch
 # only, and the secrets are given to that branch only.
 #
-# The three series behind get_regime are not refreshed: their publishers' terms do not allow a stored copy (`terms` in
-# catalog/fred-*.yaml), so quantflux-ingest and quantflux-backup refuse them and the status step below names them every
-# night. A test fails once a catalog entry records a permission until a job here covers its series. That job must run
-# every evening, weekends included: get_regime takes a copy of at most 48 hours, and Friday evening's is 61 hours old
-# when the market opens on Monday.
+# The index behind get_regime is fetched every day, weekends too: get_regime takes a copy of at most 48 hours, and a
+# Friday copy is 61 hours old when the market opens on Monday.
 name: Refresh the lake
 on:
   schedule:
     - cron: "43 1 * * 2-6" # past 20:00 in New York, the evening of each weekday, when a day's file is whole
     - cron: "17 14 * * 0" # Sunday
+    - cron: "37 16 * * *" # every day, at 11:37 or 12:37 in New York; the OFR's file came out at 10:00
   workflow_dispatch:
 
 permissions:
@@ -25,7 +23,7 @@ concurrency:
 
 jobs:
   prices:
-    if: github.ref == 'refs/heads/main' && github.event.schedule != '17 14 * * 0'
+    if: github.ref == 'refs/heads/main' && (github.event.schedule == '43 1 * * 2-6' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -74,7 +72,7 @@ jobs:
   # The SEC files are loaded and checked here, and built where the research server runs: the 13F warehouse is over
   # 12 GB, more than this machine is promised.
   sec:
-    if: github.ref == 'refs/heads/main' && github.event.schedule != '43 1 * * 2-6'
+    if: github.ref == 'refs/heads/main' && (github.event.schedule == '17 14 * * 0' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -111,3 +109,41 @@ jobs:
       - name: Keep what was fetched
         if: always() && steps.pull.outcome == 'success'
         run: uv run --no-sync quantflux-backup push quantflux-lake-sec
+
+  # A load is accepted only once it passes its contract's rules. get_regime reads it where the research server runs,
+  # after quantflux-backup pull, with no build needed.
+  regime:
+    if: github.ref == 'refs/heads/main' && (github.event.schedule == '37 16 * * *' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - id: ready
+        name: Stop here unless the owner has added the secret
+        run: |
+          if [ -n "$HF_TOKEN" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing was fetched: add the HF_TOKEN secret to turn this on"
+          fi
+      - if: steps.ready.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.ready.outputs.yes
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.12'
+      - if: steps.ready.outputs.yes
+        run: uv sync --locked --no-editable --no-dev --extra backup
+      - id: pull
+        if: steps.ready.outputs.yes
+        run: uv run --no-sync quantflux-backup pull quantflux-lake-regime
+      - name: Fetch the day's file
+        if: steps.pull.outcome == 'success'
+        run: uv run --no-sync quantflux-ingest ofr-fsi
+      - name: Keep what was fetched
+        if: always() && steps.pull.outcome == 'success'
+        run: uv run --no-sync quantflux-backup push quantflux-lake-regime

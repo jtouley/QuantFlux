@@ -29,7 +29,7 @@ from pydantic import (
 from quantflux_research.store import RawFetch, RawPayload
 
 # The modules that register an adapter type when imported.
-ADAPTER_MODULES = ("sec", "sec_datasets", "fred", "vendor_json")
+ADAPTER_MODULES = ("sec", "sec_datasets", "fred", "vendor_json", "csv_file")
 
 Scope = dict[str, str]  # what one load asks for: a period, a CIK, a symbol
 Get = Callable[[str], RawFetch]
@@ -125,8 +125,8 @@ class Source(Strict):
     rate_limit_scope: str = Field(min_length=1)
     user_agent_required: bool
     # How often the source is to be loaded again; quantflux-status judges it.
-    # weekdays: once each trading session has closed.
-    refresh: Literal["weekdays", "quarterly"]
+    # weekdays: once each trading session has closed. daily: every day, at any hour.
+    refresh: Literal["daily", "weekdays", "quarterly"]
     row_grain: str = Field(min_length=1)
     caveats: tuple[str, ...] = Field(min_length=1)
 

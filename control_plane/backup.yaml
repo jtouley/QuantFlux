@@ -7,6 +7,9 @@ datasets:
   quantflux-lake-massive:
     # Massive's terms: private, never shared, deleted within 30 days of the licence ending.
     sources: [massive-dividends, massive-splits, massive-stocks-daily]
+  quantflux-lake-regime:
+    # The OFR's own work, free of copyright. Kept because the OFR corrects past values and offers no older file.
+    sources: [ofr-fsi]
   quantflux-lake-records:
     # What cannot be fetched or built again: the trials and looks counted against each test, the sealed scores, and
     # which build was served when. Account records (the order ledger) are never backed up here.
