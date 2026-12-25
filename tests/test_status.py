@@ -12,7 +12,6 @@ from release_fixtures import NEW, OLD, old_build
 from quantflux_research import (
     fred,
     release,
-    sec_datasets,
     status,
     store,
     vendor_json,
