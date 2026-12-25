@@ -527,71 +527,90 @@ def test_a_declared_exchange_is_in_the_return(broken_series) -> None:
     assert [r[0] for r in rows] == pytest.approx([0, 100 * 0.008352 - 1, 0])
 
 
-def test_what_a_screen_reads_is_what_a_backtest_feature_says(
-    tmp_path: Path,
-) -> None:
-    """The mart's columns against features.py and the liquid universe, on random
-    bars with a split, a dividend and a ticker that came back."""
-    rng = random.Random(5)
-    days = sessions(date(2025, 2, 3), date(2026, 4, 17))
-    assert len(days) > 300
-    prices = dict.fromkeys(("AAA", "BBB", "BACK", *"STUV"), 50.0)
+GAP = range(200, 225)  # sessions BACK does not trade
+
+
+def _walk(symbol: str, seed: int, days: list[date]) -> dict[date, dict]:
+    """One stock's random bars. AAA splits 2 for 1 on session 290."""
+    rng, price, bars = random.Random(seed), 50.0, {}
     for n, day in enumerate(days):
-        bars = []
-        for symbol in prices:
-            prices[symbol] *= 1 + rng.gauss(0, 0.02)
-            if symbol == "AAA" and n == 290:
-                prices[symbol] /= 2
-            if symbol == "BACK" and 200 <= n < 225:
-                continue
-            volume = rng.randrange(1000, 9000)
-            bars.append(bar(day, symbol, close=round(prices[symbol], 4), v=volume))
-        save_day(tmp_path, day, *bars)
-    splits = {"ticker": "AAA", "execution_date": days[290].isoformat()}
-    split = {"id": "S1", "split_from": 1, "split_to": 2, **splits}
-    page = json.dumps({"results": [split]}).encode()
+        price *= (1 + rng.gauss(0, 0.02)) / (2 if (symbol, n) == ("AAA", 290) else 1)
+        volume = rng.randrange(1000, 9000)
+        bars[day] = bar(day, symbol, close=round(price, 4), v=volume)
+    if symbol == "BACK":
+        return {day: b for day, b in bars.items() if days.index(day) not in GAP}
+    return bars
+
+
+@pytest.fixture(scope="module")
+def long_history(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[date]]:
+    root = tmp_path_factory.mktemp("long")
+    days = sessions(date(2025, 2, 3), date(2026, 4, 17))
+    names = ("AAA", "BBB", "BACK", *"STUV")
+    walks = [_walk(symbol, seed, days) for seed, symbol in enumerate(names)]
+    for day in days:
+        save_day(root, day, *(walk[day] for walk in walks if day in walk))
+    split = {"id": "S1", "ticker": "AAA", "split_from": 1, "split_to": 2}
+    page = {"results": [split | {"execution_date": days[290].isoformat()}]}
     source = load_catalog()["massive-splits"]
-    pages = [("https://api.massive.com/x", page, NOW)]
-    vendor_json.save(tmp_path, source, "snapshot", pages, 1)
-    build(tmp_path, NOW)
-    found = warehouse_rows(
-        tmp_path,
-        "SELECT symbol, day, dollar_volume_63, volatility_63, "
-        "distance_from_high_252 FROM marts.fct_daily_bars ORDER BY symbol, day",
+    pages = [("https://api.massive.com/x", json.dumps(page).encode(), NOW)]
+    vendor_json.save(root, source, "snapshot", pages, 1)
+    build(root, NOW)
+    return root, days
+
+
+def _column(root: Path, name: str) -> dict[tuple[str, date], float | None]:
+    sql = f"SELECT symbol, day, {name} FROM marts.fct_daily_bars"  # noqa: S608
+    return {(symbol, day): value for symbol, day, value in warehouse_rows(root, sql)}
+
+
+@pytest.mark.parametrize(
+    ("column", "feature", "days", "sign"),
+    [
+        ("volatility_63", "volatility", 63, -1),
+        ("distance_from_high_252", "distance_from_high", 252, 1),
+    ],
+)
+def test_what_a_screen_reads_is_what_a_backtest_feature_says(
+    long_history, column: str, feature: str, days: int, sign: int
+) -> None:
+    root, _ = long_history
+    names = {"AAA", "BBB", "BACK"}
+    context = FeatureContext(bars=load_bars(root, names))
+    value = FEATURES[feature](context, {"days": days})
+    stored = {k: v for k, v in _column(root, column).items() if k[0] in names}
+    said = {key: value(*key) for key in stored}
+    missing = {key for key, found in said.items() if found is None}
+    assert missing == {key for key, found in stored.items() if found is None}
+    known = stored.keys() - missing
+    assert len(known) > 80 and len(missing) > 80
+    assert [stored[k] for k in known] == pytest.approx(
+        [sign * said[k] for k in known], rel=1e-9
     )
-    context = FeatureContext(bars=load_bars(tmp_path, {"AAA", "BBB", "BACK"}))
-    quiet = FEATURES["volatility"](context, {"days": 63})
-    high = FEATURES["distance_from_high"](context, {"days": 252})
-    compared = {"volatility": 0, "high": 0, "missing": 0}
-    for symbol, day, _, volatility, distance in found:
-        if symbol in "STUV":
-            continue
-        for name, column, value in (
-            ("volatility", volatility, quiet(symbol, day)),
-            ("high", distance, high(symbol, day)),
-        ):
-            if value is None:
-                assert column is None, (symbol, day, name)
-                compared["missing"] += 1
-            else:
-                sign = -1 if name == "volatility" else 1
-                assert column == pytest.approx(sign * value, rel=1e-9)
-                compared[name] += 1
-    assert compared["volatility"] > 500 and compared["high"] > 80
-    # A name that came back has no value until its new series is long enough.
-    back = {day: row for symbol, day, *row in found if symbol == "BACK"}
-    assert back[days[199]][0] is not None and back[days[225]] == [None] * 3
-    assert back[days[286]][0] is None and back[days[287]][0] is not None
-    assert back[days[-1]][2] is None
-    # Dollar volume is what the liquid universe ranks by.
-    path = latest_build(tmp_path)[1]
-    rule = LiquidUniverse(top=7, min_price=0)
-    with duckdb.connect(str(path), read_only=True) as connection:
-        for day in (days[62], days[250], days[-1]):
-            members = liquid_members(connection, [day], rule)[day].members
-            assert set(members) == {
-                s for s, d, dollars, *_ in found if d == day and dollars is not None
-            }
+
+
+def test_a_trailing_measure_starts_again_with_the_series(long_history) -> None:
+    root, days = long_history
+    dollars = _column(root, "dollar_volume_63")
+    volatility = _column(root, "volatility_63")
+    assert dollars["BACK", days[199]] and volatility["BACK", days[199]]
+    # 63 bars from session 225 on, and one more for 63 returns.
+    assert dollars["BACK", days[286]] is None and dollars["BACK", days[287]]
+    assert volatility["BACK", days[287]] is None and volatility["BACK", days[288]]
+
+
+def test_the_cost_table_and_the_liquid_universe_read_one_dollar_volume(
+    long_history,
+) -> None:
+    root, days = long_history
+    dollars = _column(root, "dollar_volume_63")
+    rule = LiquidUniverse(top=2, min_price=0)
+    asked = [days[61], days[62], days[240], days[-1]]
+    with duckdb.connect(str(latest_build(root)[1]), read_only=True) as connection:
+        found = liquid_members(connection, asked, rule)
+    for day in asked:
+        ranked = sorted((-v, s) for (s, d), v in dollars.items() if d == day and v)
+        assert found[day].members == tuple(sorted(s for _, s in ranked[:2]))
 
 
 def test_bars_reach_the_backtester(lake: Path) -> None:
