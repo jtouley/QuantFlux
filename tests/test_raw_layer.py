@@ -84,7 +84,7 @@ def test_a_type_keeps_every_response_as_sent(
 ) -> None:
     no_pause(monkeypatch)
     source_id, scope, env, sent = CASES[kind]
-    source = load_catalog()[source_id]
+    source = load_catalog()[source_id].model_copy(update={"terms": None})
     assert source.adapter == kind
     manifest = ingest.load(tmp_path, source, scope, respond(sent), env=env)
     by_hash = {hashlib.sha256(body).hexdigest(): body for body in sent.values()}

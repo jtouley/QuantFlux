@@ -1003,6 +1003,33 @@ def run_metric(
     )
 
 
+def measure_by_entity(
+    root: Path, metric_id: str, measure: str, as_of: datetime, days: int
+) -> dict[str, Any]:
+    """run_metric's value of one measure for every entity with a row in the window,
+    in one read of the mart. None: no line has a value, or several entities report
+    the name. An entity that is not here has no rows."""
+    metric = load_metrics()[metric_id]
+    if measure not in metric.measures:
+        raise ValueError(f"{metric_id} has no measure {measure}")
+    if metric.window.kind != "days" or not 0 < days <= metric.window.maximum:
+        raise ValueError(f"days must be 1 to {metric.window.maximum}")
+    _, path = _open(root, [metric])
+    source, where, args = _windowed(metric, f"marts.{_q(metric.model)}", as_of, days)
+    measure_args: list[Any] = []
+    value = _measure(metric.measures[measure], measure_args, metric.time_column)
+    if metric.single_value_of is not None:
+        several = f"count(DISTINCT {_q(metric.single_value_of)}) > 1"
+        value = f"CASE WHEN NOT {several} THEN {value} END"
+    entity = _q(metric.entity.column)
+    sql = (
+        f"SELECT {entity}, {value} FROM {source} "  # noqa: S608
+        f"WHERE {' AND '.join(where)} GROUP BY {entity}"
+    )
+    with duckdb.connect(str(path), read_only=True) as connection:
+        return dict(connection.execute(sql, [*measure_args, *args]).fetchall())
+
+
 # Screens ---------------------------------------------------------------------
 
 

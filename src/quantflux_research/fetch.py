@@ -27,7 +27,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from quantflux_research.registry import Request, Source
+from quantflux_research.registry import Request, Source, barred
 from quantflux_research.store import RawFetch
 
 RETRIES_ON_429 = 3
@@ -113,6 +113,9 @@ def get(
     root: Path, source: Source, url: str, client: httpx.Client, request: Request
 ) -> RawFetch:
     """One response from the source's host, or FetchRefused."""
+    why = barred(source)
+    if why:
+        raise FetchRefused(why)
     parts = urlsplit(url)
     if (
         parts.scheme != "https"

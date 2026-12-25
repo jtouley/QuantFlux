@@ -20,4 +20,5 @@ row_grain: One split or reverse split per ticker and execution date, as split_fr
 caveats:
   - "Same licence as massive-stocks-daily: personal use, store privately, never share; delete within 30 days of the licence ending."
   - The list starts in 2024 to match the free plan's two years of bars. Widen the endpoint's date when the bars go further back.
+  - "The list misses some exchanges of old shares for new, as when a company leaves bankruptcy. The first new bar then shows a return no holder had, so the ticker's series is false that day (measured 2026-12-25: WOLF on 2025-09-29, the one clear case among 1,000 liquid stocks in 2025). Rank statistics barely move; a mean return or a backtest that holds the name does."
   - A split is applied on its execution date, the first day the stock trades at the new share count.

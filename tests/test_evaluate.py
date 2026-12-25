@@ -4,6 +4,8 @@ signal, point-in-time universe, look-ahead and sealed refusals, delistings."""
 import asyncio
 import json
 import math
+import random
+import statistics
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -424,6 +426,59 @@ def test_every_look_is_counted(tmp_path: Path) -> None:
 
 
 # --- Refusals ----------------------------------------------------------------
+
+
+def test_overlapping_windows_widen_the_error() -> None:
+    many = 10**9
+    assert ev.overlap_widening(5, 5, 5, many) == pytest.approx(1)
+    assert ev.overlap_widening(21, 21, 1, many) == pytest.approx(1)
+    # Hand-worked: 21-day windows 5 days apart share 16, 11, 6 and 1 days of 21.
+    full = 1 + 2 * (16 + 11 + 6 + 1) / 21
+    seen = 1 + 2 * (0.8 * 16 + 0.6 * 11 + 0.4 * 6 + 0.2 * 1) / 21
+    assert ev.overlap_widening(21, 5, 5, many) == pytest.approx((full / seen) ** 0.5)
+    assert ev.overlap_widening(63, 5, 13, many) == pytest.approx(1.214, abs=1e-3)
+    # Nine periods that share nothing: a sample variance's n / (n - 1).
+    assert ev.overlap_widening(21, 21, 1, 9) == pytest.approx((9 / 8) ** 0.5)
+    assert ev.overlap_widening(63, 5, 13, 1) == ev.overlap_widening(63, 5, 13, 78)
+
+
+def test_an_interval_and_its_p_value_agree_with_few_blocks() -> None:
+    normal = 1.959964
+    assert ev.few_blocks_widening(6) == pytest.approx(2.446912 / normal, abs=1e-5)
+    assert ev.few_blocks_widening(100_000) == pytest.approx(1, abs=1e-4)
+    rng = random.Random(1)
+    stats = [
+        ev.DayStats(date(2020, 1, 1) + timedelta(days=7 * n), ic, (-ic, ic), 0)
+        for n, ic in enumerate(rng.gauss(0.05, 0.1) for _ in range(37))
+    ]
+    wide = ev.summarise(21, stats, 0, 0, 5, 1, 1.3)
+    ics = [s.ic for s in stats]
+    raw = ev._interval(ics, ev.bootstrap_means([ics], 5)[0])
+    assert wide.ic and wide.ic.estimate == raw.estimate
+    ratio = (wide.ic.high - wide.ic.low) / (raw.high - raw.low)
+    assert ratio == pytest.approx(1.3 * ev.few_blocks_widening(6))
+
+
+def test_the_widened_error_is_the_true_one(monkeypatch) -> None:
+    """Independent daily shocks summed over 21 days, every 5 days: the error of
+    their mean is known, blocks alone put it far too low, and widening mends it."""
+    monkeypatch.setattr(ev, "RESAMPLES", 100)
+    rng = random.Random(0)
+    weeks, runs = 40, 400
+    seen = []
+    for _ in range(runs):
+        shocks = [rng.gauss(0, 1) for _ in range(5 * weeks + 21)]
+        sums = [sum(shocks[5 * w : 5 * w + 21]) for w in range(weeks)]
+        seen.append(statistics.pvariance(ev.bootstrap_means([sums], 5)[0]))
+    shared = {1: 16, 2: 11, 3: 6, 4: 1}
+    true = (21 + 2 * sum((1 - k / weeks) * s for k, s in shared.items())) / weeks
+    alone = statistics.fmean(seen) / true
+    assert alone < 0.8
+    assert alone * ev.overlap_widening(21, 5, 5, weeks) ** 2 == pytest.approx(
+        1, abs=0.12
+    )
+    # Widening moves the draws about the mean and leaves the mean where it was.
+    assert ev._widened([1.0, 3.0], [1.0, 2.0, 4.0], 1.5) == [0.5, 2.0, 5.0]
 
 
 def test_a_feature_that_reads_the_future_is_refused(

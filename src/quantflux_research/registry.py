@@ -94,7 +94,8 @@ class Terms(Strict):
     """What the publisher's own terms let us do, as read on a day (hard rule 7)."""
 
     read_on: date
-    # Whether we may keep a copy at all. Without one there is no backup and no reading.
+    # Whether we may keep a copy at all. Without that nothing is fetched, backed up or
+    # read, and only a new review of the terms changes it.
     may_store: bool
     # Each page read, and the sentence the answer rests on.
     basis: tuple[str, ...] = Field(min_length=1)

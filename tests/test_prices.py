@@ -371,7 +371,9 @@ def test_errors_and_limits(tmp_path: Path) -> None:
 
 def test_alpaca_pages_and_checks(tmp_path: Path) -> None:
     env = {"QUANTFLUX_ALPACA_KEY_ID": "id", "QUANTFLUX_ALPACA_SECRET_KEY": "secret"}
-    source = load_catalog()["alpaca-stocks-daily"]
+    source = load_catalog()["alpaca-stocks-daily"].model_copy(
+        update={"terms": None}  # the catalog refuses it on its terms
+    )
     bar = {"t": "2026-03-02T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 5}
     first = {"bars": [bar], "symbol": "SYNA", "next_page_token": "tok"}
     second = {"bars": [bar | {"t": "2026-03-03T05:00:00Z"}], "symbol": "SYNA"}

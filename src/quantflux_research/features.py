@@ -196,25 +196,21 @@ def insider_flow(context: FeatureContext, params: dict[str, Any]) -> Feature:
     No trade in the window is a flow of zero. Trades none of which has the measure
     (no price reported), or a symbol several issuers report, have no value.
     """
-    from quantflux_research.query import SeveralEntities, run_metric
+    from quantflux_research.query import measure_by_entity
 
     p = InsiderParams.model_validate(params)
     if context.lake is None:
         raise ValueError("The insider feature reads the warehouse; no lake is set")
     lake = context.lake
+    known: dict[date, dict[str, Any]] = {}  # one read of the mart a day
 
     def value(symbol: str, day: date) -> float | None:
-        try:
-            result = run_metric(lake, "insider_activity", symbol, close_of(day), p.days)
-        except SeveralEntities:
-            return None
-        if p.measure not in result.columns:
-            raise ValueError(f"insider_activity has no measure {p.measure}")
-        cells = result.csv.splitlines()[1].split(",")
-        found = dict(zip(result.columns, cells, strict=True))
-        if found["transactions"] == "0":
-            return 0.0
-        return float(found[p.measure]) if found[p.measure] else None
+        if day not in known:
+            known[day] = measure_by_entity(
+                lake, "insider_activity", p.measure, close_of(day), p.days
+            )
+        found = known[day].get(symbol, 0.0)
+        return None if found is None else float(found)
 
     return value
 
