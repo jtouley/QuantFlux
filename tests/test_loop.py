@@ -392,6 +392,14 @@ def test_a_rebalance_it_does_not_know_is_refused_and_not_monthly(every) -> None:
         Ranked(frozenset(NAMES), research)
 
 
+def test_a_strategy_that_sells_short_is_refused() -> None:
+    signal = {"feature": "reversal", "params": {"days": 5}, "count": 1}
+    signal["short"] = [{"select": "bottom", "count": 1, "share": 0.5}]
+    research = Research.model_validate(ranked(rebalance="daily", signal=signal))
+    with pytest.raises(ValueError, match="sells nothing short"):
+        Ranked(frozenset(NAMES), research)
+
+
 @pytest.mark.parametrize(
     ("research", "why"),
     [
@@ -400,6 +408,7 @@ def test_a_rebalance_it_does_not_know_is_refused_and_not_monthly(every) -> None:
             ranked(signal={"feature": "insider_flow", "params": {}, "count": 1}),
             "from prices only",
         ),
+        (ranked(rebalance=5), "daily, weekly or monthly"),
         ({"kind": "short"}, "ranked, threshold or hold"),
         (threshold(symbols=["ACME", "ELSE"]), "knows only the symbols"),
         (threshold(add_fall_pct=None), "come together"),

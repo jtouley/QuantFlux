@@ -148,6 +148,8 @@ class Ranked:
             # Without its data a feature can read as zero for every stock, and the
             # evening's job loads prices only.
             raise ValueError("The loop trades signals made from prices only")
+        if research.signal.short:
+            raise ValueError("The loop holds stocks only: it sells nothing short")
         if research.rebalance not in PERIODS:
             raise ValueError("The loop rebalances daily, weekly or monthly")
         self.symbols, self.research = universe, research

@@ -68,7 +68,8 @@ def _sql(value: object) -> str:
 
 TABLES = {
     "marts.fct_daily_bars": "symbol VARCHAR, day DATE, close DOUBLE, "
-    "raw_close DOUBLE, dollar_volume_63 DOUBLE, series_start DATE",
+    "raw_close DOUBLE, raw_high DOUBLE, raw_low DOUBLE, dollar_volume_63 DOUBLE, "
+    "series_start DATE",
     "staging.stg_massive_daily_bars": "symbol VARCHAR, bar_start_ms BIGINT, "
     "open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE",
     "intermediate.int_daily_bar_events": "symbol VARCHAR, day DATE, "
@@ -89,7 +90,7 @@ def _rows(name: str, bars: dict[date, Bar], through: date, since: date | None):
         start = since if since and day >= since else FIRST
         midnight = datetime.combine(day, time(0), EXCHANGE)
         ms = int(midnight.timestamp() * 1000)
-        yield 0, (name, day, index[day], bar.close, volume, start)
+        yield 0, (name, day, index[day], bar.close, bar.high, bar.low, volume, start)
         yield 1, (name, ms, bar.open, bar.high, bar.low, bar.close)
         split = bar.split if bar.split != 1 else None
         listed = (split, bar.dividend or None)
