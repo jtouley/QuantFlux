@@ -212,6 +212,27 @@ def without_covered(
     return left
 
 
+def _by_stock(sizes: Mapping[str, Decimal]) -> dict[str, dict[OptionContract, Decimal]]:
+    """The options of an account, by their stock."""
+    books: dict[str, dict[OptionContract, Decimal]] = {}
+    for key, size in sizes.items():
+        name, option = read_key(key)
+        if option is not None:
+            books.setdefault(name, {})[option] = size
+    return books
+
+
+def cash_kept(sizes: Mapping[str, Decimal]) -> Decimal:
+    """The most the options an account holds can come to owe, beside its shares."""
+    return sum(
+        (
+            worst_payout(without_covered(book, sizes.get(name, Decimal(0))))
+            for name, book in _by_stock(sizes).items()
+        ),
+        Decimal(0),
+    )
+
+
 def cash_needed(order: Order) -> Decimal:
     """The cash an option entry ties up: what it costs, and what it can come to owe.
 
@@ -268,11 +289,10 @@ def next_weekday(day: date) -> date:
 
 def naked_calls(sizes: Mapping[str, Decimal]) -> dict[str, Decimal]:
     """Calls sold beyond what bought calls and shares cover, by stock."""
-    books: dict[str, dict[OptionContract, Decimal]] = {}
-    for key, size in sizes.items():
-        name, option = read_key(key)
-        if option is not None and option.right == "call":
-            books.setdefault(name, {})[option] = size
+    books = {
+        name: {option: size for option, size in book.items() if option.right == "call"}
+        for name, book in _by_stock(sizes).items()
+    }
     left = {
         name: sum((size for _, size in capped(calls)[1]), Decimal(0))
         - max(Decimal(0), sizes.get(name, Decimal(0))) / OPTION_MULTIPLIER

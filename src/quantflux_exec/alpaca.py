@@ -1355,24 +1355,20 @@ class AlpacaPaperBroker:
             )
         # What a short was sold for is in the cash, and is owed. As much again is kept
         # for it, as if it had been bought.
-        books: dict[str, dict[OptionContract, Decimal]] = {}
         owed = abs(owed)
         for key, item in held.items():
-            name, option = read_key(key)
-            if option is not None:
-                books.setdefault(name, {})[option] = item.qty
+            if read_key(key)[1] is not None:
                 # What a sold option is worth is in that figure too. The most it can
                 # come to owe is taken off below.
                 sold = min(Decimal(0), item.qty) * item.current_price
                 owed += sold * options.OPTION_MULTIPLIER
         free = account.cash - 2 * max(Decimal(0), owed)
-        if options.naked_calls({key: item.qty for key, item in held.items()}):
+        sizes = {key: item.qty for key, item in held.items()}
+        if options.naked_calls(sizes):
             raise OrderRefused(
                 "Refused: a call is sold here without cover. Buy it back first."
             )
-        for name, contracts in books.items():
-            shares = held[name].qty if name in held else Decimal(0)
-            free -= options.worst_payout(options.without_covered(contracts, shares))
+        free -= options.cash_kept(sizes)
         return min(free, account.non_marginable_buying_power)
 
     @staticmethod
