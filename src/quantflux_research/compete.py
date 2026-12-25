@@ -159,6 +159,8 @@ def standings(contest: Contest, tracks: Mapping[str, Track]) -> list[Standing]:
     for name, track in sorted(tracks.items()):
         last = track.marks[max(track.marks)] if track.marks else track.cash
         made = last / track.cash - 1
+        # At any close, one nobody looked at included.
+        lowest = min(track.marks.values(), default=track.cash) / track.cash - 1
         pairs = {
             rival: judge(track, tracks[rival])
             if rival != name and rival in tracks
@@ -168,7 +170,11 @@ def standings(contest: Contest, tracks: Mapping[str, Track]) -> list[Standing]:
         is_bar = name in pairs
         index, bar = pairs[contest.index], pairs[contest.bar]
         drop = track.dropped
-        if drop is None and not is_bar and made <= -float(contest.drop_loss_pct) / 100:
+        if (
+            drop is None
+            and not is_bar
+            and lowest <= -float(contest.drop_loss_pct) / 100
+        ):
             drop = "it reached the declared loss"
         elif drop is None and not is_bar and bar is not None and bar.verdict == "worse":
             drop = "it is worse than the owner's rule"
@@ -183,7 +189,7 @@ def tracks_in(accounts: Path) -> dict[str, Track]:
     for path in sorted(accounts.glob("*")):
         try:
             found[path.name] = track_of(Ledger(path))
-        except (KeyError, ValueError, BrokerError):
+        except (ArithmeticError, KeyError, TypeError, ValueError, BrokerError):
             continue  # not opened yet, or its own evening halts and says so
     return found
 

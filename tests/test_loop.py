@@ -450,6 +450,43 @@ def test_a_split_listed_late_is_waited_for(house) -> None:
     assert abs(book_of(home.ledger("swing")).equity / before - 1) < Decimal("0.2")
 
 
+@pytest.mark.parametrize("ratio", [2.0, 1.5, 0.1])
+def test_a_split_the_price_does_not_show_is_never_settled(house, ratio) -> None:
+    """It is wrong, or listed a day early. Applied, it would make money of nothing."""
+    prices, on = market(), DAYS[START + 2]
+    prices["ACME"][on] = prices["ACME"][on]._replace(split=ratio)
+    home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})
+    found = few(home, START, 8)
+    assert [item.state for item in found[2:]] == ["halted"] * 6
+    assert "does not show" in home.why()[0]
+    prices["ACME"][on] = prices["ACME"][on]._replace(split=1.0)
+    (again,) = home.evening(DAYS[START + 8])
+    assert again.settled == 7
+
+
+@pytest.mark.parametrize("research", [threshold(), ranked(rebalance="daily")])
+def test_a_fall_that_may_be_a_split_is_no_reason_to_buy(house, research) -> None:
+    prices = tenth()
+    home = house(prices, swing=research)
+    for day in DAYS[START : START + 5]:
+        home.evening(day)
+        book = book_of(home.ledger("swing"))
+        if "ACME" in book.held:
+            pytest.skip("held before the fall: the account halts instead")
+        if day >= DAYS[START + 2]:
+            assert not [i for i in book.open("entry") if i.symbol == "ACME"]
+
+
+def test_the_cost_on_a_splits_morning_is_of_the_new_price(tmp_path) -> None:
+    prices, on = market(), DAYS[START]
+    for day in DAYS:
+        prices["ACME"][day] = Bar(*[0.5] * 4) if day < on else Bar(*[10.0] * 4)
+    prices["ACME"][on] = Bar(*[10.0] * 4, split=0.05)
+    write_market(tmp_path, prices)
+    bars = daybars.DayPrices(tmp_path, NAMES, on, on, Decimal(5)).bars
+    assert bars[on]["ACME"].cost_bps == bars[on]["ACME"].next_cost_bps < 20
+
+
 def test_a_real_crash_is_taken_once_nobody_lists_a_split(house) -> None:
     prices = tenth()
     home = house(prices, swing={"kind": "hold", "symbols": ["ACME"]})

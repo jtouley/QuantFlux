@@ -43,17 +43,23 @@ from quantflux_research.backtest import load_bars
 from quantflux_research.calendar import sessions
 from quantflux_research.daybars import DayPrices, closes_at, opens_at
 from quantflux_research.dayrun import Terms, evening_orders, view_of
-from quantflux_research.decide import Loaded, Plan, Strict, load_rule, next_session
+from quantflux_research.decide import (
+    JUMP,
+    WAIT_FOR_A_SPLIT,
+    Loaded,
+    Plan,
+    Strict,
+    load_rule,
+    next_session,
+)
 from quantflux_research.regime import load_rule as regime_rule
 from quantflux_research.regime import query_regime
 from quantflux_research.results import record_result
 from quantflux_research.store import publish
 
 EVENT_DIGITS = 20
-# An overnight move outside these looks like a split the vendor has not listed yet. The
-# loop waits for it this many sessions, and then takes the price as it is.
-JUMP = (Decimal("0.6"), Decimal("1.7"))
-WAIT_FOR_A_SPLIT = 3
+# A split of at least this much, either way, must show in the price it is listed for.
+SHOWS = Decimal("1.2")
 
 
 class Settings(Strict):
@@ -109,6 +115,13 @@ def event_id(day: date, *names: str) -> str:
     """An ID that says what it is for, so that nothing is written twice."""
     digest = hashlib.sha256("\n".join(names).encode()).hexdigest()[:32]
     return f"{day:%Y%m%d}".ljust(EVENT_DIGITS, "0") + f"-{digest}"
+
+
+def _contradicted(move: Decimal, split: Decimal) -> bool:
+    """Whether an overnight move is likelier without the listed split than with it."""
+    if 1 / SHOWS < split < SHOWS:
+        return False
+    return abs((move * split).ln()) > abs(move.ln())
 
 
 class Account:
@@ -185,15 +198,17 @@ class Account:
         )
 
     def _refuse_a_jump(self, book: DayBook, day: date, prices: DayPrices) -> None:
-        """Wait for a split that is not listed yet: once settled it is settled."""
-        if len(sessions(day, prices.newest)) > WAIT_FOR_A_SPLIT:
-            return  # nobody listed one: the price did that
+        """Halt on a split that the prices contradict: once settled it is settled."""
+        waited = len(sessions(day, prices.newest)) > WAIT_FOR_A_SPLIT
         for name in book.held:
             bar = prices.bars.get(day, {}).get(name)
             if bar is None or bar.new_series:
                 continue
-            worth = bar.open * bar.split + bar.dividend
-            if not JUMP[0] < worth / book.closes[name] < JUMP[1]:
+            raw = bar.open / book.closes[name]
+            if _contradicted(raw, bar.split):
+                raise Halt("a split is listed that the price does not show")
+            worth = raw * bar.split + bar.dividend / book.closes[name]
+            if not waited and not JUMP[0] < worth < JUMP[1]:
                 raise Halt("a stock it holds jumped overnight, and no split is listed")
 
     # Deciding -----------------------------------------------------------------

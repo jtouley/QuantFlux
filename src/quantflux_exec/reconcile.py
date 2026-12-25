@@ -179,6 +179,17 @@ def _as_sent(steps: Sequence[_Step], split: Decimal) -> list[_Step]:
     return found[::-1]
 
 
+def _until_done(steps: Sequence[_Step], entry_id: str, stop_id: str) -> list[_Step]:
+    """The steps while an entry's stop could rest. A split after that is not its own."""
+    held, entered = Decimal(0), False
+    for at, step in enumerate(steps, start=1):
+        held += step.quantity
+        entered = entered or step.order_id == entry_id
+        if step.order_id == stop_id or (entered and held == 0):
+            return list(steps[:at])
+    return list(steps)
+
+
 def _expected_stop(
     item: PlacedOrder,
     split: Decimal,
@@ -190,7 +201,8 @@ def _expected_stop(
     ((key, quantity),) = order_quantities(item.order).items()
     steps = _steps(key, fills, changes)
     if split != 1:
-        steps = _as_sent(steps, split)
+        lived = _until_done(steps, item.broker_order_id, item.stop_order_id)
+        steps = _as_sent(lived, split)
     size, rests = _stop_after(
         -quantity, item.broker_order_id, item.stop_order_id, steps
     )

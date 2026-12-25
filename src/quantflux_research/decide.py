@@ -18,6 +18,7 @@ Another kind, a short or an option among them, is a new class with a `plan`.
 import hashlib
 from collections.abc import Collection, Mapping
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol
 
@@ -78,6 +79,13 @@ def _tradable(view: View, symbol: str) -> bool:
     return symbol in view.closes and tradable(view.bars.on(symbol, view.day))
 
 
+def _jumped(view: View, symbol: str) -> bool:
+    """Whether a stock moved as if by a split in the last sessions: no reason to buy."""
+    bars = view.bars.tail(symbol, view.day, WAIT_FOR_A_SPLIT + 1)
+    moves = (two.close / one.close for one, two in pairwise(bars))
+    return any(not JUMP[0] < move < JUMP[1] for move in moves)
+
+
 def rotate(
     wanted: Mapping[str, float], held: Collection[str]
 ) -> tuple[tuple[str, ...], tuple[tuple[str, float], ...]]:
@@ -87,6 +95,10 @@ def rotate(
     return sell, buy
 
 
+# A move outside these looks like a split the vendor has not listed yet. For so many
+# sessions it is not believed.
+JUMP = (0.6, 1.7)
+WAIT_FOR_A_SPLIT = 3
 PERIODS = ("daily", "weekly", "monthly")
 
 
@@ -151,9 +163,10 @@ class Ranked:
     def plan(self, view: View) -> Plan:
         if self._due(view):
             context = FeatureContext(bars=view.bars, lake=None)
+            jumped = {name for name in self.symbols if _jumped(view, name)}
             targets = signal_targets(
                 view.bars,
-                self.symbols,
+                self.symbols - (jumped - view.held.keys()),
                 self.research.signal,
                 context,
                 known_cost_only=True,
@@ -219,7 +232,10 @@ class Threshold(Strict):
         fallen = [
             name
             for name, fall in falls.items()
-            if fall is not None and fall >= self.fall_pct and _tradable(view, name)
+            if fall is not None
+            and fall >= self.fall_pct
+            and _tradable(view, name)
+            and not _jumped(view, name)
         ]
         # The deepest fall first, and by name where two are alike.
         fallen.sort(key=lambda name: (-falls[name], name))

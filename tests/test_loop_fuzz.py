@@ -3,7 +3,7 @@
 import random
 
 import pytest
-from loop_fixtures import DAYS, NAMES, START, Bar, House, market, ranked, threshold
+from loop_fixtures import DAYS, START, Bar, House, market, ranked, threshold
 
 from quantflux_exec.daybroker import book_of
 from quantflux_research.calendar import EXCHANGE
@@ -11,18 +11,27 @@ from quantflux_research.calendar import EXCHANGE
 RATIOS = (2.0, 3.0, 1.5, 0.1, 1 / 3, 7.0, 0.05)
 
 
+def split(bars, on: int, ratio: float) -> None:
+    """Every price from one session on, in shares split that morning."""
+    for at in range(on, len(DAYS)):
+        bar = bars[DAYS[at]]
+        new = [max(0.02, round(value / ratio, 2)) for value in bar[:4]]
+        shares = ratio if at == on else bar.split
+        bars[DAYS[at]] = Bar(new[0], max(new), min(new), new[3], split=shares)
+
+
 def wild(seed: int):
-    """Five per cent a day, splits either way, and days without a price."""
+    """Five per cent a day, three splits each, and days without a price."""
     rng, prices = random.Random(seed), market(seed, move=0.05)
-    for name in NAMES:
-        on, ratio = DAYS[rng.randrange(START + 2, START + 18)], rng.choice(RATIOS)
-        for day in DAYS[DAYS.index(on) :]:
-            old = [max(0.02, round(v / ratio, 2)) for v in prices[name][day][:4]]
-            bar = Bar(old[0], max(old), min(old), old[3])
-            prices[name][day] = bar._replace(split=ratio if day == on else 1.0)
-        for day in DAYS[START:]:
-            if day != on and rng.random() < 0.06:
-                del prices[name][day]
+    for bars in prices.values():
+        splits = rng.sample(range(START + 2, START + 18), 3)
+        for on in sorted(splits):
+            # High prices go down and low ones up, as companies do it.
+            dear = bars[DAYS[on]].close > 50
+            split(bars, on, rng.choice([r for r in RATIOS if (r > 1) == dear]))
+        for at in range(START, len(DAYS)):
+            if at not in splits and rng.random() < 0.06:
+                del bars[DAYS[at]]
     return prices
 
 

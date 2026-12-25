@@ -22,6 +22,8 @@ from quantflux_research.features import Bars
 
 CENT = Decimal("0.01")
 PENNY_TICK = Decimal("0.0001")
+# With this much of its part at hand, an entry does not wait for tonight's sales.
+NEARLY = Decimal("0.9")
 
 
 class Terms(NamedTuple):
@@ -90,7 +92,7 @@ def _entries(plan: Plan, rule: Rule, book: DayBook, terms: Terms) -> list[Order]
         cost = 1 + book.costs[symbol] / 10_000
         limit = tick(book.closes[symbol] * (1 + terms.room_pct / 100))
         wanted = equity * Decimal(str(share))
-        if plan.sell and wanted > cash:
+        if plan.sell and cash < wanted * NEARLY:
             continue  # tomorrow, whole, when what leaves tonight has been paid for
         money = min(wanted, cash)
         shares = (money / (limit * cost)).to_integral_value(rounding=ROUND_DOWN)

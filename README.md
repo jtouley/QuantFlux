@@ -929,9 +929,12 @@ uv run --no-sync quantflux-backup push quantflux-lake-loop
 A push is refused when the dataset holds records your copy lacks: pull into a fresh lake
 and start again.
 
-**What it cannot see.** A split the vendor lists late: a held stock that opens 40% lower or
-70% higher with none listed halts its strategy for up to three sessions, and is then taken
-as a real move. A smaller split listed late, or a single stock's price that comes a day
-late, is settled as if it had not been, and stays so. While a strategy is halted its value
+**What it cannot see.** A held stock that opens 40% lower or 70% higher with no split
+listed halts its strategy for up to three sessions, and is then taken as a real move; one
+not held is not bought for as long. A listed split that the price does not show halts it
+until the list is right. A smaller split listed late, one of under 6-for-5 that is wrong, or
+a single stock's price that comes a day late is settled as it stood, and stays so. A stock
+that stops trading is sold at its last close, which flatters an account when it would have
+reopened lower. While a strategy is halted its value
 stands still, and nobody is judged on days it lacks. Each new ID starts with fresh cash, so
 `standings` says how many were tried.

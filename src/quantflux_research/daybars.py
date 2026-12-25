@@ -34,7 +34,8 @@ WITH bars AS (
 SELECT b.symbol, b.day, s.open, s.high, s.low, b.raw_close,
        coalesce(e.split_ratio, e.declared_ratio, 1),
        coalesce(e.dividend, e.declared_cash, 0), b.series_start = b.day,
-       b.volume_before, b.close_before, b.dollar_volume_63
+       b.volume_before,
+       b.close_before / coalesce(e.split_ratio, e.declared_ratio, 1), b.dollar_volume_63
 FROM bars b
 JOIN staging.stg_massive_daily_bars s ON s.symbol = b.symbol
  AND CAST(timezone('America/New_York', to_timestamp(s.bar_start_ms / 1000)) AS DATE)

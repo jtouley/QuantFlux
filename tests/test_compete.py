@@ -81,6 +81,13 @@ def test_the_declared_rules() -> None:
     assert back.drop == "it was dropped" and not back.earned
 
 
+def test_a_loss_on_a_day_nobody_looked_still_counts() -> None:
+    days = LONG[:4]
+    marks = dict(zip(days, (100.0, 99.0, 64.0, 96.0), strict=True))
+    (found,) = compete.standings(CONTEST, {"back": Track(100.0, marks)})
+    assert found.drop == "it reached the declared loss"
+
+
 def test_equal_strategies_are_seldom_called_different() -> None:
     """Two years of looks at pairs with no true difference between them."""
     called = 0
