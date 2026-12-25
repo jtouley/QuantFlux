@@ -14,13 +14,25 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    model_validator,
+)
 
 SOURCE_ID = "sec-companyfacts"
 SUBMISSIONS_ID = "sec-submissions"
 VERSION_PATTERN = r"^[0-9]{20}-[0-9a-f]{32}$"
+# What covenant's manifests say more than these. They repeat what the raw bytes show, so
+# a lake covenant has written to stays readable here. `by_hand` and `accepted_at` change
+# what a load is, and are refused with every other unknown field.
+SAID_ELSEWHERE = frozenset({"last_modified", "pages", "records", "rows"})
 
 
 class RawPayload(BaseModel):
@@ -29,6 +41,14 @@ class RawPayload(BaseModel):
     source_url: HttpUrl
     retrieved_at: AwareDatetime
     raw_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_past_what_covenant_adds(cls, given: Any) -> Any:
+        if not isinstance(given, dict):
+            return given
+        known = cls.model_fields
+        return {k: v for k, v in given.items() if k in known or k not in SAID_ELSEWHERE}
 
 
 class Snapshot(RawPayload):
