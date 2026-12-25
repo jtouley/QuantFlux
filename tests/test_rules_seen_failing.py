@@ -385,6 +385,14 @@ CORRUPTIONS: dict[str, dict[str, str]] = {
             "update {rows} set dividend = 3 where rowid between 100 and 103"
         ),
     },
+    "int_daily_bar_events.payment_restated_for_a_later_split": {
+        "two payments of five times the last, before 1-for-5 reverse splits": (
+            "update {rows} set dividend = CASE day WHEN DATE '2026-04-01' THEN 0.06 "
+            "WHEN DATE '2026-04-07' THEN 0.3 END, "
+            "split_ratio = CASE WHEN day = DATE '2026-04-08' THEN 0.2 END "
+            "where symbol in ('SYN1', 'SYN2')"
+        ),
+    },
     "int_daily_bar_events.declared_event_is_still_missing": {
         "a declared split the vendor lists a day later": (
             "update {rows} set declared_ratio = CASE WHEN day = DATE '2026-04-07' "
