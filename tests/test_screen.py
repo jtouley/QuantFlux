@@ -12,7 +12,7 @@ import pytest
 import yaml
 from dataset_fixtures import NONDERIV, OWNER, SUBMISSION, store, tsv, zipped
 from ingest_fixtures import saved
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 from pydantic import ValidationError
 
 from quantflux_research.build import build
@@ -536,9 +536,7 @@ def test_screen_windows_are_bounded(lake: Path) -> None:
 
 def _call(lake: Path, tool: str, arguments: dict) -> Any:
     async def exercise() -> Any:
-        async with create_connected_server_and_client_session(
-            create_server(lake)._mcp_server
-        ) as session:
+        async with Client(create_server(lake), mode="legacy") as session:
             return await session.call_tool(tool, arguments)
 
     return asyncio.run(exercise())
@@ -558,8 +556,8 @@ SCREEN = {
 
 def test_both_tools_over_mcp(lake: Path) -> None:
     prices = _call(lake, "get_prices", PRICES)
-    assert not prices.isError
-    body = prices.structuredContent
+    assert not prices.is_error
+    body = prices.structured_content
     assert body["row_count"] == len(DAYS)
     # The answer shows each source's newest file and counts the rest; the
     # recorded result lists every one.
@@ -575,18 +573,18 @@ def test_both_tools_over_mcp(lake: Path) -> None:
     listed = recorded["result"]["provenance"]["sources"]["massive-stocks-daily"]
     assert len(listed) == len(DAYS)
     lower = _call(lake, "get_prices", {**PRICES, "symbol": "EEpA"})
-    assert lower.structuredContent["row_count"] == len(DAYS)
+    assert lower.structured_content["row_count"] == len(DAYS)
 
     screen = _call(lake, "screen_stocks", SCREEN)
-    assert not screen.isError
-    assert screen.structuredContent["csv"].splitlines()[1:] == [
+    assert not screen.is_error
+    assert screen.structured_content["csv"].splitlines()[1:] == [
         "AAAA,10000",
         "ZZZZ,10",
     ]
-    assert len(screen.structuredContent["result_id"]) == 64
+    assert len(screen.structured_content["result_id"]) == 64
     for tool, arguments in (("get_prices", PRICES), ("screen_stocks", SCREEN)):
         future = _call(lake, tool, {**arguments, "as_of": "2999-01-01T00:00:00Z"})
-        assert future.isError and "future" in future.content[0].text
+        assert future.is_error and "future" in future.content[0].text
 
 
 def test_the_licence_decides_on_every_call(lake: Path, monkeypatch) -> None:
@@ -596,20 +594,20 @@ def test_the_licence_decides_on_every_call(lake: Path, monkeypatch) -> None:
     )
     monkeypatch.setattr("quantflux_research.query.load_catalog", lambda: catalog)
     refused = _call(lake, "get_prices", PRICES)
-    assert refused.isError
+    assert refused.is_error
     assert "massive-stocks-daily, which may not be handed" in refused.content[0].text
     price = {"measure": "price_moves.last_close", "op": ">", "value": 0}
     screened = {**SCREEN, "conditions": [*SCREEN["conditions"], price]}
-    assert _call(lake, "screen_stocks", screened).isError
+    assert _call(lake, "screen_stocks", screened).is_error
     # Metrics on SEC data still answer.
-    assert not _call(lake, "screen_stocks", SCREEN).isError
-    assert not _call(lake, "get_insider_activity", {"symbol": "AAAA"}).isError
+    assert not _call(lake, "screen_stocks", SCREEN).is_error
+    assert not _call(lake, "get_insider_activity", {"symbol": "AAAA"}).is_error
 
 
 def test_a_symbol_of_several_issuers_has_no_answer(lake: Path) -> None:
     asked = {"symbol": "NONE", "as_of": AS_OF.isoformat()}
     refused = _call(lake, "get_insider_activity", asked)
-    assert refused.isError and "not about one company" in refused.content[0].text
+    assert refused.is_error and "not about one company" in refused.content[0].text
 
 
 def test_insider_flow_never_reads_a_missing_value_as_zero(lake: Path) -> None:

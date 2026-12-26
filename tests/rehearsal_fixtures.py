@@ -21,10 +21,11 @@ import httpx
 import yaml
 from alpaca_fake import KEY_ID, SECRET, FakeAlpaca
 from eval_fixtures import Row, weekdays, write_mart
-from exec_fixtures import ALIAS, LIMITS, YES, Clock
+from exec_fixtures import ALIAS, LIMITS, PROTOCOLS, YES, Clock
 from fsi_fixtures import fsi_csv, load_fsi
 from fsi_fixtures import today as new_york_today
-from mcp import ClientSession, StdioServerParameters
+from mcp import StdioServerParameters
+from mcp.client.client import Client as McpClient
 from mcp.client.stdio import stdio_client
 from mcp.types import ElicitResult
 from rehearsal_exec import HOST_HEADER
@@ -73,7 +74,8 @@ def strategy_file(
 class World:
     """The owner's folder and environment, and Alpaca's side of the account."""
 
-    def __init__(self, root: Path, broken: str = "") -> None:
+    def __init__(self, root: Path, broken: str = "", mode: str = "legacy") -> None:
+        self.mode = mode
         self.root, self.lake = root, root / "lake"
         clock = Clock()
         clock.now = datetime.now(UTC)
@@ -159,11 +161,10 @@ class World:
         start = StdioServerParameters(
             command=command, args=list(args), env=self.env, cwd=self.root
         )
-        async with (
-            stdio_client(start) as (reads, writes),
-            ClientSession(reads, writes, elicitation_callback=on_elicit) as session,
-        ):
-            await session.initialize()
+        async with McpClient(
+            stdio_client(start), mode=self.mode, elicitation_callback=on_elicit
+        ) as session:
+            assert session.protocol_version == PROTOCOLS[self.mode]
             yield Client(session)
 
     def research(self):
@@ -174,16 +175,16 @@ class World:
 
 
 class Client:
-    def __init__(self, session: ClientSession) -> None:
+    def __init__(self, session: McpClient) -> None:
         self.session = session
 
     async def ask(self, tool: str, **arguments: Any) -> Any:
         """A tool's answer. An error comes back as its text."""
         result = await self.session.call_tool(tool, arguments)
         text = result.content[0].text if result.content else ""
-        if result.isError:
+        if result.is_error:
             return f"ERROR {text}"
-        structured = result.structuredContent
+        structured = result.structured_content
         if structured is None:
             return json.loads(text)
         if set(structured) == {"result"}:

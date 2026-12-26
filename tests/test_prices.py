@@ -20,7 +20,7 @@ from covenant.lake.formats import Format, Wanted, read
 from covenant.lake.ingest import Refused
 from covenant.lake.store import Load, newest_per_period
 from ingest_fixtures import landing_docs, manifests, no_pause, respond, saved
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 from price_fixtures import bar, save_day
 
 from quantflux_research import ingest, vendor_json
@@ -642,14 +642,12 @@ def test_licences_decide_what_reaches_the_model(monkeypatch) -> None:
 def test_price_sources_over_mcp(lake: Path) -> None:
     async def exercise() -> None:
         server = create_server(lake)
-        async with create_connected_server_and_client_session(
-            server._mcp_server
-        ) as session:
+        async with Client(server, mode="legacy") as session:
             result = await session.call_tool(
                 "describe_dataset", {"source_id": "massive-stocks-daily"}
             )
-            assert not result.isError
-            described = result.structuredContent
+            assert not result.is_error
+            described = result.structured_content
             assert described is not None and described["loaded"] is True
             assert described["periods"] == [d.isoformat() for d in DAYS]
             assert described["source"]["raw_to_model"] is True
@@ -658,8 +656,8 @@ def test_price_sources_over_mcp(lake: Path) -> None:
                 "get_provenance",
                 {"source_id": "massive-stocks-daily", "dataset_version": version},
             )
-            assert not result.isError
-            manifest = result.structuredContent
+            assert not result.is_error
+            manifest = result.structured_content
             assert manifest is not None and manifest["records"] == 1  # SYNA only
             assert "results" not in json.dumps(manifest)
 

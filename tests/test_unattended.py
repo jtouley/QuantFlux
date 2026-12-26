@@ -110,7 +110,7 @@ def test_no_tool_knows_of_it(tmp_path) -> None:
 
     async def journey(session, asked) -> None:
         for tool in (await session.list_tools()).tools:
-            assert "unattended" not in json.dumps(tool.inputSchema).lower(), tool.name
+            assert "unattended" not in json.dumps(tool.input_schema).lower(), tool.name
 
     run(world[0], journey)
     assert "environ" not in inspect.getsource(create_server)
@@ -129,7 +129,7 @@ def test_execute_takes_the_method_only_where_it_is_allowed(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("stopped", ["gate", "second gate", "kill switch", None])
-def test_only_the_question_goes(tmp_path, monkeypatch, stopped) -> None:
+def test_only_the_question_goes(tmp_path, monkeypatch, stopped, mode: str) -> None:
     world = build_world(tmp_path)
     _, broker, clock, regime, _ = world
     gateway = make_gateway(tmp_path, broker, clock, limits=ALLOWED)
@@ -149,11 +149,11 @@ def test_only_the_question_goes(tmp_path, monkeypatch, stopped) -> None:
     async def journey(session, asked) -> None:
         proposed = await session.call_tool("propose_order", asks)
         found = await session.call_tool(
-            "place_order", {"proposal_id": proposed.structuredContent["result"]}
+            "place_order", {"proposal_id": proposed.structured_content["result"]}
         )
-        assert found.structuredContent["placed"] is (stopped is None)
+        assert found.structured_content["placed"] is (stopped is None)
 
-    run(gateway, journey)
+    run(gateway, journey, mode=mode)
     assert bool(broker.holdings) is (stopped is None)
     answers = [event["payload"] for event in gateway.ledger.events("confirmation")]
     assert {answer["method"] for answer in answers} <= {UNATTENDED}

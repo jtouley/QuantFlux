@@ -14,7 +14,7 @@ import duckdb
 import pytest
 import yaml
 from eval_fixtures import Row, market_rows, path, weekdays, write_mart
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 
 from quantflux_research import evaluate as ev
 from quantflux_research import features
@@ -702,11 +702,9 @@ def test_evaluate_signal_over_mcp(planted_lake: Path, tmp_path: Path) -> None:
     (lake / "builds").symlink_to(planted_lake / "builds")
 
     async def exercise() -> None:
-        async with create_connected_server_and_client_session(
-            create_server(lake)._mcp_server
-        ) as session:
+        async with Client(create_server(lake), mode="legacy") as session:
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            properties = tools["evaluate_signal"].inputSchema["properties"]
+            properties = tools["evaluate_signal"].input_schema["properties"]
             assert not {"sql", "query", "where"} & set(properties)
             result = await session.call_tool(
                 "evaluate_signal",
@@ -719,8 +717,8 @@ def test_evaluate_signal_over_mcp(planted_lake: Path, tmp_path: Path) -> None:
                     "horizons": [5],
                 },
             )
-            assert not result.isError
-            report = result.structuredContent
+            assert not result.is_error
+            report = result.structured_content
             assert report is not None
             assert report["variants"][0]["horizons"][0]["verdict"] == "passes"
             assert report["tests_counted"] == 1 and "Bonferroni" in report["rule"]
@@ -729,7 +727,7 @@ def test_evaluate_signal_over_mcp(planted_lake: Path, tmp_path: Path) -> None:
             refused = await session.call_tool(
                 "evaluate_signal", {"feature": "momentum", "universe_top": 60}
             )
-            assert refused.isError
+            assert refused.is_error
 
     asyncio.run(exercise())
 

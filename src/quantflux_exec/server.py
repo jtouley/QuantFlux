@@ -8,23 +8,31 @@ the ledger. No tool argument can change a limit.
 
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import pwd
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
 import anyio.to_thread
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import (
+    Context,
+    Elicit,
+    ElicitationResult,
+    MCPServer,
+    Resolve,
+)
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.request_state import RequestStateSecurity
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
 
 from quantflux_exec import options
 from quantflux_exec.alpaca import AlpacaPaperBroker, account_scope, no_stop
@@ -39,6 +47,13 @@ from quantflux_exec.broker import (
     SimBroker,
     open_orders,
     timeline,
+)
+from quantflux_exec.confirm import (
+    QUESTION_SECONDS,
+    ConfirmOrder,
+    Question,
+    Questions,
+    refuse_if_it_cannot_ask,
 )
 from quantflux_exec.daily import note_reading, note_start
 from quantflux_exec.gate import (
@@ -135,10 +150,6 @@ WITHHELD = (
 MAX_SHOWN_CHARS = 500
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁦-⁩]")
 _RESULT_ID = re.compile(r"^[0-9a-f]{64}$")
-
-
-class ConfirmOrder(BaseModel):
-    place_it: bool = Field(description="Place this order exactly as shown")
 
 
 class Report(Frozen):
@@ -1069,6 +1080,8 @@ class Gateway:
                 lines.append(
                     f"near limit - {check.name}: {shown('check', check.detail)}"
                 )
+        # No two questions read the same, so a yes answers one. In the ledger, too.
+        lines.append(f"check: {report.check_id}")
         return "\n".join(lines)
 
     def decline(self, report: Report, method: str) -> Placement:
@@ -1780,11 +1793,132 @@ class Gateway:
         return self._cancel_all()
 
 
-def create_server(gateway: Gateway) -> FastMCP:
-    server = FastMCP("quantflux-exec", instructions=UNTRUSTED)
-    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
-    records = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
-    trades = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
+def _explained(
+    tool: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """Pass a refusal's own words on: the SDK masks all but ToolError."""
+
+    @functools.wraps(tool)
+    async def run(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await tool(*args, **kwargs)
+        except (ValueError, BrokerError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    return run
+
+
+class _Orders:
+    """What `place_order` does, before the person is asked and after."""
+
+    def __init__(self, gateway: Gateway, turn: Callable[..., Awaitable[Any]]) -> None:
+        self.gateway, self.turn = gateway, turn
+        self.questions = Questions()
+
+    async def question_for(
+        self, proposal_id: str, ctx: Context
+    ) -> Question | Placement:
+        """What to ask about a proposal, or why there is nothing to ask.
+
+        On the new protocol this runs again when the answer comes. The question kept
+        is given back then, unchecked: the SDK takes an answer for that exact text
+        only, and another look would be counted.
+        """
+        kept = self.questions.kept(proposal_id)
+        if ctx.request_state is not None and kept is not None:
+            refuse_if_it_cannot_ask(ctx)
+            return kept
+        found = await self._worked_out(proposal_id)
+        if isinstance(found, Placement) or found.unattended:
+            return found
+        refuse_if_it_cannot_ask(ctx)
+        return self.questions.keep(found)
+
+    async def _worked_out(self, proposal_id: str) -> Question | Placement:
+        """The order as it goes to the person, or why there is nothing to ask."""
+        blocked = await self.turn(self.gateway.ready, proposal_id, True)
+        if blocked is not None:
+            return blocked
+        report = await self.turn(self.gateway.check, proposal_id)
+        if not report.passed:
+            return Placement(
+                placed=False,
+                reason="Refused by the risk gate",
+                proposal_id=proposal_id,
+                report=self.gateway.report_view(report),
+            )
+        text = await self.turn(self.gateway.confirmation_text, report)
+        return Question(proposal_id, report, text, self.gateway.unattended)
+
+    async def carry_out(
+        self, question: Question, answer: ElicitationResult[ConfirmOrder]
+    ) -> Placement:
+        """Do what the person said of the report and the text they were shown."""
+        method = UNATTENDED
+        if not question.unattended:
+            if not self.questions.take(question):
+                return await self._answered_before(question.proposal_id)
+            method = f"elicitation_{answer.action}"
+            if answer.action != "accept" or not answer.data.place_it:
+                declined = self.gateway.decline(question.report, method)
+                return self.gateway.placement_view(declined)
+            method = "elicitation"
+        placement = await self.turn(
+            self.gateway.execute, question.report, question.text, method
+        )
+        return self.gateway.placement_view(placement)
+
+    async def _answered_before(self, proposal_id: str) -> Placement:
+        """For the second of two calls that bring one answer."""
+        blocked = await self.turn(self.gateway.ready, proposal_id)
+        return blocked or Placement(
+            placed=False,
+            reason="That answer was already used. Call place_order again.",
+            proposal_id=proposal_id,
+        )
+
+
+def _add_place_order(
+    server: MCPServer, orders: _Orders, trades: ToolAnnotations
+) -> None:
+    """The one tool that sends an order, with what it asks the person first."""
+
+    @_explained
+    async def question_for(proposal_id: str, ctx: Context) -> Question | Placement:
+        return await orders.question_for(proposal_id, ctx)
+
+    async def ask(
+        question: Annotated[Question | Placement, Resolve(question_for)],
+    ) -> Elicit[ConfirmOrder] | Question | Placement:
+        if isinstance(question, Placement) or question.unattended:
+            return question
+        return Elicit(question.text, ConfirmOrder)
+
+    @server.tool(annotations=trades)
+    @_explained
+    async def place_order(
+        proposal_id: str,
+        question: Annotated[Question | Placement, Resolve(question_for)],
+        answer: Annotated[ElicitationResult[ConfirmOrder], Resolve(ask)],
+    ) -> Placement:
+        """Re-check a proposal, ask the person to confirm it, then route it.
+
+        The person sees every field. A client that cannot ask is refused.
+        """
+        if isinstance(question, Placement):
+            return question
+        return await orders.carry_out(question, answer)
+
+
+def create_server(gateway: Gateway) -> MCPServer:
+    server = MCPServer(
+        "quantflux-exec",
+        instructions=UNTRUSTED,
+        request_state_security=RequestStateSecurity.ephemeral(ttl=QUESTION_SECONDS),
+    )
+    read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    records = ToolAnnotations(read_only_hint=False, destructive_hint=False)
+    trades = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 
     one_at_a_time = anyio.Lock()
 
@@ -1797,6 +1931,7 @@ def create_server(gateway: Gateway) -> FastMCP:
             return await anyio.to_thread.run_sync(work, *arguments)
 
     @server.tool(annotations=read_only)
+    @_explained
     async def get_portfolio() -> PortfolioView:
         """Positions, cash and margin use across brokers, keyed by account alias.
 
@@ -1805,6 +1940,7 @@ def create_server(gateway: Gateway) -> FastMCP:
         return await turn(gateway.portfolio_view)
 
     @server.tool(annotations=records)
+    @_explained
     async def propose_order(
         order: Order, thesis: str, research_result_ids: list[str], exit_plan: str
     ) -> str:
@@ -1824,6 +1960,7 @@ def create_server(gateway: Gateway) -> FastMCP:
         )
 
     @server.tool(annotations=records)
+    @_explained
     async def propose_stop_move(
         underlying: str,
         stop_price: Decimal,
@@ -1850,42 +1987,15 @@ def create_server(gateway: Gateway) -> FastMCP:
         )
 
     @server.tool(annotations=records)
+    @_explained
     async def check_order(proposal_id: str) -> Report:
         """Run the risk gate on a proposal and return each check's verdict."""
         return gateway.report_view(await turn(gateway.look, proposal_id))
 
-    @server.tool(annotations=trades)
-    async def place_order(proposal_id: str, ctx: Context) -> Placement:
-        """Re-check a proposal, ask the person to confirm it, then route it.
-
-        The person sees every field. A client that cannot ask is refused.
-        """
-        blocked = await turn(gateway.ready, proposal_id, True)
-        if blocked is not None:
-            return blocked
-        report = await turn(gateway.check, proposal_id)
-        if not report.passed:
-            return Placement(
-                placed=False,
-                reason="Refused by the risk gate",
-                proposal_id=proposal_id,
-                report=gateway.report_view(report),
-            )
-        text = await turn(gateway.confirmation_text, report)
-        if gateway.unattended:
-            placement = await turn(gateway.execute, report, text, UNATTENDED)
-            return gateway.placement_view(placement)
-        capabilities = ctx.session.client_params.capabilities
-        if capabilities.elicitation is None:
-            raise ValueError("Refused: this client cannot ask the person to confirm")
-        answer = await ctx.elicit(text, ConfirmOrder)
-        if answer.action != "accept" or not answer.data.place_it:
-            declined = gateway.decline(report, f"elicitation_{answer.action}")
-            return gateway.placement_view(declined)
-        placement = await turn(gateway.execute, report, text, "elicitation")
-        return gateway.placement_view(placement)
+    _add_place_order(server, _Orders(gateway, turn), trades)
 
     @server.tool(annotations=trades)
+    @_explained
     async def cancel_order(broker_order_id: str) -> str:
         """Cancel an open order placed through this gateway. Needs no confirmation.
 
@@ -1895,6 +2005,7 @@ def create_server(gateway: Gateway) -> FastMCP:
         return await turn(gateway.cancel_answer, broker_order_id)
 
     @server.tool(annotations=trades)
+    @_explained
     async def kill_switch(reason: str) -> str:
         """Cancel every open order and block new risk until the owner clears it."""
         await anyio.to_thread.run_sync(gateway.switch_on, reason)

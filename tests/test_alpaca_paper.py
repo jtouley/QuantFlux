@@ -33,22 +33,22 @@ def kinds(paper: Paper) -> set[tuple[str, str]]:
 # The whole way through ---------------------------------------------------------
 
 
-def test_a_confirmed_order_reaches_the_paper_account_once(paper) -> None:
+def test_a_confirmed_order_reaches_the_paper_account_once(paper, mode: str) -> None:
     async def journey(session, asked) -> None:
         proposed = await session.call_tool(
             "propose_order", arguments(buy(attached_stop=Decimal(95)), paper.regime)
         )
-        proposal_id = proposed.structuredContent["result"]
+        proposal_id = proposed.structured_content["result"]
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert placed.structuredContent["placed"], placed
+        assert placed.structured_content["placed"], placed
         again = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert not again.structuredContent["placed"]
+        assert not again.structured_content["placed"]
         (question,) = asked
         assert "Alpaca PAPER account" in question
         assert "time in force: until cancelled" in question
         assert "WITHOUT ASKING YOU AGAIN" in question
 
-    run_mcp(paper.gateway, journey, YES)
+    run_mcp(paper.gateway, journey, YES, mode=mode)
     (sent,) = posts(paper)
     assert sent == {
         "symbol": "ACME",
@@ -73,7 +73,7 @@ def test_a_confirmed_order_reaches_the_paper_account_once(paper) -> None:
 
 
 def test_no_variable_skips_the_confirmation_on_the_paper_account(
-    paper, monkeypatch
+    paper, monkeypatch, mode: str
 ) -> None:
     monkeypatch.setenv("QUANTFLUX_EXEC_PAPER_AUTOCONFIRM", "1")
     monkeypatch.setenv("QUANTFLUX_UNATTENDED_PAPER_ORDERS", "true")
@@ -82,39 +82,39 @@ def test_no_variable_skips_the_confirmation_on_the_paper_account(
         proposed = await session.call_tool(
             "propose_order", arguments(buy(), paper.regime)
         )
-        proposal_id = proposed.structuredContent["result"]
+        proposal_id = proposed.structured_content["result"]
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert placed.isError
+        assert placed.is_error
         assert "cannot ask" in placed.content[0].text
 
-    run_mcp(paper.gateway, journey)
+    run_mcp(paper.gateway, journey, mode=mode)
     assert posts(paper) == []
 
 
-def test_no_price_reaches_the_model(paper) -> None:
+def test_no_price_reaches_the_model(paper, mode: str) -> None:
     place(paper.gateway, paper.regime, buy())
     paper.fake.prices["ACME"] = Decimal("101.37")
     paper.clock.now += timedelta(minutes=11)
 
     async def journey(session, asked) -> None:
-        book = (await session.call_tool("get_portfolio")).structuredContent
+        book = (await session.call_tool("get_portfolio")).structured_content
         assert book["equity"] is None and book["peak_equity"] is None
         assert book["positions"][0]["price"] is None
         assert book["positions"][0]["quantity"] == "10"
         proposed = await session.call_tool(
             "propose_order", arguments(sell("4", limit_price="101"), paper.regime)
         )
-        proposal_id = proposed.structuredContent["result"]
+        proposal_id = proposed.structured_content["result"]
         report = await session.call_tool("check_order", {"proposal_id": proposal_id})
-        details = {c["name"]: c["detail"] for c in report.structuredContent["checks"]}
+        details = {c["name"]: c["detail"] for c in report.structured_content["checks"]}
         assert details["order_type"] == details["position_size"] == WITHHELD
-        assert "Reduces" not in json.dumps(report.structuredContent)
+        assert "Reduces" not in json.dumps(report.structured_content)
         assert details["kill_switch"] != WITHHELD
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        for answer in (book, report.structuredContent, placed.structuredContent):
+        for answer in (book, report.structured_content, placed.structured_content):
             assert "101.37" not in json.dumps(answer)
 
-    run_mcp(paper.gateway, journey, YES)
+    run_mcp(paper.gateway, journey, YES, mode=mode)
 
 
 # What the gate reads ---------------------------------------------------------

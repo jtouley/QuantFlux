@@ -85,20 +85,20 @@ def all_at_market(*legs, quantity=2):
     ],
 )
 def test_each_kind_goes_out_and_says_the_most_it_can_lose(
-    paper, asked, level, loss
+    paper, asked, level, loss, mode: str
 ) -> None:
     async def journey(session, questions) -> None:
         made = await session.call_tool("propose_order", arguments(asked, paper.regime))
         placed = await session.call_tool(
-            "place_order", {"proposal_id": made.structuredContent["result"]}
+            "place_order", {"proposal_id": made.structured_content["result"]}
         )
-        assert placed.structuredContent["placed"], placed
+        assert placed.structured_content["placed"], placed
         (question,) = questions
         assert loss in question
         assert "it expires on 2026-04-17" in question
         assert ("on ANY day" in question) is any(x.side == "sell" for x in asked.legs)
 
-    run_mcp(paper.gateway, journey, YES)
+    run_mcp(paper.gateway, journey, YES, mode=mode)
     (sent,) = posts(paper)
     assert sent["time_in_force"] == "day" and "extended_hours" not in sent
     assert sent["limit_price"] == f"{asked.limit_price}"
