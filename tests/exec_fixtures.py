@@ -7,8 +7,9 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 from mcp.types import ElicitResult
+from mcp.types.version import LATEST_MODERN_VERSION
 
 from quantflux_exec.admin import main as admin_main
 from quantflux_exec.broker import SimBroker
@@ -225,6 +226,8 @@ def context(*positions: Position, **fields) -> GateContext:
 THESIS = "Synthetic thesis for a test order"
 EXIT_PLAN = "Sell at 90 or after 20 days"
 YES = ElicitResult(action="accept", content={"place_it": True})
+# What a client is told to speak, and the protocol that makes it.
+PROTOCOLS = {"legacy": "2025-11-25", LATEST_MODERN_VERSION: LATEST_MODERN_VERSION}
 
 
 class Clock:
@@ -277,7 +280,14 @@ def build_world(root: Path) -> tuple[Gateway, SimBroker, Clock, str, Path]:
     return make_gateway(root, broker, clock), broker, clock, regime, root
 
 
-def run(gateway: Gateway, journey, answer: ElicitResult | None = None) -> None:
+def run(
+    gateway: Gateway,
+    journey,
+    answer: ElicitResult | None = None,
+    *,
+    mode: str = "legacy",
+) -> None:
+    """Run a journey as a client of one protocol generation, and check it was that."""
     asked: list[str] = []
 
     async def on_elicit(context, params) -> ElicitResult:
@@ -285,10 +295,12 @@ def run(gateway: Gateway, journey, answer: ElicitResult | None = None) -> None:
         return answer
 
     async def main() -> None:
-        async with create_connected_server_and_client_session(
+        async with Client(
             create_server(gateway),
+            mode=mode,
             elicitation_callback=None if answer is None else on_elicit,
         ) as session:
+            assert session.protocol_version == PROTOCOLS[mode]
             await journey(session, asked)
 
     asyncio.run(main())
@@ -301,6 +313,18 @@ def arguments(an_order: Order, regime: str) -> dict:
         "research_result_ids": [regime],
         "exit_plan": EXIT_PLAN,
     }
+
+
+async def proposed(session, an_order: Order, regime: str) -> dict:
+    """Propose as a client does, and return what place_order takes."""
+    made = await session.call_tool("propose_order", arguments(an_order, regime))
+    return {"proposal_id": made.structured_content["result"]}
+
+
+async def send(session, an_order: Order, regime: str) -> dict:
+    """Propose an order and place it, as a client does."""
+    asked = await proposed(session, an_order, regime)
+    return (await session.call_tool("place_order", asked)).structured_content
 
 
 def place(gateway: Gateway, regime: str, an_order: Order) -> Placement:

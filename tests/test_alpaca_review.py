@@ -190,11 +190,11 @@ def test_verdicts_do_not_give_the_price_away(paper):
             answer = await session.call_tool(
                 "propose_order", arguments(order, paper.regime)
             )
-            assert answer.isError == (number == PROPOSALS_PER_SYMBOL)
+            assert answer.is_error == (number == PROPOSALS_PER_SYMBOL)
         answer = await session.call_tool(
             "propose_order", arguments(flatten(), paper.regime)
         )
-        assert not answer.isError
+        assert not answer.is_error
 
     run_mcp(paper.gateway, journey, YES)
 
@@ -336,12 +336,12 @@ def test_flatten_limits_do_not_give_the_price_away(paper):
             middle = (low + high) // 2
             order = sell("1", purpose="flatten", limit_price=str(Decimal(middle) / 100))
             r = await session.call_tool("propose_order", arguments(order, paper.regime))
-            if r.isError:
+            if r.is_error:
                 return
             r = await session.call_tool(
-                "check_order", {"proposal_id": r.structuredContent["result"]}
+                "check_order", {"proposal_id": r.structured_content["result"]}
             )
-            checks = {c["name"]: c["status"] for c in r.structuredContent["checks"]}
+            checks = {c["name"]: c["status"] for c in r.structured_content["checks"]}
             if checks["order_type"] == "pass":
                 low = middle
             else:
@@ -352,7 +352,7 @@ def test_flatten_limits_do_not_give_the_price_away(paper):
     assert found != [secret], f"model worked out {found[0]}"
 
 
-def test_a_lost_part_flatten_is_not_repeated_untold(paper):
+def test_a_lost_part_flatten_is_not_repeated_untold(paper, mode):
     place(paper.gateway, paper.regime, buy())
     paper.fake.fail("POST", "/v2/orders", httpx.ReadTimeout, after=True)
     real = paper.broker._look_up
@@ -372,7 +372,7 @@ def test_a_lost_part_flatten_is_not_repeated_untold(paper):
         await session.call_tool("place_order", {"proposal_id": proposal})
         asked_text.extend(asked)
 
-    run_mcp(gateway, journey, YES)
+    run_mcp(gateway, journey, YES, mode=mode)
     told = any("earlier order" in text for text in asked_text)
     assert held(paper) == 6 or told, f"{held(paper)} left, and the person was not told"
 

@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import sys
-from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -25,7 +24,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
         )
         async with stdio_client(params) as (reader, writer):  # noqa: SIM117
             async with ClientSession(
-                reader, writer, read_timeout_seconds=timedelta(seconds=15)
+                reader, writer, read_timeout_seconds=15
             ) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
@@ -45,13 +44,14 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "evaluate_signal",
                 }
                 assert all(
-                    tool.annotations and tool.annotations.readOnlyHint for tool in tools
+                    tool.annotations and tool.annotations.read_only_hint
+                    for tool in tools
                 )
 
                 listing = await session.call_tool("list_sources")
-                assert not listing.isError
-                assert listing.structuredContent is not None
-                datasets = listing.structuredContent["result"]
+                assert not listing.is_error
+                assert listing.structured_content is not None
+                datasets = listing.structured_content["result"]
                 assert [item["source"]["id"] for item in datasets] == [
                     "alpaca-stocks-daily",
                     "fred-baa10y",
@@ -78,13 +78,13 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     result = await session.call_tool(
                         tool_name, {"source_id": "sec-companyfacts"}
                     )
-                    assert not result.isError
-                    assert result.structuredContent == dataset
+                    assert not result.is_error
+                    assert result.structured_content == dataset
 
                 unknown = await session.call_tool(
                     "describe_dataset", {"source_id": "unknown"}
                 )
-                assert unknown.isError
+                assert unknown.is_error
 
                 accessions = [f"0000000123-25-00000{n}" for n in range(1, 4)]
                 facts = [
@@ -159,15 +159,15 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 refreshed = await session.call_tool(
                     "describe_dataset", {"source_id": SOURCE_ID}
                 )
-                assert not refreshed.isError
-                assert refreshed.structuredContent is not None
-                assert refreshed.structuredContent["loaded"] is True
-                assert refreshed.structuredContent["snapshot_url"] == url
-                assert refreshed.structuredContent["cik"] == "0000000123"
-                assert refreshed.structuredContent["raw_sha256"] == digest
-                assert refreshed.structuredContent["retrieved_at"].endswith("Z")
+                assert not refreshed.is_error
+                assert refreshed.structured_content is not None
+                assert refreshed.structured_content["loaded"] is True
+                assert refreshed.structured_content["snapshot_url"] == url
+                assert refreshed.structured_content["cik"] == "0000000123"
+                assert refreshed.structured_content["raw_sha256"] == digest
+                assert refreshed.structured_content["retrieved_at"].endswith("Z")
                 assert (
-                    refreshed.structuredContent["dataset_version"]
+                    refreshed.structured_content["dataset_version"]
                     > snapshot.dataset_version
                 )
 
@@ -182,7 +182,7 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "revision": "latest_as_of",
                 }
                 missing = await session.call_tool("get_fundamentals", request)
-                assert missing.isError
+                assert missing.is_error
 
                 with httpx.Client(transport=httpx.MockTransport(respond)) as client:
                     filing_snapshot = ingest.load(
@@ -194,9 +194,9 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     )
 
                 result = await session.call_tool("get_fundamentals", request)
-                assert not result.isError
-                assert result.structuredContent is not None
-                data = result.structuredContent
+                assert not result.is_error
+                assert result.structured_content is not None
+                data = result.structured_content
                 assert data["rows"] == [
                     {
                         "accession": accessions[0],
@@ -219,11 +219,11 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                     "submissions_version": filing_snapshot.dataset_version,
                 }
                 replayed = await session.call_tool("get_fundamentals", pinned)
-                assert not replayed.isError
-                assert replayed.structuredContent is not None
-                assert replayed.structuredContent["rows"] == data["rows"]
+                assert not replayed.is_error
+                assert replayed.structured_content is not None
+                assert replayed.structured_content["rows"] == data["rows"]
                 result_id = data["result_id"]
-                assert replayed.structuredContent["result_id"] != result_id
+                assert replayed.structured_content["result_id"] != result_id
                 recorded = json.loads(
                     (root / "results" / f"{result_id}.json").read_bytes()
                 )
@@ -231,22 +231,22 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                 assert recorded["result"]["rows"] == data["rows"]
                 assert recorded["result"]["companyfacts"]["raw_sha256"] == digest
                 same = await session.call_tool("get_fundamentals", request)
-                assert same.structuredContent["result_id"] == result_id
+                assert same.structured_content["result_id"] == result_id
                 assert (
-                    replayed.structuredContent["companyfacts"]["dataset_version"]
+                    replayed.structured_content["companyfacts"]["dataset_version"]
                     == snapshot.dataset_version
                 )
 
                 archive_query = await session.call_tool(
                     "get_fundamentals", {**pinned, "period_start": "2023-01-01"}
                 )
-                assert not archive_query.isError
-                assert archive_query.structuredContent is not None
+                assert not archive_query.is_error
+                assert archive_query.structured_content is not None
                 assert (
-                    archive_query.structuredContent["rows"][0]["accession"]
+                    archive_query.structured_content["rows"][0]["accession"]
                     == old_accession
                 )
-                archive = archive_query.structuredContent["submissions"]["archives"][0]
+                archive = archive_query.structured_content["submissions"]["archives"][0]
                 assert archive["source_url"].endswith(archive_name)
                 assert archive["raw_sha256"] == hashlib.sha256(archive_raw).hexdigest()
                 assert (
@@ -260,8 +260,8 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                         "dataset_version": filing_snapshot.dataset_version,
                     },
                 )
-                assert not provenance.isError
-                assert provenance.structuredContent == data["submissions"]
+                assert not provenance.is_error
+                assert provenance.structured_content == data["submissions"]
 
                 wrong_source = await session.call_tool(
                     "get_provenance",
@@ -270,12 +270,12 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                         "dataset_version": filing_snapshot.dataset_version,
                     },
                 )
-                assert wrong_source.isError
+                assert wrong_source.is_error
 
                 wrong_cik = await session.call_tool(
                     "get_fundamentals", {**pinned, "cik": "456"}
                 )
-                assert wrong_cik.isError
+                assert wrong_cik.is_error
 
                 for revision, value in [
                     ("first_filed", "100"),
@@ -289,20 +289,20 @@ def test_catalog_over_stdio(tmp_path: Path) -> None:
                             "revision": revision,
                         },
                     )
-                    assert not result.isError
-                    assert result.structuredContent is not None
-                    assert result.structuredContent["rows"][0]["value"] == value
+                    assert not result.is_error
+                    assert result.structured_content is not None
+                    assert result.structured_content["rows"][0]["value"] == value
 
                 result = await session.call_tool(
                     "get_fundamentals", {**request, "as_of": "2025-02-01T13:59:59Z"}
                 )
-                assert not result.isError
-                assert result.structuredContent is not None
-                assert result.structuredContent["rows"] == []
+                assert not result.is_error
+                assert result.structured_content is not None
+                assert result.structured_content["rows"] == []
 
                 result = await session.call_tool(
                     "get_fundamentals", {**request, "as_of": "2025-02-01T14:00:00"}
                 )
-                assert result.isError
+                assert result.is_error
 
     asyncio.run(exercise_server())

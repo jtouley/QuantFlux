@@ -12,7 +12,6 @@ from exec_fixtures import (
     TODAY,
     YES,
     admin,
-    arguments,
     contract,
     environment,
     leg,
@@ -22,6 +21,7 @@ from exec_fixtures import (
     place,
     refusals,
     run,
+    send,
 )
 
 from quantflux_exec.broker import SIM_HISTORY, Fill, OrderRecord, SimBroker, SimHistory
@@ -315,16 +315,13 @@ def test_an_attached_stop_is_as_large_as_the_recorded_exits_leave_it() -> None:
     assert verdict(-10, "open", covered) == ["resting"]
 
 
-def test_an_unreconciled_result_blocks_entries_until_acknowledged(world) -> None:
+def test_an_unreconciled_result_blocks_entries_until_acknowledged(
+    world, mode: str
+) -> None:
     gateway, broker, clock, regime, root = world
 
-    async def send(session, an_order) -> dict:
-        proposed = await session.call_tool("propose_order", arguments(an_order, regime))
-        proposal = {"proposal_id": proposed.structuredContent["result"]}
-        return (await session.call_tool("place_order", proposal)).structuredContent
-
     async def blocked(session, asked) -> None:
-        refused = await send(session, order())
+        refused = await send(session, order(), regime)
         assert refused["placed"] is False
         failed = [
             check for check in refused["report"]["checks"] if check["status"] == "fail"
@@ -336,7 +333,7 @@ def test_an_unreconciled_result_blocks_entries_until_acknowledged(world) -> None
         assert not any("reconcil" in name for name in tools)
 
     async def journey(session, asked) -> None:
-        assert (await send(session, order()))["placed"]
+        assert (await send(session, order(), regime))["placed"]
         asked.clear()
         assert reconcile_now(gateway, broker)[1].findings == ()
         broker.submit(OUTSIDE, "placed-by-hand", TODAY)
@@ -345,10 +342,10 @@ def test_an_unreconciled_result_blocks_entries_until_acknowledged(world) -> None
         found.append(first)
         await blocked(session, asked)
         # Exits stay open while entries wait.
-        assert (await send(session, EXIT))["placed"]
+        assert (await send(session, EXIT, regime))["placed"]
 
     found: list[str] = []
-    run(gateway, journey, YES)
+    run(gateway, journey, YES, mode=mode)
     no_wait = LIMITS.cooldown.model_copy(update={"minutes_after_exit": 0})
     limits = LIMITS.model_copy(update={"cooldown": no_wait})
     restarted = make_gateway(root, broker, clock, limits=limits)

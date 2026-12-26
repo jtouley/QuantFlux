@@ -14,9 +14,9 @@ from rehearsal_fixtures import Rehearsal, World
 
 
 @pytest.fixture
-def two_servers(tmp_path, monkeypatch):
+def two_servers(tmp_path, monkeypatch, mode):
     no_pause(monkeypatch)
-    found = World(tmp_path)
+    found = World(tmp_path, mode=mode)
     yield found
     found.close()
 

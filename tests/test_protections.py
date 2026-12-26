@@ -8,7 +8,6 @@ from exec_fixtures import (
     NOW,
     TODAY,
     YES,
-    arguments,
     contract,
     leg,
     make_gateway,
@@ -17,6 +16,7 @@ from exec_fixtures import (
     place,
     refusals,
     run,
+    send,
 )
 
 from quantflux_exec.broker import SimBroker
@@ -255,13 +255,8 @@ def test_an_unreadable_record_refuses_entries_and_not_exits(world) -> None:
     assert refusals(gateway, regime, order(leg("sell"), purpose="exit")) == set()
 
 
-def test_cooldown_end_to_end(world) -> None:
+def test_cooldown_end_to_end(world, mode: str) -> None:
     gateway, broker, clock, regime, root = world
-
-    async def send(session, an_order) -> dict:
-        proposed = await session.call_tool("propose_order", arguments(an_order, regime))
-        proposal = {"proposal_id": proposed.structuredContent["result"]}
-        return (await session.call_tool("place_order", proposal)).structuredContent
 
     def failed(placement: dict) -> set[str]:
         checks = placement["report"]["checks"]
@@ -269,46 +264,41 @@ def test_cooldown_end_to_end(world) -> None:
 
     async def exit_then_reenter(session, asked) -> None:
         call = order(leg(option=CALL), quantity=2, limit_price=5)
-        assert (await send(session, call))["placed"]
+        assert (await send(session, call, regime))["placed"]
         scale_out = order(
             leg("sell", option=CALL), purpose="exit", quantity=1, limit_price=5
         )
-        assert (await send(session, scale_out))["placed"]
+        assert (await send(session, scale_out, regime))["placed"]
         # An option exit holds a stock entry in the same underlying.
-        refused = await send(session, order())
+        refused = await send(session, order(), regime)
         assert refused["placed"] is False
         assert failed(refused) == {"cooldown"}
         assert "Refused by the risk gate" in refused["reason"]
         # The rest of the position can still be closed.
-        assert (await send(session, scale_out))["placed"]
+        assert (await send(session, scale_out, regime))["placed"]
         assert broker.holdings == {}
 
-    run(gateway, exit_then_reenter, YES)
+    run(gateway, exit_then_reenter, YES, mode=mode)
     left = history(gateway.ledger)[0]["ACME"]
 
     async def still_waiting(session, asked) -> None:
         clock.now = left + timedelta(minutes=10) - timedelta(milliseconds=50)
-        refused = await send(session, order())
+        refused = await send(session, order(), regime)
         assert failed(refused) == {"cooldown"}
         clock.now = left + timedelta(minutes=10)
-        assert (await send(session, order()))["placed"]
+        assert (await send(session, order(), regime))["placed"]
 
     # A restart over the same ledger, on a broker that remembers nothing.
     fresh = SimBroker(Decimal(100_000), broker.market, clock=clock)
     run(make_gateway(root, fresh, clock), still_waiting, YES)
 
 
-def test_stoploss_guard_end_to_end(world) -> None:
+def test_stoploss_guard_end_to_end(world, mode: str) -> None:
     _, broker, clock, regime, root = world
     gateway = make_gateway(root, broker, clock, limits=NO_WAIT)
 
-    async def send(session, an_order) -> dict:
-        proposed = await session.call_tool("propose_order", arguments(an_order, regime))
-        proposal = {"proposal_id": proposed.structuredContent["result"]}
-        return (await session.call_tool("place_order", proposal)).structuredContent
-
     async def stop_out(session) -> None:
-        assert (await send(session, SHORT))["placed"]
+        assert (await send(session, SHORT, regime))["placed"]
         move_price(broker, "105")
         assert broker.holdings == {}
         move_price(broker, "100")
@@ -322,7 +312,7 @@ def test_stoploss_guard_end_to_end(world) -> None:
         await assert_locked(session)
 
     async def assert_locked(session) -> None:
-        refused = await send(session, SHORT)
+        refused = await send(session, SHORT, regime)
         assert refused["placed"] is False
         (check,) = [
             check for check in refused["report"]["checks"] if check["status"] == "fail"
@@ -333,7 +323,7 @@ def test_stoploss_guard_end_to_end(world) -> None:
     async def after_restart(session, asked) -> None:
         await assert_locked(session)
 
-    run(gateway, three_losses, YES)
+    run(gateway, three_losses, YES, mode=mode)
     assert [stop.realised for stop in history(gateway.ledger)[1]] == [-50, -50, -50]
     restarted = make_gateway(root, broker, clock, limits=NO_WAIT)
     run(restarted, after_restart, YES)

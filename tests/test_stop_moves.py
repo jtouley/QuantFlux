@@ -15,11 +15,11 @@ from quantflux_exec.broker import BrokerError, OrderRefused
 from quantflux_exec.reconcile import run_reconciliation
 
 
-def test_a_stop_moves_up_after_a_yes(paper) -> None:
+def test_a_stop_moves_up_after_a_yes(paper, mode: str) -> None:
     old = enter(paper)
 
     async def journey(session, asked) -> None:
-        book = (await session.call_tool("get_portfolio")).structuredContent
+        book = (await session.call_tool("get_portfolio")).structured_content
         assert book["stops"] == [
             {
                 "broker_order_id": old["id"],
@@ -37,16 +37,16 @@ def test_a_stop_moves_up_after_a_yes(paper) -> None:
             "exit_plan": "the stop",
         }
         made = await session.call_tool("propose_stop_move", fields)
-        proposal_id = made.structuredContent["result"]
+        proposal_id = made.structured_content["result"]
         assert paper.fake.sent("PATCH") == []
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert placed.structuredContent["placed"], placed
+        assert placed.structured_content["placed"], placed
         (question,) = asked
         assert f"moves stop {old['id']} from 95 to 97" in question
         again = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert not again.structuredContent["placed"]
+        assert not again.structured_content["placed"]
 
-    run_mcp(paper.gateway, journey, YES)
+    run_mcp(paper.gateway, journey, YES, mode=mode)
     (sent,) = paper.fake.sent("PATCH")
     body = json.loads(sent.content)
     assert sent.url.path == f"/v2/orders/{old['id']}"

@@ -10,7 +10,7 @@ import httpx
 import pytest
 from alpaca_fake import buy, flatten, sell
 from exec_fixtures import TODAY, YES, place, refusals
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 from paper_desk import next_day, posts, rename_overnight
 
 from quantflux_exec import alpaca_http
@@ -280,7 +280,7 @@ def test_a_date_with_a_time_does_not_stop_a_flatten(paper):
     assert place(paper.gateway, paper.regime, flatten()).placed
 
 
-def test_the_kill_switch_is_not_held_up_by_a_waiting_entry(paper, monkeypatch):
+def test_the_kill_switch_is_not_held_up_by_a_waiting_entry(paper, monkeypatch, mode):
     paper.fake.fills_at_once = False
     monkeypatch.setattr(alpaca_http, "_pause", lambda s: time.sleep(0.2))
     order = buy(attached_stop="95")
@@ -291,8 +291,8 @@ def test_the_kill_switch_is_not_held_up_by_a_waiting_entry(paper, monkeypatch):
         async def confirm(context, params):
             return YES
 
-        async with create_connected_server_and_client_session(
-            create_server(paper.gateway), elicitation_callback=confirm
+        async with Client(
+            create_server(paper.gateway), elicitation_callback=confirm, mode=mode
         ) as client:
 
             async def entry():

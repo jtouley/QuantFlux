@@ -50,17 +50,19 @@ def held(paper: Paper) -> Decimal:
 # Opening ---------------------------------------------------------------------
 
 
-def test_a_short_goes_out_with_its_stop_and_the_person_sees_what_it_is(paper) -> None:
+def test_a_short_goes_out_with_its_stop_and_the_person_sees_what_it_is(
+    paper, mode: str
+) -> None:
     async def journey(session, asked) -> None:
         proposed = await session.call_tool(
             "propose_order", arguments(short(), paper.regime)
         )
-        proposal_id = proposed.structuredContent["result"]
+        proposal_id = proposed.structured_content["result"]
         report = await session.call_tool("check_order", {"proposal_id": proposal_id})
-        assert report.structuredContent["borrow"] == "shortable and easy to borrow"
-        assert report.structuredContent["max_loss"] is None
+        assert report.structured_content["borrow"] == "shortable and easy to borrow"
+        assert report.structured_content["max_loss"] is None
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert placed.structuredContent["placed"], placed
+        assert placed.structured_content["placed"], placed
         (question,) = asked
         for shown in (
             "max loss: NO LIMIT",
@@ -73,11 +75,11 @@ def test_a_short_goes_out_with_its_stop_and_the_person_sees_what_it_is(paper) ->
         ):
             assert shown in question, shown
         book = await session.call_tool("get_portfolio")
-        note = book.structuredContent["note"]
+        note = book.structured_content["note"]
         assert "its profit is not what a real short would have made" in note
         assert "BORROWING HAS CHANGED" not in note
 
-    run_mcp(paper.gateway, journey, YES)
+    run_mcp(paper.gateway, journey, YES, mode=mode)
     (sent,) = posts(paper)
     assert sent == {
         "symbol": "ACME",

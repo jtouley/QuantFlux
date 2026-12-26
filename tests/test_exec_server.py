@@ -23,9 +23,11 @@ from exec_fixtures import (
     leg,
     order,
     place,
+    proposed,
     refusals,
     result_file,
     run,
+    send,
 )
 from mcp.types import ElicitResult
 
@@ -37,7 +39,7 @@ from quantflux_exec.redact import REDACTED, redact
 from quantflux_exec.server import Gateway
 
 
-def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
+def test_confirmed_order_is_placed_once_and_fully_audited(world, mode: str) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
@@ -52,19 +54,19 @@ def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
             "kill_switch",
         }
         proposed = await session.call_tool("propose_order", arguments(order(), regime))
-        assert not proposed.isError
-        proposal_id = proposed.structuredContent["result"]
+        assert not proposed.is_error
+        proposal_id = proposed.structured_content["result"]
         assert broker.holdings == {}
 
         report = await session.call_tool("check_order", {"proposal_id": proposal_id})
-        assert report.structuredContent["passed"] is True
-        assert report.structuredContent["route"] == "alpaca"
-        assert Decimal(report.structuredContent["max_loss"]) == 1000
+        assert report.structured_content["passed"] is True
+        assert report.structured_content["route"] == "alpaca"
+        assert Decimal(report.structured_content["max_loss"]) == 1000
         assert broker.holdings == {}
 
         placed = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert placed.structuredContent["placed"] is True
-        assert placed.structuredContent["status"] == "filled"
+        assert placed.structured_content["placed"] is True
+        assert placed.structured_content["status"] == "filled"
         assert broker.holdings["ACME"].quantity == 10
         (text,) = asked
         for shown in (
@@ -83,14 +85,14 @@ def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
             assert shown in text
 
         again = await session.call_tool("place_order", {"proposal_id": proposal_id})
-        assert again.structuredContent["placed"] is False
+        assert again.structured_content["placed"] is False
         assert broker.holdings["ACME"].quantity == 10
         assert len(asked) == 1
 
         book = await session.call_tool("get_portfolio")
-        assert book.structuredContent["positions"][0]["account_alias"] == ALIAS
+        assert book.structured_content["positions"][0]["account_alias"] == ALIAS
 
-    run(gateway, journey, YES)
+    run(gateway, journey, YES, mode=mode)
     ledger = gateway.ledger
     (placed,) = ledger.events("order")
     (confirmation,) = ledger.events("confirmation")
@@ -116,62 +118,57 @@ def test_confirmed_order_is_placed_once_and_fully_audited(world) -> None:
         ElicitResult(action="cancel"),
     ],
 )
-def test_unconfirmed_order_is_not_placed(world, answer) -> None:
+def test_unconfirmed_order_is_not_placed(world, answer, mode: str) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
-        proposed = await session.call_tool("propose_order", arguments(order(), regime))
-        placed = await session.call_tool(
-            "place_order", {"proposal_id": proposed.structuredContent["result"]}
-        )
-        assert placed.structuredContent["placed"] is False
-        assert len(asked) == 1
+        placed = await send(session, order(), regime)
+        assert placed["placed"] is False and len(asked) == 1
 
-    run(gateway, journey, answer)
+    run(gateway, journey, answer, mode=mode)
     assert broker.holdings == {}
     assert list(gateway.ledger.events("order")) == []
     (confirmation,) = gateway.ledger.events("confirmation")
     assert confirmation["payload"]["confirmed"] is False
 
 
-def test_client_that_cannot_ask_is_refused(world) -> None:
+def test_client_that_cannot_ask_is_refused(world, mode: str) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
-        proposed = await session.call_tool("propose_order", arguments(order(), regime))
-        proposal = {"proposal_id": proposed.structuredContent["result"]}
+        proposal = await proposed(session, order(), regime)
         refused = await session.call_tool("place_order", proposal)
-        assert refused.isError
+        assert refused.is_error
         assert broker.holdings == {}
 
         gateway.limits = LIMITS.model_copy(update={"unattended_paper_orders": True})
         placed = await session.call_tool("place_order", proposal)
-        assert placed.structuredContent["placed"] is True
+        assert placed.structured_content["placed"] is True
 
-    run(gateway, journey)
+    run(gateway, journey, mode=mode)
     (confirmation,) = gateway.ledger.events("confirmation")
     assert confirmation["payload"]["method"] == exec_server.UNATTENDED
 
 
-def test_gate_failure_is_refused_without_asking(world) -> None:
+def test_gate_failure_is_refused_without_asking(world, mode: str) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
         too_big = arguments(order(quantity=500), regime)
         proposed = await session.call_tool("propose_order", too_big)
         placed = await session.call_tool(
-            "place_order", {"proposal_id": proposed.structuredContent["result"]}
+            "place_order", {"proposal_id": proposed.structured_content["result"]}
         )
-        assert placed.structuredContent["placed"] is False
+        assert placed.structured_content["placed"] is False
         failed = {
             check["name"]
-            for check in placed.structuredContent["report"]["checks"]
+            for check in placed.structured_content["report"]["checks"]
             if check["status"] == "fail"
         }
         assert failed == {"position_size"}
         assert asked == []
 
-    run(gateway, journey, YES)
+    run(gateway, journey, YES, mode=mode)
     assert broker.holdings == {}
 
 
@@ -487,7 +484,7 @@ def test_mcp_callers_cannot_choose_the_runner_budget(world) -> None:
     async def journey(session, asked) -> None:
         runner = arguments(order(source="runner"), regime)
         refused = await session.call_tool("propose_order", runner)
-        assert refused.isError
+        assert refused.is_error
         assert "llm source" in refused.content[0].text
 
     run(gateway, journey, YES)

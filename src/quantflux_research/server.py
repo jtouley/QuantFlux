@@ -1,12 +1,17 @@
 """Read-only stdio MCP server for market research."""
 
+import functools
+import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from covenant.lake.sources import adapter_type, refuse_barred
 from covenant.lake.store import manifest_by_version, manifests
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
 
@@ -128,18 +133,46 @@ def _one_security(cusip: str | None, ticker: str | None) -> tuple[str, bool]:
     raise ValueError("Give a ticker or a CUSIP, one of the two")
 
 
-def create_server(root: Path | None = None) -> FastMCP:
+def _guarded(
+    lock: AbstractContextManager[Any],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """What every tool here is wrapped in.
+
+    Tools run one at a time: the SDK gives each call a thread of its own, and they
+    share memory, DuckDB and the result files. A refusal's own words reach the
+    assistant: the SDK masks all but ToolError.
+    """
+
+    def wrap(tool: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(tool)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                with lock:
+                    return tool(*args, **kwargs)
+            except (ValueError, OSError) as exc:
+                raise ToolError(str(exc)) from exc
+
+        return run
+
+    return wrap
+
+
+def create_server(root: Path | None = None) -> MCPServer:
     root = lake_root() if root is None else root
     sources = load_catalog()
-    server = FastMCP("quantflux-research")
-    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+    server = MCPServer("quantflux-research")
+    # Reentrant: a tool may call another of them.
+    guarded = _guarded(threading.RLock())
+    read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
     @server.tool(annotations=read_only)
+    @guarded
     def list_sources() -> list[DatasetDescription]:
         """List reviewed source declarations and their current load status."""
         return [describe_dataset(source_id) for source_id in sources]
 
     @server.tool(annotations=read_only)
+    @guarded
     def describe_dataset(source_id: str) -> DatasetDescription:
         """Show a source's row grain, access rules, and provenance availability."""
         source = sources.get(source_id)
@@ -165,11 +198,13 @@ def create_server(root: Path | None = None) -> FastMCP:
         )
 
     @server.tool(annotations=read_only)
+    @guarded
     def list_caveats(source_id: str) -> DatasetDescription:
         """Show interpretation caveats with their source declaration and load status."""
         return describe_dataset(source_id)
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_provenance(source_id: str, dataset_version: str) -> dict[str, Any]:
         """Look up an immutable manifest by catalog source ID and dataset version."""
         source = sources.get(source_id)
@@ -181,6 +216,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         return manifest.model_dump(mode="json")
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_fundamentals(
         cik: str,
         taxonomy: str,
@@ -221,6 +257,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         return result.model_copy(update={"result_id": result_id})
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_regime(as_of: AwareDatetime | None = None) -> RegimeResult:
         """Calm or stressed as of a cutoff (default now), from OFR's stress index.
 
@@ -253,6 +290,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         return result.model_copy(update={"result_id": result_id})
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_insider_activity(
         symbol: str,
         as_of: AwareDatetime | None = None,
@@ -271,6 +309,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         )
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_crowding(
         cusip: str | None = None,
         as_of: AwareDatetime | None = None,
@@ -300,6 +339,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         )
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_insider_event_returns(
         direction: Literal["buy", "sell"],
         as_of: AwareDatetime | None = None,
@@ -318,6 +358,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         return metric_tool("insider_event_returns", direction, as_of, days, group_by)
 
     @server.tool(annotations=read_only)
+    @guarded
     def get_prices(
         symbol: str,
         start_date: date,
@@ -355,6 +396,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         description=SCREEN_STOCKS
         + "\n".join(f"- {name}: {text}" for name, text in screen_measures().items()),
     )
+    @guarded
     def screen_stocks(
         conditions: list[ScreenCondition] | None = None,
         rank_by: ScreenRank | None = None,
@@ -373,6 +415,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         )
 
     @server.tool(annotations=read_only)
+    @guarded
     def backtest(
         strategy_id: str,
         window: Literal["train", "validation"],
@@ -394,6 +437,7 @@ def create_server(root: Path | None = None) -> FastMCP:
         return report.model_copy(update={"result_id": result_id})
 
     @server.tool(annotations=read_only, description=EVALUATE_SIGNAL + feature_list())
+    @guarded
     def evaluate_signal(
         feature: str | None = None,
         params: dict[str, Any] | None = None,

@@ -724,13 +724,15 @@ uv run --locked quantflux-exec-admin reconcile   # --run <run id> for an earlier
 uv run --locked quantflux-exec-admin acknowledge-reconciliation --id <id> --reason "reviewed"
 ```
 
-A client that cannot show an elicitation prompt is refused. On paper only, you can
-let orders go without the question: `unattended_paper_orders: true` in
+The person is asked under either generation of MCP: up to protocol 2025-11-25 the server
+asks and waits, and since 2026-07-28 the client calls `place_order` again with the
+answer. A client that cannot show an elicitation prompt is refused. On paper only, you
+can let orders go without the question: `unattended_paper_orders: true` in
 `config/risk.yaml`. No tool, prompt or environment variable can set it. Both gate
 checks, the stops, the kill switch, reconciliation and the ledger stay. The ledger
-records such an order as `unattended`, never as your yes, and the scorecard counts
-them. The gateway does not start with it unless `mode` is `paper` and every account is
-the simulator or proven to be a paper one, and it checks again at each order.
+records such an order as `unattended`, never as your yes, and the scorecard counts them.
+The gateway does not start with it unless `mode` is `paper` and every account is the
+simulator or proven to be a paper one, and it checks again at each order.
 
 For a stdio MCP client, set the command to `uv`, the arguments to
 `["--directory", "/absolute/path/to/quantflux", "run", "--locked", "quantflux-exec"]`,

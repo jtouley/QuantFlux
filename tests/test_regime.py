@@ -19,7 +19,7 @@ from covenant.lake.store import held_at
 from exec_fixtures import LIMITS, STRATEGY, order
 from fsi_fixtures import fsi_csv, held_since, load_fsi, today, wave
 from ingest_fixtures import landing_docs, no_pause
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 
 from quantflux_exec.broker import SimBroker
 from quantflux_exec.ledger import Ledger
@@ -388,11 +388,9 @@ def test_no_regime_is_read_from_a_source_its_terms_bar(
     monkeypatch.setattr(server, "load_catalog", lambda: catalog | {fsi.id: barred_fsi})
 
     async def ask() -> str:
-        async with create_connected_server_and_client_session(
-            create_server(tmp_path)
-        ) as session:
+        async with Client(create_server(tmp_path), mode="legacy") as session:
             result = await session.call_tool("get_regime", {})
-            assert result.isError
+            assert result.is_error
             return result.content[0].text
 
     assert "ofr-fsi: its publisher's terms" in asyncio.run(ask())
@@ -436,23 +434,21 @@ def test_research_regime_reaches_the_risk_gate(tmp_path: Path) -> None:
     picked: list[str] = []
 
     async def ask() -> dict:
-        async with create_connected_server_and_client_session(
-            create_server(tmp_path)
-        ) as session:
+        async with Client(create_server(tmp_path), mode="legacy") as session:
             result = await session.call_tool("get_regime", {})
-            assert not result.isError, result.content
+            assert not result.is_error, result.content
             # A reading of a moment the caller picks is no evidence for the gate.
             past = await session.call_tool(
-                "get_regime", {"as_of": result.structuredContent["as_of"]}
+                "get_regime", {"as_of": result.structured_content["as_of"]}
             )
-            assert not past.isError, past.content
-            picked.append(past.structuredContent["result_id"])
-            version = result.structuredContent["components"][0]["dataset_version"]
+            assert not past.is_error, past.content
+            picked.append(past.structured_content["result_id"])
+            version = result.structured_content["components"][0]["dataset_version"]
             provenance = await session.call_tool(
                 "get_provenance", {"source_id": "ofr-fsi", "dataset_version": version}
             )
-            assert provenance.structuredContent["records"] == 2600
-            return result.structuredContent
+            assert provenance.structured_content["records"] == 2600
+            return result.structured_content
 
     regime = asyncio.run(ask())
     assert regime["state"] == "calm"

@@ -19,7 +19,7 @@ from covenant.lake.formats import Format, Unreadable, Wanted, file_sql
 from covenant.lake.store import Load
 from covenant.project import Project
 from dataset_fixtures import CUSIP, form345, store, synthetic_lake, tsv, zipped
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client.client import Client
 
 from quantflux_research.build import build
 from quantflux_research.generate import sync_project
@@ -406,15 +406,13 @@ def test_changed_warehouse_is_refused(tmp_path: Path) -> None:
 
 def test_tools_over_mcp(lake: Path) -> None:
     async def exercise() -> None:
-        async with create_connected_server_and_client_session(
-            create_server(lake)._mcp_server
-        ) as session:
+        async with Client(create_server(lake), mode="legacy") as session:
             crowding = await session.call_tool(
                 "get_crowding",
                 {"cusip": CUSIP.lower(), "as_of": "2026-10-01T00:00:00Z"},
             )
-            assert not crowding.isError
-            body = crowding.structuredContent
+            assert not crowding.is_error
+            body = crowding.structured_content
             newest = body["csv"].splitlines()[2]
             assert newest == "2026-06-30,3,10899,1089999,0,0,000000AA0,1,9399"
             assert len(body["result_id"]) == 64
@@ -427,20 +425,20 @@ def test_tools_over_mcp(lake: Path) -> None:
                     "group_by": ["is_10b5_1"],
                 },
             )
-            assert not insider.isError
-            assert insider.structuredContent["columns"][0] == "is_10b5_1"
+            assert not insider.is_error
+            assert insider.structured_content["columns"][0] == "is_10b5_1"
             for both in ({}, {"cusip": CUSIP, "ticker": "SYNA"}):
-                assert (await session.call_tool("get_crowding", both)).isError
+                assert (await session.call_tool("get_crowding", both)).is_error
             unknown = await session.call_tool("get_crowding", {"ticker": "SYNA"})
-            assert unknown.isError and "Ask by CUSIP" in unknown.content[0].text
+            assert unknown.is_error and "Ask by CUSIP" in unknown.content[0].text
             future = await session.call_tool(
                 "get_crowding", {"cusip": CUSIP, "as_of": "2999-01-01T00:00:00Z"}
             )
-            assert future.isError
+            assert future.is_error
             described = await session.call_tool(
                 "describe_dataset", {"source_id": "sec-form13f"}
             )
-            info = described.structuredContent
+            info = described.structured_content
             assert info["loaded"] and info["periods"] == [
                 "01jun2026-31aug2026_form13f.zip"
             ]
@@ -451,11 +449,11 @@ def test_tools_over_mcp(lake: Path) -> None:
                     "dataset_version": info["dataset_version"],
                 },
             )
-            assert provenance.structuredContent["raw_sha256"] == info["raw_sha256"]
+            assert provenance.structured_content["raw_sha256"] == info["raw_sha256"]
             refused = await session.call_tool(
                 "backtest", {"strategy_id": "nothing-here", "window": "train"}
             )
-            assert refused.isError
+            assert refused.is_error
 
     asyncio.run(exercise())
 

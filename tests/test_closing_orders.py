@@ -17,6 +17,7 @@ from exec_fixtures import (
     place,
     refusals,
     run,
+    send,
 )
 
 from quantflux_exec.broker import SimBroker, open_orders
@@ -45,21 +46,16 @@ def refuse(gateway, regime, an_order):
     return report, text, refused
 
 
-def test_a_second_full_exit_is_refused_until_the_first_is_cancelled(world) -> None:
+def test_a_second_full_exit_is_refused_until_the_first_is_cancelled(
+    world, mode: str
+) -> None:
     gateway, broker, _, regime, _ = world
 
     async def journey(session, asked) -> None:
-        async def send(an_order) -> dict:
-            proposed = await session.call_tool(
-                "propose_order", arguments(an_order, regime)
-            )
-            proposal = {"proposal_id": proposed.structuredContent["result"]}
-            return (await session.call_tool("place_order", proposal)).structuredContent
-
-        assert (await send(order()))["placed"]
-        first = await send(TARGET)
+        assert (await send(session, order(), regime))["placed"]
+        first = await send(session, TARGET, regime)
         assert first["status"] == "open"
-        refused = await send(TARGET)
+        refused = await send(session, TARGET, regime)
         assert refused["placed"] is False
         (failed,) = [
             check for check in refused["report"]["checks"] if check["status"] == "fail"
@@ -69,9 +65,9 @@ def test_a_second_full_exit_is_refused_until_the_first_is_cancelled(world) -> No
 
         cancelled = {"broker_order_id": first["broker_order_id"]}
         await session.call_tool("cancel_order", cancelled)
-        assert (await send(TARGET))["placed"]
+        assert (await send(session, TARGET, regime))["placed"]
 
-    run(gateway, journey, YES)
+    run(gateway, journey, YES, mode=mode)
     move_price(broker, "101")
     assert held(broker) == 0
     move_price(broker, "102")
@@ -108,7 +104,9 @@ def test_an_attached_stop_and_a_target_close_a_position_once(
     assert pair == {"filled", "cancelled"}
 
 
-def test_a_flatten_cancels_resting_exits_and_goes_flat_in_one_step(world) -> None:
+def test_a_flatten_cancels_resting_exits_and_goes_flat_in_one_step(
+    world, mode: str
+) -> None:
     gateway, broker, _, regime, _ = world
     place(gateway, regime, order(attached_stop=95))
     target = place(gateway, regime, TARGET)
@@ -117,19 +115,19 @@ def test_a_flatten_cancels_resting_exits_and_goes_flat_in_one_step(world) -> Non
 
     async def journey(session, asked) -> None:
         proposed = await session.call_tool("propose_order", arguments(FLATTEN, regime))
-        proposal = {"proposal_id": proposed.structuredContent["result"]}
+        proposal = {"proposal_id": proposed.structured_content["result"]}
         report = await session.call_tool("check_order", proposal)
         ids = [target.broker_order_id, by_hand.broker_order_id]
-        assert report.structuredContent["cancels_first"] == ids
+        assert report.structured_content["cancels_first"] == ids
         # Checking cancels nothing.
         assert statuses(broker)[target.broker_order_id] == "open"
         placed = await session.call_tool("place_order", proposal)
-        assert placed.structuredContent["status"] == "filled"
+        assert placed.structured_content["status"] == "filled"
         assert "cancels first: " + ", ".join(ids) in asked[0]
         again = await session.call_tool("place_order", proposal)
-        assert "already sent" in again.structuredContent["reason"]
+        assert "already sent" in again.structured_content["reason"]
 
-    run(gateway, journey, YES)
+    run(gateway, journey, YES, mode=mode)
     assert held(broker) == 0
     move_price(broker, "104")
     assert held(broker) == 0
