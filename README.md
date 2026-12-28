@@ -87,7 +87,7 @@ hours ago, and order entries with it.
 | `QUANTFLUX_SIM_STATE` | `quantflux-exec` | The simulator's starting cash and quotes. The simulator needs it |
 | `QUANTFLUX_ALPACA_PAPER_KEY_ID`, `QUANTFLUX_ALPACA_PAPER_SECRET_KEY` | `quantflux-exec` | The paper account's own keys |
 | `QUANTFLUX_EXEC_PAPER_AUTOCONFIRM` | `quantflux-exec` | `1` skips the confirmation prompt, in the simulator only |
-| `HF_TOKEN` | `quantflux-backup` | A Hugging Face token that can write your private datasets |
+| `HF_TOKEN` | `quantflux-backup` | A Hugging Face token that can write your private datasets (two scheduled jobs need none) |
 
 ## Get a source into the lake
 
@@ -139,11 +139,11 @@ loaded is not in use, so it is never overdue. `list_sources` and
 ## Back the lake up, and refresh it on weekdays
 
 `quantflux-backup push` copies the sources marked "backed up" above, and the record
-of tests spent, to private Hugging Face datasets in the token owner's account.
+of tests spent, to private Hugging Face datasets in the account `owner` names.
 `quantflux-backup pull` fills a new machine from them. Everything else stays on this
 machine, results and the order ledger included. `remote:` in `covenant.yaml` says
-which source goes to which dataset. Install it
-with `uv sync --locked --extra backup` and set `HF_TOKEN`.
+which source goes to which dataset, and `owner` there whose account they are in. Install
+it with `uv sync --locked --extra backup` and set `HF_TOKEN`.
 
 - Each run first asks Hugging Face whether the dataset is private. A public one
   is refused and a missing one is created private.
@@ -157,14 +157,20 @@ schedule only from `main`, and turns it off after 60 days without activity
 in the repository.
 
 - **Prices, every weekday evening:** pull, fetch what is due, push, build with every
-  rule, report the status. Needs the secrets `HF_TOKEN` and
+  rule, report the status. Needs the secret
   `QUANTFLUX_MASSIVE_API_KEY`.
 - **SEC data sets, every Sunday:** fetch any file the lake does not hold
-  (`quantflux-ingest <source> --new`) and push. Needs `HF_TOKEN` and
+  (`quantflux-ingest <source> --new`) and push. Needs
   `QUANTFLUX_SEC_USER_AGENT`, the contact the SEC asks for.
 - **The stress index behind `get_regime`, every day:** fetch it, check it against its
   contract and push. Needs `HF_TOKEN`.
 - **The daily loop, after the prices:** see "The daily loop". Needs `HF_TOKEN`.
+
+The price and SEC jobs sign in to Hugging Face with no stored token. Set a trusted
+publisher on each of `quantflux-lake-massive` and `quantflux-lake-sec`, which must exist
+first: GitHub Actions, repository `jtouley/QuantFlux`, branch `main`, workflow
+`refresh.yml`, not read-only. A failed sign-in shows only the error's kind in this public
+log (`backup.py`), so check those settings on the dataset's page at huggingface.co.
 
 Run `quantflux-backup push` once before the first of them. It makes the datasets, and a
 pull of one that is not there is refused.

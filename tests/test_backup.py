@@ -3,12 +3,14 @@ back against a made-up store. No network. covenant's tests hold the rest."""
 
 import hashlib
 import logging
+import re
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from covenant.lake import remote
 from covenant.lake.remote import NotPrivate, configured
 from ingest_fixtures import saved
@@ -17,7 +19,7 @@ from quantflux_research import backup
 from quantflux_research.project import project
 from quantflux_research.registry import load_catalog
 
-HELD = configured(project()).datasets
+HELD, OWNER = configured(project()).datasets, configured(project()).owner
 
 
 class Hub:
@@ -84,11 +86,11 @@ def test_the_lake_goes_to_its_datasets_and_comes_back(
     # Alpaca's bytes are listed under no dataset, so they stay here and it says so.
     assert "quantflux-lake-massive: push 2" in said and "alpaca-stocks-daily" in said
     # Every dataset is made, so that a pull finds it, and holds nothing of the others.
-    assert set(hub.held) == {f"owner/{name}" for name in HELD}
+    assert set(hub.held) == {f"{OWNER}/{name}" for name in HELD}
     assert {name for name, files in hub.held.items() if files} == {
-        "owner/quantflux-lake-massive"
+        f"{OWNER}/quantflux-lake-massive"
     }
-    assert b"two" not in hub.held["owner/quantflux-lake-massive"].values()
+    assert b"two" not in hub.held[f"{OWNER}/quantflux-lake-massive"].values()
     run(tmp_path / "new", "pull", "quantflux-lake-massive")
     assert [p.read_bytes() for p in (tmp_path / "new" / "raw").iterdir()] == [b"one"]
 
@@ -106,6 +108,42 @@ def test_the_job_never_sends_what_the_owner_wrote() -> None:
     text = Path(".github/workflows/refresh.yml").read_text()
     assert "push quantflux-lake-loop\n" in text
     assert "push quantflux-lake-loop-owner" not in text
+
+
+def test_a_job_signs_in_one_way_only() -> None:
+    """A trusted publisher for each backup step's one dataset, or else the secret."""
+    flow = yaml.safe_load(Path(".github/workflows/refresh.yml").read_text())
+    assert not {"HF_TOKEN", "HF_OIDC_RESOURCE"} & flow.get("env", {}).keys()
+    keyless = set()
+    for name, job in flow["jobs"].items():
+        allowed = job.get("permissions", flow["permissions"])
+        steps = job["steps"]
+        asked = [step.get("env", {}).get("HF_OIDC_RESOURCE") for step in steps]
+        if not any(asked):
+            assert "HF_TOKEN" in job["env"] and "id-token" not in allowed, name
+            continue
+        keyless.add(name)
+        assert allowed.get("id-token") == "write", name
+        assert "HF_TOKEN" not in yaml.dump(job), name
+        assert "HF_OIDC_RESOURCE" not in job["env"], name
+        for step, resource in zip(steps, asked, strict=True):
+            if "quantflux-backup" not in step.get("run", ""):
+                assert resource is None, name
+                continue
+            [dataset] = re.findall(r"quantflux-lake-[a-z-]+", step["run"])
+            assert resource == f"datasets/{OWNER}/{dataset}", name
+    assert keyless == {"prices", "sec"}
+
+
+def test_a_named_owner_is_never_asked_for(tmp_path: Path, monkeypatch) -> None:
+    class Unnamed(Hub):
+        def owner(self) -> str:
+            raise AssertionError("a trusted publisher's token may not say")
+
+    monkeypatch.setattr(remote, "open_store", lambda config: Unnamed())
+    name = "quantflux-lake-massive"
+    said = list(remote.run(project(), tmp_path, "pull", [name], if_there=True))
+    assert said == [f"{name}: not there yet, or your key may not read it"]
 
 
 def test_a_loop_nobody_has_set_up_is_a_quiet_stop(
