@@ -22,13 +22,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # prices and sec store no Hugging Face token (Trusted Publishers). loop needs four datasets, and regime's does not
+  # exist yet, so those two keep the secret.
   prices:
     if: github.ref == 'refs/heads/main' && (github.event.schedule == '43 1 * * 2-6' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write # Hugging Face trades it for an hour's token, for one dataset at a time
     env:
       QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       QUANTFLUX_MASSIVE_API_KEY: ${{ secrets.QUANTFLUX_MASSIVE_API_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +42,8 @@ jobs:
         with:
           sync: --no-dev --extra backup
       - id: pull
+        env:
+          HF_OIDC_RESOURCE: datasets/jtouley/quantflux-lake-massive
         run: uv run --no-sync quantflux-backup pull quantflux-lake-massive
       - name: Fetch what is due
         if: steps.pull.outcome == 'success'
@@ -49,6 +55,8 @@ jobs:
       # refused load has no manifest.
       - name: Keep what was fetched
         if: always() && steps.pull.outcome == 'success'
+        env:
+          HF_OIDC_RESOURCE: datasets/jtouley/quantflux-lake-massive
         run: uv run --no-sync quantflux-backup push quantflux-lake-massive
       - name: Build and check
         if: steps.pull.outcome == 'success'
@@ -104,9 +112,11 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event.schedule == '17 14 * * 0' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write # Hugging Face trades it for an hour's token, for one dataset at a time
     env:
       QUANTFLUX_LAKE: ${{ github.workspace }}/../lake
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       QUANTFLUX_SEC_USER_AGENT: ${{ secrets.QUANTFLUX_SEC_USER_AGENT }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +126,8 @@ jobs:
         with:
           sync: --no-dev --extra backup
       - id: pull
+        env:
+          HF_OIDC_RESOURCE: datasets/jtouley/quantflux-lake-sec
         run: uv run --no-sync quantflux-backup pull quantflux-lake-sec
       - name: Fetch the files the lake does not hold
         if: steps.pull.outcome == 'success'
@@ -125,6 +137,8 @@ jobs:
           uv run --no-sync quantflux-ingest sec-fails-to-deliver --new
       - name: Keep what was fetched
         if: always() && steps.pull.outcome == 'success'
+        env:
+          HF_OIDC_RESOURCE: datasets/jtouley/quantflux-lake-sec
         run: uv run --no-sync quantflux-backup push quantflux-lake-sec
 
   # A load is accepted only once it passes its contract's rules. get_regime reads it where the research server runs,

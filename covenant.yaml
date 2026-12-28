@@ -57,11 +57,12 @@ build:
   # The metrics' meaning and the sessions decide what a build is, as the contracts do.
   pinned: [semantic, calendars]
 
-# Where quantflux-backup keeps the lake: private Hugging Face datasets in the token owner's own account. A source's
+# Where quantflux-backup keeps the lake: private Hugging Face datasets in the account `owner` names. A source's
 # files go to the one dataset that lists it. A source listed nowhere stays on this machine, and quantflux-backup says
 # so; add it here only once its terms allow a private copy.
 remote:
   store: huggingface
+  owner: jtouley # a trusted publisher's token may not be able to say whose account it is
   datasets:
     quantflux-lake-sec:
       sources: [sec-form13f, sec-insider-transactions, sec-fails-to-deliver]
