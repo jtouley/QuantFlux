@@ -1,7 +1,5 @@
 # QuantFlux working agreement
 
-@AGENTS.md
-
 QuantFlux is personal research and trading. Nothing is sold, shared or
 republished. Two packages live here: `quantflux_research` (read-only market
 evidence with provenance) and `quantflux_exec` (the gateway every order passes
