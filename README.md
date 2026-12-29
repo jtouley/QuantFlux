@@ -1125,7 +1125,7 @@ run each half. Lint fixes what it can, so look at `git diff` after it. `make
 sprawl-update` takes a fixed finding off the lists of old ones. CI adds an audit of the
 dependencies and a search of the whole history for secrets, and ends in one check, **CI
 result**. A pull request that changes only documentation (the list is in
-`.github/workflows/ci.yml`) skips the tests and needs only `make lint`.
+`.github/workflows/ci.yml`) skips the tests and needs only `make install lint`.
 
 [covenant](https://github.com/jtouley/covenant) is the library this repository
 shares with the owner's other data projects. It fetches, stores and checks loads,

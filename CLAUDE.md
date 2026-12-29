@@ -87,7 +87,7 @@ are in `covenant.yaml`.
 
 ## Pull requests
 
-Run `make check` before opening a pull request. A docs-only change needs `make lint`
-only: docs-only means only files the `changes` job in `.github/workflows/ci.yml` lists,
-which no test or generator reads. Review source terms and
-contracts before enabling a fetch.
+Run `make check` before opening a pull request. A docs-only change needs only
+`make install lint`: docs-only means only files the `changes` job in
+`.github/workflows/ci.yml` lists, which no test or generator reads. Review source terms
+and contracts before enabling a fetch.

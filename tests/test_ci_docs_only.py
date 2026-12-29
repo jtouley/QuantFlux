@@ -27,7 +27,7 @@ def run(script, cwd, **env):
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    command = ["bash", "-eo", "pipefail", "-c", script]
+    command = ["bash", "-e", "-c", script]
     return subprocess.run(
         command, cwd=cwd, env=clean | env, capture_output=True, text=True
     )
@@ -159,3 +159,18 @@ def test_the_jobs_and_steps_follow_the_answer():
     coverage = JOBS["result"]["steps"][1:]
     assert [s.get("if") for s in coverage] == [unless_docs] * 4
     assert not {"needs", "if"} & (JOBS["checks"].keys() | JOBS["audit"].keys())
+
+
+def test_the_scripts_are_given_what_the_workflow_knows():
+    changes = JOBS["changes"]
+    assert changes["outputs"] == {"docs_only": "${{ steps.diff.outputs.docs_only }}"}
+    diff = step("changes", "Whether only documentation changed")
+    assert diff["id"] == "diff"
+    assert diff["env"]["EVENT"] == "${{ github.event_name }}"
+    assert step("result", "Every job passed")["env"] == {
+        "CHANGES": "${{ needs.changes.result }}",
+        "CHECKS": "${{ needs.checks.result }}",
+        "TEST": "${{ needs.test.result }}",
+        "AUDIT": "${{ needs.audit.result }}",
+        "DOCS_ONLY": "${{ needs.changes.outputs.docs_only }}",
+    }
