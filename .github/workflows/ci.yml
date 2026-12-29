@@ -1,6 +1,7 @@
 # The checks every change passes, laid out as in jtouley's other repositories (health-data-registry, covenant): the
 # hooks and covenant's code gates, the whole suite in shards, and an audit of the locked dependencies, ending in one job named
-# "CI result". That name is the one to require in a ruleset on main; it passes only when every job it needs passed.
+# "CI result". That name is the one to require in a ruleset on main; it passes only when every job it needs passed,
+# but that a pull request that changes only docs has no tests.
 # `make check` runs the same checks on one machine, but for the audit and the scan of the history.
 name: CI
 on:
@@ -23,14 +24,14 @@ env:
 
 jobs:
   # A pull request that changes only docs skips the tests. The rule is one file that every repo links to
-  # (jtouley/shared-ci). If it gives no answer, they run.
+  # (jtouley/shared-ci). If it gives no answer, they run, and on main they always do.
   changes:
     name: Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
     outputs:
-      code: ${{ steps.docs.outputs.code }}
+      code: ${{ github.event_name != 'pull_request' || steps.docs.outputs.code }}
     steps:
       - id: docs
         uses: jtouley/shared-ci/docs-only@main
