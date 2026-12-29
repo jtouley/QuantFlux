@@ -9,7 +9,8 @@ strategies or owner limits: this repository is public. -->
 
 
 **Tested**
-<!-- make check, and what else the change needs: a build on the real lake, a rehearsal, a backtest. -->
+<!-- make check (make lint for a docs-only change), and what else the change needs: a build on the real lake,
+a rehearsal, a backtest. -->
 
 
 **Owner steps**

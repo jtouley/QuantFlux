@@ -37,7 +37,8 @@ You will get a first response within 14 days.
 This is a one-person project for its maintainer's own use. There is no second maintainer to approve pull requests, so
 OpenSSF Scorecard's Code-Review and Branch-Protection checks stay low. That score reflects the project honestly, and
 we don't work around it with a second account or a bot approval. What stands in for a human reviewer is the check
-named "CI result" (`.github/workflows/ci.yml`), which passes only when every hook, code gate, test and audit did.
+named "CI result" (`.github/workflows/ci.yml`), which passes only when every hook, code gate, test and audit did; a pull
+request that changes only documentation skips the tests.
 
 ## Supported versions
 

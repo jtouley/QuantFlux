@@ -1,6 +1,8 @@
 # The checks every change passes, laid out as in jtouley's other repositories (health-data-registry, covenant): the
 # hooks and covenant's code gates, the whole suite in shards, and an audit of the locked dependencies, ending in one job named
-# "CI result". That name is the one to require in a ruleset on main; it passes only when every job it needs passed.
+# "CI result". That name is the one to require in a ruleset on main; it passes only when every job it needs passed, but
+# for the tests of a pull request that changes documentation alone, which are skipped. A push to main always runs
+# everything, so it catches a file wrongly put on that list.
 # `make check` runs the same checks on one machine, but for the audit and the scan of the history.
 name: CI
 on:
@@ -22,6 +24,44 @@ env:
   SHARDS: "3"
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # on a pull request HEAD is GitHub's merge commit, and HEAD^1 the branch it merges into
+      # docs_only is true only for a pull request whose every changed file is on the list below: files that no test or
+      # generator reads. --no-renames, so a file moved there from elsewhere shows the path it left too.
+      - name: Whether only documentation changed
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          DOCS: AGENTS\.md|CLAUDE\.md|README\.md|SECURITY\.md|docs/[A-Za-z0-9._-]+\.md|\.github/pull_request_template\.md
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ]; then
+            changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            # grep ends with 1 when every line is on the list; any other failure ends the job.
+            others="$(LC_ALL=C grep -vxE "$DOCS" <<< "$changed" || [ $? -eq 1 ])"
+            if [ -z "$changed" ]; then
+              echo "No file changed, so the tests run"
+            elif [ -z "$others" ]; then
+              docs_only=true
+              echo "None of the changed files needs the tests"
+            else
+              echo "These files need the tests:"
+              echo "- ${others//$'\n'/$'\n'- }"
+            fi
+          else
+            echo "Not a pull request, so the tests run"
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   checks:
     name: Checks
     runs-on: ubuntu-latest
@@ -52,6 +92,8 @@ jobs:
 
   test:
     name: Tests (${{ matrix.shard }} of 3)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45 # a stop for a hung run, not a time budget
     strategy:
@@ -100,28 +142,40 @@ jobs:
   # as a failure.
   result:
     name: CI result
-    needs: [checks, test, audit]
+    needs: [changes, checks, test, audit]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Every job passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          CHECKS: ${{ needs.checks.result }}
+          TEST: ${{ needs.test.result }}
+          AUDIT: ${{ needs.audit.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          for result in $RESULTS; do
-            if [ "$result" != success ]; then echo "A job ended with '$result': $RESULTS"; exit 1; fi
+          echo "changes: $CHANGES, checks: $CHECKS, tests: $TEST, audit: $AUDIT, docs_only: '$DOCS_ONLY'"
+          for result in "$CHANGES" "$CHECKS" "$AUDIT"; do
+            if [ "$result" != success ]; then echo "A job ended with '$result'"; exit 1; fi
           done
+          if [ "$TEST" != success ] && { [ "$TEST" != skipped ] || [ "$DOCS_ONLY" != true ]; }; then
+            echo "The tests ended with '$TEST'"; exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
+        if: needs.changes.outputs.docs_only != 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           pattern: coverage-*
           path: coverage-data
           merge-multiple: true
       - name: Coverage of the whole suite
+        if: needs.changes.outputs.docs_only != 'true'
         run: |
           shopt -s nullglob
           files=(coverage-data/coverage-*.db)
