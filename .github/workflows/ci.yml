@@ -22,6 +22,19 @@ env:
   SHARDS: "3"
 
 jobs:
+  # A pull request that changes only docs skips the tests. The rule is one file that every repo links to
+  # (jtouley/shared-ci). If it gives no answer, they run.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      code: ${{ steps.docs.outputs.code }}
+    steps:
+      - id: docs
+        uses: jtouley/shared-ci/docs-only@main
+
   checks:
     name: Checks
     runs-on: ubuntu-latest
@@ -51,6 +64,8 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --verbose .
 
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     name: Tests (${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 45 # a stop for a hung run, not a time budget
@@ -100,7 +115,7 @@ jobs:
   # as a failure.
   result:
     name: CI result
-    needs: [checks, test, audit]
+    needs: [changes, checks, test, audit]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -108,20 +123,26 @@ jobs:
       - name: Every job passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          CODE: ${{ needs.changes.outputs.code }}
         run: |
           for result in $RESULTS; do
+            if [ "$result" = skipped ] && [ "$CODE" = false ]; then continue; fi # only docs changed
             if [ "$result" != success ]; then echo "A job ended with '$result': $RESULTS"; exit 1; fi
           done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code != 'false'
         with:
           persist-credentials: false
       - uses: jtouley/covenant/.github/actions/setup@5df910d4d86f95324f9168981611e359b5ef10fd # v0.1.0
+        if: needs.changes.outputs.code != 'false'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.changes.outputs.code != 'false'
         with:
           pattern: coverage-*
           path: coverage-data
           merge-multiple: true
       - name: Coverage of the whole suite
+        if: needs.changes.outputs.code != 'false'
         run: |
           shopt -s nullglob
           files=(coverage-data/coverage-*.db)
