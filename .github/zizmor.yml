@@ -1,0 +1,7 @@
+# Settings of zizmor, which `covenant lint workflows` runs.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "jtouley/shared-ci/*": ref-pin # the owner's own checks, followed live so that a rule changes in one place
+        "*": hash-pin
