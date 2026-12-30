@@ -166,7 +166,7 @@ def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
         (
             [RULE | {"name": "has_rows", "metric": "rowCount", "mustBe": 0}],
             [],
-            "a generated check's name",
+            "covenant writes the check has_rows itself",
         ),
         ([{k: v for k, v in RULE.items() if k != "dimension"}], [], "no dimension"),
     ],
@@ -177,7 +177,8 @@ def test_rule_placement_is_checked(table, column, message: str) -> None:
 
 
 def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float | None:
-    on = Column({"name": column}) if column else None
+    kinds = {"symbol": "varchar", "ratio": "double"}
+    on = Column({"name": column, "physicalType": kinds[column]}) if column else None
     q = rule_query(checked_rule(RULE | rule), on)
     with duckdb.connect() as connection:
         connection.execute("create table t (symbol varchar, ratio double)")
@@ -578,12 +579,11 @@ def test_an_ordinary_tuesday_is_missed_and_a_holiday_is_not(tmp_path: Path) -> N
     for contract in ("massive_daily_bars", "fct_daily_bars"):
         for rule in ("no_missing_trading_days", "bars_only_on_sessions"):
             assert by_rule[(contract, rule)].status == "pass"
-            assert by_rule[(contract, rule)].value == 0.0
     tuesday = date(2026, 4, 7)
     assert tuesday in DAYS
     other = tmp_path / "other"
     price_lake(other, [day for day in DAYS if day != tuesday])
-    with pytest.raises(BuildFailed, match="no_missing_trading_days.* 1 breaks this"):
+    with pytest.raises(BuildFailed, match="massive_daily_bars.no_missing_trading_days"):
         build(other, NOW)
     assert latest_build(other) is None
 
@@ -606,7 +606,8 @@ def test_warnings_are_recorded_and_passed_on(tmp_path: Path) -> None:
     new = by_rule[("massive_dividends", "enum_dividend_type")]
     assert (new.status, new.value, new.severity) == ("warn", 1.0, "warning")
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].status == "pass"
-    assert by_rule[("massive_daily_bars", "ohlc_consistent")].value == 0.0
+    # Massive's data is private: a number that a rule's own SQL measures is not kept.
+    assert by_rule[("massive_daily_bars", "ohlc_consistent")].value_hidden
     # A source nobody has fetched holds nothing back, and its rules judged nothing.
     assert by_rule[("sec_13f_infotable", "has_rows")].status == "no_data"
     upstream = {c.id for c in upstream_contracts("fct_daily_bars")}
