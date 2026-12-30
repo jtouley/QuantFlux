@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_change_lines
 name: '13F lines in CUSIPs about to change or just changed'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -17,8 +17,9 @@ customProperties:
 - {property: source, value: fct_13f_holdings}
 - property: filter
   value: >-
-    is_common_long AND shares > 0 AND filing_date <= period_of_report + 47
+    is_common_long AND shares > 0 AND filed_in_time(filing_date, period_of_report)
     AND (replaced_at IS NULL OR CAST(timezone('America/New_York', replaced_at) AS DATE) > period_of_report + 48)
+- {property: noKey, value: "a filing may name a security on several lines; the count by security adds them up"}
 schema:
 - name: int_13f_change_lines
   physicalName: int_13f_change_lines
@@ -27,18 +28,10 @@ schema:
   dataGranularityDescription: One row per holding line.
   properties:
   - name: filer_cik
-    physicalType: VARCHAR
-    logicalType: string
-    description: >-
-      The filing manager's CIK.
   - name: cusip
-    physicalType: VARCHAR
-    logicalType: string
     description: >-
       The line's CUSIP.
   - name: period_of_report
-    physicalType: DATE
-    logicalType: date
     description: >-
       The quarter end.
   - name: shares
@@ -51,14 +44,10 @@ schema:
       value: >-
         CAST(shares AS DOUBLE)
   - name: changing_to
-    physicalType: VARCHAR
-    logicalType: string
     description: >-
       The new CUSIP, where the line is in the old one at the quarter end before the change.
     customProperties: [{property: from, value: int_cusip_changes_before.new_cusip}]
   - name: changed_from
-    physicalType: VARCHAR
-    logicalType: string
     description: >-
       The old CUSIP, where the line is in the new one at the quarter end after the change.
     customProperties: [{property: from, value: int_cusip_changes_after.old_cusip}]

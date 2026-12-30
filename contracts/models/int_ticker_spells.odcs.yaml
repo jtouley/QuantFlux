@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_ticker_spells
 name: "Each CUSIP's time under each ticker"
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -23,21 +23,15 @@ schema:
   dataGranularityDescription: One row per ticker and CUSIP.
   properties:
   - name: ticker
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
     description: >-
       The ticker, without a change mark.
   - name: cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: >-
-      The security's CUSIP.
   - name: first_day
     physicalType: DATE
     logicalType: date
@@ -62,9 +56,7 @@ schema:
     description: >-
       The first day listed under the ticker with ZZZZ.
     customProperties:
-    - property: expression
-      value: >-
-        min(first_day) FILTER (WHERE change_mark = 'ZZZZ')
+    - {property: measure, value: {min: first_day, where: {change_mark: ZZZZ}}}
   - name: first_priced
     physicalType: VARCHAR
     logicalType: string
@@ -89,9 +81,7 @@ schema:
     description: >-
       The last day and the name listed that day.
     customProperties:
-    - property: expression
-      value: >-
-        max(last_named)
+    - {property: measure, value: {max: last_named}}
   - name: first_named
     physicalType: VARCHAR
     logicalType: string

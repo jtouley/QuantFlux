@@ -23,7 +23,13 @@ layers:
 layer_exceptions:
   int_13f_change_lines: "reads the mart fct_13f_holdings, where the holdings are judged; the change of CUSIP needs them so"
   int_forward_returns: "reads the mart fct_daily_bars, not int_daily_bars, which it could"
-  int_insider_events: "reads the mart fct_insider_transactions; its columns belong in an int_ model"
+  int_insider_lines: "reads the mart fct_insider_transactions; its columns belong in an int_ model"
+
+# Business rules that more than one table holds, once each: transform/macros/rules.sql.
+rules:
+  enough_to_compare: {arguments: [BIGINT], returns: BOOLEAN, macro: enough_to_compare, description: "Whether so many managers or lines are enough to say something of a security or a filing"}
+  filed_in_time: {arguments: [DATE, DATE], returns: BOOLEAN, macro: filed_in_time, description: "Whether a 13F filing was made in time to count towards the quarter's prices"}
+  known_after: {arguments: [DATE], returns: TIMESTAMP WITH TIME ZONE, macro: known_after, description: "When what is dated by a day alone counts as known"}
 
 # calendars/nyse.yaml, which quantflux-contracts writes into the dbt project as a seed.
 references:

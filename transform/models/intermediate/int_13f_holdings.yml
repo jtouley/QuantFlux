@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_13f_holdings
-    contract_version: 2.0.0
+    contract_version: 2.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -51,7 +51,7 @@ models:
     - not_null
   - name: sshprnamttype
     data_type: varchar
-    description: SH or PRN.
+    description: 'SH or PRN. Values: SH = Shares; PRN = Principal amount.'
     data_tests:
     - not_null
   - name: putcall
@@ -121,3 +121,33 @@ models:
         columns:
         - accession_number
         - infotable_sk
+  - odcs_check:
+      name: odcs__int_13f_holdings__enum_sshprnamttype
+      description: Every sshprnamttype is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "sshprnamttype" IS NOT NULL AND "sshprnamttype" NOT
+          IN ('SH', 'PRN')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: int_13f_holdings
+          rule: enum_sshprnamttype
+          dimension: conformity
+          column: sshprnamttype
+  - odcs_check:
+      name: odcs__int_13f_holdings__enum_putcall
+      description: Every putcall is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "putcall" IS NOT NULL AND "putcall" NOT IN ('Put',
+          'Call')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: int_13f_holdings
+          rule: enum_putcall
+          dimension: conformity
+          column: putcall

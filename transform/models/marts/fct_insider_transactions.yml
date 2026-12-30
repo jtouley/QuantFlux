@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_insider_transactions
-    contract_version: 1.3.0
+    contract_version: 1.4.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -55,7 +55,20 @@ models:
     - not_null
   - name: transaction_code
     data_type: varchar
-    description: The Form 4 transaction code (P purchase, S sale, ...).
+    description: 'The Form 4 transaction code (P purchase, S sale, ...). Values: A = Grant, award or other
+      acquisition pursuant to Rule 16b-3(d); C = Conversion of derivative security; D = Disposition to
+      the issuer of issuer equity securities pursuant to Rule 16b-3(e); E = Expiration of short derivative
+      position; F = Payment of exercise price or tax liability by delivering or withholding securities
+      incident to the receipt, exercise or vesting of a security issued in accordance with Rule 16b-3;
+      G = Bona fide gift; H = Expiration (or cancellation) of long derivative position with value received;
+      I = Discretionary transaction in accordance with Rule 16b-3(f) resulting in acquisition or disposition
+      of issuer securities; J = Other acquisition or disposition (describe transaction); L = Small acquisition
+      under Rule 16a-6; M = Exercise or conversion of derivative security exempted pursuant to Rule 16b-3;
+      O = Exercise of out-of-the-money derivative security; P = Open market or private purchase of non-derivative
+      or derivative security; S = Open market or private sale of non-derivative or derivative security;
+      U = Disposition pursuant to a tender of shares in a change of control transaction; W = Acquisition
+      or disposition by will or the laws of descent and distribution; X = Exercise of in-the-money or
+      at-the-money derivative security; Z = Deposit into or withdrawal from voting trust.'
     data_tests:
     - not_null
   - name: is_open_market
@@ -111,3 +124,34 @@ models:
           rule: fresh_filings
           dimension: timeliness
           column: null
+  - odcs_check:
+      name: odcs__fct_insider_transactions__enum_document_type
+      description: Every document_type is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "document_type" IS NOT NULL AND "document_type" NOT
+          IN ('3', '4', '5', '3/A', '4/A', '5/A')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: fct_insider_transactions
+          rule: enum_document_type
+          dimension: conformity
+          column: document_type
+  - odcs_check:
+      name: odcs__fct_insider_transactions__enum_transaction_code
+      description: Every transaction_code is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "transaction_code" IS NOT NULL AND "transaction_code"
+          NOT IN ('A', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'L', 'M', 'O', 'P', 'S', 'U', 'W', 'X',
+          'Z')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: fct_insider_transactions
+          rule: enum_transaction_code
+          dimension: conformity
+          column: transaction_code

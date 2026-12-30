@@ -1,0 +1,56 @@
+apiVersion: v3.2.0
+kind: DataContract
+status: active
+id: int_insider_lines
+name: Open-market lines of a filing, each as a buy or a sell.
+version: 1.0.0
+description:
+  purpose: Open-market lines of a filing, each as a buy or a sell.
+  usage: Read through int_insider_events.
+  limitations: Says nothing that its source does not.
+customProperties:
+- {property: noKey, value: "a filing may hold several trades of one kind; the next step adds them up"}
+- property: layer
+  value: intermediate
+- property: source
+  value: fct_insider_transactions
+- property: filter
+  value: is_open_market
+schema:
+- name: int_insider_lines
+  physicalName: int_insider_lines
+  physicalType: table
+  description: Open-market lines of a filing, each as a buy or a sell.
+  dataGranularityDescription: One row per open-market line.
+  properties:
+  - name: accession_number
+  - name: direction
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: buy for open-market purchases (P), sell for sales (S).
+    customProperties:
+    - {property: sourceField, value: transaction_code}
+    - {property: mapped, value: {map: {P: buy}, otherwise: sell}}
+  - name: symbol
+    required: true
+    description: The issuer's self-reported trading symbol.
+    customProperties:
+    - property: sourceField
+      value: issuer_symbol
+  - name: owner_role
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: officer, director, ten_percent_owner or other.
+    customProperties:
+    - {property: default, value: other}
+  - name: filing_date
+  - name: is_10b5_1
+  - name: traded_usd
+    physicalType: DOUBLE
+    logicalType: number
+    description: Dollar value of the line at its reported price.
+    customProperties:
+    - property: expression
+      value: abs(signed_value)

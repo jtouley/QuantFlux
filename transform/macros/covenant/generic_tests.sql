@@ -5,14 +5,16 @@
 
   unique_key: a contract's key holds once. A duplicate fails the build; staging
   never resolves one by dropping a row.
-  value_between: a column's values sit inside the contract's bounds.
+  value_between: a column's values sit inside the contract's bounds. For DuckDB what
+  is no number at all, as 0/0 is, is more than any other, so a minimum asks for it too.
 #}
 {% test unique_key(model, columns) %}
 select
   {% for c in columns %}{{ adapter.quote(c) }}, {% endfor %}
   count(*) as rows_with_this_key
 from {{ model }}
-group by all
+group by {% for c in columns %}{{ adapter.quote(c) }}{{ ", " if not loop.last }}{% endfor %}
+
 having count(*) > 1
 {% endtest %}
 
@@ -22,7 +24,7 @@ having count(*) > 1
 select {{ column }}
 from {{ model }}
 where false
-  {% if minimum is not none %} or {{ column }} < {{ minimum }}{% endif %}
+  {% if minimum is not none %} or {{ column }} < {{ minimum }} or isnan(cast({{ column }} as double)){% endif %}
   {% if maximum is not none %} or {{ column }} > {{ maximum }}{% endif %}
 {% endtest %}
 

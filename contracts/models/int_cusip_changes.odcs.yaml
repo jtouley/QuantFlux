@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_cusip_changes
 name: 'CUSIPs that may be one security before and after a change'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -26,49 +26,25 @@ schema:
   dataGranularityDescription: One row per ticker and new CUSIP.
   properties:
   - name: ticker
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
-    description: >-
-      The ticker.
   - name: new_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
     description: >-
       The CUSIP that took the ticker.
   - name: old_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: >-
       The CUSIP that had the ticker before.
   - name: changed_on
-    physicalType: DATE
-    logicalType: date
     required: true
-    description: >-
-      The first day the new CUSIP is listed under the ticker.
   - name: old_last_day
-    physicalType: DATE
-    logicalType: date
     required: true
-    description: >-
-      The last day the old CUSIP is listed under the ticker.
   - name: old_name
-    physicalType: VARCHAR
-    logicalType: string
-    description: >-
-      The old CUSIP's last listed name.
   - name: new_name
-    physicalType: VARCHAR
-    logicalType: string
-    description: >-
-      The new CUSIP's first listed name.
   - name: same_issuer
     physicalType: BOOLEAN
     logicalType: boolean
@@ -86,9 +62,8 @@ schema:
     description: >-
       True where the new CUSIP was listed under the ticker with ZZZZ first.
     customProperties:
-    - property: expression
-      value: >-
-        coalesce(pending_day <= changed_on, false)
+    - {property: expression, value: pending_day <= changed_on}
+    - {property: default, value: false}
   - name: price_ratio
     physicalType: DOUBLE
     logicalType: number
@@ -141,13 +116,5 @@ schema:
       value: >-
         CAST(date_trunc('quarter', changed_on) + INTERVAL 3 MONTH - INTERVAL 1 DAY AS DATE)
   - name: published_on
-    physicalType: DATE
-    logicalType: date
     required: true
-    description: >-
-      The day every file that shows the change was published: the old CUSIP's last and the new one's first.
   - name: priced_published_on
-    physicalType: DATE
-    logicalType: date
-    description: >-
-      The same, with the file of the new CUSIP's first price.

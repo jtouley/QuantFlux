@@ -9,7 +9,7 @@ models:
     materialized: table
   meta:
     contract: int_13f_change_evidence
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: old_cusip
     data_type: varchar

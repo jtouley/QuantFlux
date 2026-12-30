@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_filings
 name: '13F filings with their cover page'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: 'Say, for each 13F filing, who filed it, which quarter it reports, and how long it stood before a restatement replaced it.'
@@ -19,8 +19,6 @@ schema:
   dataGranularityDescription: 'One row per 13F filing.'
   properties:
   - name: accession_number
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
@@ -28,45 +26,27 @@ schema:
     relationships:
     - {type: foreignKey, to: sec_13f_submission.accession_number}
   - name: filer_cik
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: 'The filing manager''s CIK.'
     customProperties:
-    - property: expression
-      value: >-
-        cik
+    - {property: sourceField, value: cik}
   - name: period_of_report
-    physicalType: DATE
-    logicalType: date
     required: true
     description: 'The quarter end the holdings are as of.'
     customProperties:
-    - property: expression
-      value: >-
-        periodofreport
+    - {property: sourceField, value: periodofreport}
   - name: filing_date
-    physicalType: DATE
-    logicalType: date
     required: true
     description: 'The date the filing was made.'
   - name: submission_type
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: '13F-HR, 13F-HR/A, 13F-NT or 13F-NT/A.'
     customProperties:
-    - property: expression
-      value: >-
-        submissiontype
+    - {property: sourceField, value: submissiontype}
   - name: is_amendment
-    physicalType: BOOLEAN
-    logicalType: boolean
     description: 'Whether the filing amends an earlier one. Empty on some originals.'
     customProperties: [{property: from, value: stg_sec_13f_coverpage.isamendment}]
   - name: amendment_type
-    physicalType: VARCHAR
-    logicalType: string
     description: 'RESTATEMENT or NEW HOLDINGS for an amendment.'
     customProperties: [{property: from, value: stg_sec_13f_coverpage.amendmenttype}]
   - name: form_multiplier

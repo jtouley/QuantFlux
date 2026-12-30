@@ -21,15 +21,13 @@ schema:
   description: Daily bars with split ratio and dividend, null when none.
   dataGranularityDescription: One row per symbol and trading day.
   properties:
-  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
-  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
-  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: Highest trade price.}
-  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: Lowest trade price.}
-  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: Last trade price.}
-  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - {name: symbol, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: day, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
+  - {name: high, required: true}
+  - {name: low, required: true}
+  - {name: close, required: true}
+  - {name: volume, required: true}
   - name: split_ratio
-    physicalType: DOUBLE
-    logicalType: number
     required: false
     description: New shares per old share, from splits since the bar before.
     customProperties:
@@ -101,8 +99,6 @@ schema:
         or (src.symbol = 'CTVA' and src.day = DATE '2026-10-01')
         or (src.symbol = 'RNA' and src.day = DATE '2026-02-27')
   - name: dividend
-    physicalType: DOUBLE
-    logicalType: number
     required: false
     description: USD per share gone ex since the bar before.
     customProperties:

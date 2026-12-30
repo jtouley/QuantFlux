@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from covenant import handed_on
 from covenant.contracts import Column, Rule, Table, tables_in
 from covenant.standards import conform
 
@@ -20,15 +21,23 @@ def document(name: str) -> dict[str, Any]:
 
 
 def table(changed: dict[str, Any]) -> Table:
-    """The document's table, once the standard and covenant's own checks accept it."""
+    """The document's table, once the standard and covenant's own checks accept it.
+    Its columns take over what the contracts below say of them, as on disk."""
     name = changed["schema"][0]["name"]
     folder = (
         CONTRACTS / "models"
         if (CONTRACTS / "models" / f"{name}.odcs.yaml").exists()
         else CONTRACTS
     )
-    conform("odcs", changed, f"{name}.odcs.yaml")
-    (found,) = tables_in(changed, folder / f"{name}.odcs.yaml", project())
+    path = folder / f"{name}.odcs.yaml"
+    conform("odcs", changed, path.name)
+    paths = project().contract_paths()
+    documents = {str(p): yaml.safe_load(p.read_text()) for p in paths}
+    prefix = project().config.raw.prefix
+    held = handed_on.full(documents | {str(path): changed}, prefix)
+    if faults := held.faults.get(str(path)):
+        raise ValueError("; ".join(faults))
+    (found,) = tables_in(held.documents[str(path)], path, project())
     found.check()
     return found
 

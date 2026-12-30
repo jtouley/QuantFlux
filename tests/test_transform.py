@@ -148,6 +148,7 @@ def test_a_join_needs_a_declared_key() -> None:
     )
     document["customProperties"][1]["value"] = "stg_sec_form345_submission"
     document["schema"][0]["properties"] = document["schema"][0]["properties"][:1]
+    del document["schema"][0]["properties"][0]["relationships"]
     document["schema"][0]["properties"].append(
         {
             "name": "cover",

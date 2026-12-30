@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_cusip_changes_after
 name: 'Possible CUSIP changes, by the new CUSIP and quarter'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -25,38 +25,26 @@ schema:
   dataGranularityDescription: One row per CUSIP and quarter end.
   properties:
   - name: cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
     description: >-
       The new CUSIP.
     customProperties:
-    - property: expression
-      value: >-
-        new_cusip
+    - {property: sourceField, value: new_cusip}
   - name: period_of_report
-    physicalType: DATE
-    logicalType: date
     required: true
     primaryKey: true
     primaryKeyPosition: 2
     description: >-
       The quarter end after the change.
     customProperties:
-    - property: expression
-      value: >-
-        quarter_after
+    - {property: sourceField, value: quarter_after}
   - name: old_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: >-
       The old CUSIP.
   - name: new_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: >-
       The new CUSIP.

@@ -20,8 +20,6 @@ schema:
   dataGranularityDescription: One row per symbol and New York trading day.
   properties:
   - name: symbol
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
@@ -44,7 +42,7 @@ schema:
       A quality rule holds that no session is missing.
     customProperties:
     - {property: expression, value: "dense_rank() over (order by CAST(timezone('America/New_York', to_timestamp(bar_start_ms / 1000)) AS DATE))"}
-  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: Highest trade price.}
-  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: Lowest trade price.}
-  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: Last trade price.}
-  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - {name: high, required: true}
+  - {name: low, required: true}
+  - {name: close, required: true, description: Last trade price.}
+  - {name: volume, required: true, description: Shares traded.}

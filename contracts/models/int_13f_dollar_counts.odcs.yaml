@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_dollar_counts
 name: 'How many managers give a security a price in dollars'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: Say whether enough managers hold a security for int_13f_dollar_prices to give it a price.
@@ -19,11 +19,11 @@ schema:
   description: The number of managers with a price for a security at a quarter end.
   dataGranularityDescription: One row per CUSIP and quarter end.
   properties:
-  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
-  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
+  - {name: cusip, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: period_of_report, required: true, primaryKey: true, primaryKeyPosition: 2}
   - name: managers
     physicalType: BIGINT
     logicalType: integer
     required: true
     description: How many managers reported the security.
-    customProperties: [{property: expression, value: count(*)}]
+    customProperties: [{property: measure, value: {count: rows}}]

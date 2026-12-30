@@ -8,12 +8,13 @@ models:
       enforced: true
   meta:
     contract: int_13f_dollar_holdings
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
     description: The filing's EDGAR accession number.
     data_tests:
+    - not_null
     - relationships:
         arguments:
           to: ref('stg_sec_13f_submission')
@@ -21,6 +22,8 @@ models:
   - name: infotable_sk
     data_type: bigint
     description: The SEC's key for the holding line.
+    data_tests:
+    - not_null
   - name: cusip
     data_type: varchar
     description: The security's CUSIP.
@@ -78,3 +81,24 @@ models:
     data_type: double
     description: Dollars per share in the unit the filing was judged to use. Empty for options, bonds
       and lines with no shares or no value.
+  data_tests:
+  - unique_key:
+      arguments:
+        columns:
+        - accession_number
+        - infotable_sk
+  - odcs_check:
+      name: odcs__int_13f_dollar_holdings__enum_putcall
+      description: Every putcall is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "putcall" IS NOT NULL AND "putcall" NOT IN ('Put',
+          'Call')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: int_13f_dollar_holdings
+          rule: enum_putcall
+          dimension: conformity
+          column: putcall

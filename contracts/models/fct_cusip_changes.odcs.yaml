@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_cusip_changes
 name: 'CUSIPs of one security over time, point in time'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -28,69 +28,35 @@ schema:
   dataGranularityDescription: One row per ticker and new CUSIP.
   properties:
   - name: ticker
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
     description: >-
       The ticker both had.
   - name: new_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: >-
-      The CUSIP that took the ticker.
   - name: old_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     description: >-
       The CUSIP that had it before.
   - name: changed_on
-    physicalType: DATE
-    logicalType: date
     required: true
-    description: >-
-      The first day the new CUSIP is listed under the ticker.
   - name: old_last_day
-    physicalType: DATE
-    logicalType: date
     required: true
-    description: >-
-      The last day the old CUSIP is listed under the ticker.
   - name: old_name
-    physicalType: VARCHAR
-    logicalType: string
-    description: >-
-      The old CUSIP's last listed name.
   - name: new_name
-    physicalType: VARCHAR
-    logicalType: string
-    description: >-
-      The new CUSIP's first listed name.
   - name: price_ratio
-    physicalType: DOUBLE
-    logicalType: number
     description: >-
       The new CUSIP's first price over the old one's last.
   - name: managers_carried
-    physicalType: BIGINT
-    logicalType: integer
     description: >-
       Managers who held the old CUSIP at the quarter end before and the new one at the quarter end after.
     customProperties: [{property: from, value: int_13f_change_evidence.managers_carried}]
   - name: share_ratio
-    physicalType: DOUBLE
-    logicalType: number
-    description: >-
-      The middle of their new shares per old share.
     customProperties: [{property: from, value: int_13f_change_evidence.share_ratio}]
   - name: at_that_ratio
-    physicalType: DOUBLE
-    logicalType: number
     description: >-
       The part of them within 2% of that ratio.
     customProperties: [{property: from, value: int_13f_change_evidence.at_that_ratio}]
@@ -124,7 +90,7 @@ schema:
         WHEN managers_carried >= 20 AND price_ratio * share_ratio < 1 / 3.0 THEN 'value_left'
         WHEN same_issuer THEN 'same_issuer'
         WHEN was_pending AND price_ratio BETWEEN 0.9 AND 1.1 THEN 'pending_mark'
-        WHEN managers_carried >= 5 AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1
+        WHEN enough_to_compare(managers_carried) AND price_ratio * share_ratio BETWEEN 0.9 AND 1.1
         AND (price_ratio BETWEEN 0.9 AND 1.1 OR at_that_ratio >= 0.15) THEN 'positions_carried'
         ELSE 'not_proven' END
   - name: is_linked
@@ -148,7 +114,7 @@ schema:
     customProperties:
     - property: expression
       value: >-
-        CASE WHEN managers_carried >= 5 THEN share_ratio BETWEEN 0.95 AND 1.05 AND price_ratio BETWEEN 2 / 3.0 AND 1.5 END
+        CASE WHEN enough_to_compare(managers_carried) THEN share_ratio BETWEEN 0.95 AND 1.05 AND price_ratio BETWEEN 2 / 3.0 AND 1.5 END
   - name: evidence_at
     physicalType: TIMESTAMP WITH TIME ZONE
     logicalType: timestamp
@@ -170,9 +136,9 @@ schema:
     - property: expression
       value: >-
         CASE WHEN verdict = 'positions_carried' THEN greatest(evidence_at,
-        timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP)))
-        WHEN verdict = 'pending_mark' THEN timezone('America/New_York', CAST(priced_published_on + INTERVAL 1 DAY AS TIMESTAMP))
-        ELSE timezone('America/New_York', CAST(published_on + INTERVAL 1 DAY AS TIMESTAMP)) END
+        known_after(priced_published_on))
+        WHEN verdict = 'pending_mark' THEN known_after(priced_published_on)
+        ELSE known_after(published_on) END
   quality:
   - name: one_successor_per_cusip
     description: No CUSIP is linked to two later ones, or to two earlier ones. Counts those that are (none on the real files).

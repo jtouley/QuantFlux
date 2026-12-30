@@ -210,6 +210,6 @@ def test_one_unreadable_price_holds_the_build_and_is_named(tmp_path: Path) -> No
     message = str(held.value)
     assert "massive_daily_bars.values_are_read" in message
     # Massive's terms: private. A log may be public, so it holds no value of theirs.
-    assert "close: 1 value(s), first in 2026-04-06" in message and "n/a" not in message
+    assert "massive_daily_bars.not_null_close: " in message and "n/a" not in message
     found = latest_build(tmp_path)
     assert found is not None and found[0].build_id == first.build_id

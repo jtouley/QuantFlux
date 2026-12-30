@@ -19,7 +19,7 @@ repos:
       - id: check-executables-have-shebangs
       - id: check-shebang-scripts-are-executable
         # Copied by `covenant skills`, so byte for byte. Every other hook reads them too.
-        exclude: &copied ^\.claude/skills/(odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
+        exclude: &copied ^\.claude/skills/(covenant-review/|odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
       - id: mixed-line-ending
         args: [--fix=lf]
         exclude: *copied

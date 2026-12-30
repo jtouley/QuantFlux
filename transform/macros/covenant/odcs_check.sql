@@ -6,9 +6,10 @@
   bound. The test returns a row when it does not.
 
   A missing number (NULL, no row at all, or NaN, which a share of no rows is) raises an error, so
-  dbt records a check that could not run, never a pass and never bad data. With `nothing_to_judge` (a value rule, whose NULL means the column
-  holds no value) the error starts "Not evaluated", which covenant reports apart. Both hold the
-  build, whatever the rule's severity.
+  dbt records a check that could not run, never a pass and never bad data. With `nothing_to_judge`
+  (a value rule, whose NULL means the column holds no value) the error starts "Not evaluated",
+  which covenant reports apart. Both hold the build, whatever the rule's severity. Where it says
+  'warns', rows without a value are what the test warns of.
 #}
 {% test odcs_check(model, measure_sql, condition, nothing_to_judge=false, reads={}) %}
 {%- set found = namespace(sql=measure_sql | replace('{object}', model | string)) -%}
@@ -18,10 +19,11 @@
 select value
 from (select ({{ found.sql }})) as measured(value)
 where case
-    when value is null or not isfinite(value) then error(
-        {%- if nothing_to_judge %}'Not evaluated: no row has a value in this column, so there was nothing to check.'
+    when value is null or not isfinite(value) then {% if nothing_to_judge == 'warns' %}true{% else %}error(
+        {%- if nothing_to_judge %}'Not evaluated: no row has a value to judge in this column.'
         {%- else %}'The check returned no number, so it could not be judged.'{% endif -%}
-    )
+    ){% endif %}
+
     else not ({{ condition }})
 end
 {% endtest %}

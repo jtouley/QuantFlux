@@ -1,0 +1,33 @@
+apiVersion: v3.2.0
+kind: DataContract
+status: active
+id: int_13f_dollar_lines
+name: The lines with a price, each with how many managers hold the security.
+version: 1.0.0
+description:
+  purpose: The lines with a price, each with how many managers hold the security.
+  usage: Read through int_13f_dollar_prices.
+  limitations: Says nothing that its source does not.
+customProperties:
+- {property: noKey, value: "one row for each holding line, whose own number the median by security has no use for"}
+- property: layer
+  value: intermediate
+- property: source
+  value: int_13f_dollar_holdings
+- property: filter
+  value: dollar_price IS NOT NULL AND filed_in_time(filing_date, period_of_report)
+schema:
+- name: int_13f_dollar_lines
+  physicalName: int_13f_dollar_lines
+  physicalType: table
+  description: The lines with a price, each with how many managers hold the security.
+  dataGranularityDescription: One row per holding line with a price.
+  properties:
+  - name: cusip
+  - name: period_of_report
+  - name: managers
+    required: true
+    customProperties:
+    - property: from
+      value: int_13f_dollar_counts.managers
+  - name: dollar_price

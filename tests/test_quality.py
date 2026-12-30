@@ -455,13 +455,14 @@ def test_could_not_run_is_not_the_same_as_failed(tmp_path: Path) -> None:
     path.write_text(json.dumps({"results": nodes}))
     statuses = read_run_results(path)
     contracts = {contract.id: contract}
-    found = results(contracts, statuses, measure(tmp_path / "none", contracts))
+    measured = measure(tmp_path / "none", contracts, statuses)
+    found = results(contracts, statuses, measured)
     by_rule = {r.rule: r.status for r in found}
     assert by_rule["positive_cash"] == "fail"
     assert by_rule["has_rows"] == "error"
     assert by_rule["currency_code"] == "not_evaluated"
     assert by_rule["rows_raw_to_staging"] == "not_run"
-    lines = failures(found, contracts, tmp_path / "none")
+    lines = failures(found, contracts, tmp_path / "none", [])
     assert len(lines) == 3
     assert any("could not run or returned no number" in line for line in lines)
     assert any("no row has a value in currency" in line for line in lines)
@@ -485,7 +486,7 @@ def _products(tmp_path: Path, edit) -> Project:
     [
         (lambda d: d["inputPorts"][0].update(version="9.9.9"), "not 9.9.9"),
         (lambda d: d["inputPorts"][0].update(contractId="nope"), "no contract nope"),
-        (lambda d: d["inputPorts"].pop(), "not an input"),
+        (lambda d: d["inputPorts"].pop(), "read what is no input: massive_dividends"),
         (
             lambda d: d["inputPorts"].append(
                 {

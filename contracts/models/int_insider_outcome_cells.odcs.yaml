@@ -1,0 +1,70 @@
+apiVersion: v3.2.0
+kind: DataContract
+status: active
+id: int_insider_outcome_cells
+name: Finished events, each with the cell it is pooled in.
+version: 1.0.0
+description:
+  purpose: Finished events, each with the cell it is pooled in.
+  usage: Read through fct_insider_event_returns.
+  limitations: Says nothing that its source does not.
+customProperties:
+- {property: noKey, value: "one row for each event, whose own key the pooled figures have no use for"}
+- property: layer
+  value: intermediate
+- property: source
+  value: int_insider_event_outcomes
+- property: filter
+  value: entry_day <= filing_date + INTERVAL 7 DAY AND abn_63 IS NOT NULL
+schema:
+- name: int_insider_outcome_cells
+  physicalName: int_insider_outcome_cells
+  physicalType: table
+  description: Finished events, each with the cell it is pooled in.
+  dataGranularityDescription: One row per event with a finished outcome.
+  properties:
+  - name: direction
+  - name: owner_role
+  - name: size_bucket
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: 'Filing value: under_100k, 100k_1m, over_1m, or unknown without a reported price.'
+    customProperties:
+    - property: expression
+      value: CASE WHEN value_usd IS NULL OR value_usd = 0 THEN 'unknown' WHEN value_usd < 100000 THEN 'under_100k'
+        WHEN value_usd < 1000000 THEN '100k_1m' ELSE 'over_1m' END
+  - name: plan
+  - name: filing_year
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: Calendar year of the filing date.
+    customProperties:
+    - property: expression
+      value: year(filing_date)
+  - name: abn_5
+  - name: abn_21
+  - name: abn_63
+  - name: sq_abn_5
+    physicalType: DOUBLE
+    logicalType: number
+    description: The square of the 5-bar abnormal return.
+    customProperties:
+    - property: expression
+      value: abn_5 * abn_5
+  - name: sq_abn_21
+    physicalType: DOUBLE
+    logicalType: number
+    description: The square of the 21-bar abnormal return.
+    customProperties:
+    - property: expression
+      value: abn_21 * abn_21
+  - name: sq_abn_63
+    physicalType: DOUBLE
+    logicalType: number
+    description: The square of the 63-bar abnormal return.
+    customProperties:
+    - property: expression
+      value: abn_63 * abn_63
+  - name: outcome_available_at
