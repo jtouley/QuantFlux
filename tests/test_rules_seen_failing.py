@@ -24,8 +24,6 @@ from contract_fixtures import document, table
 from covenant.contracts import Column, Table
 from covenant.generate import raw_sql
 from covenant.quality import Check, checks, relation, relations
-from covenant.sqltext import literal, quote
-from covenant.staging import raw_relation
 
 from quantflux_research.calendar import sessions
 from quantflux_research.project import project, tables
@@ -126,6 +124,19 @@ DEFAULTS = {
 
 # What odcs_check makes of a value outside a rule's bound, by the rule's severity.
 OUTSIDE = {"error": "fail", "warning": "warn"}
+
+
+def quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def literal(text: object) -> str:
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def raw_relation(contract: Table) -> str:
+    """Where the publisher's text of a raw contract is loaded."""
+    return f"raw.{quote(contract.id)}"
 
 
 def change(edit: str, rows: int = 1) -> str:
