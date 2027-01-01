@@ -24,6 +24,10 @@ customProperties:
     on_or_after: execution_date
     key: day
     unmatched: drop
+  description: >-
+    A stock often does not trade on the day it splits. The split then counts on its next bar: joined on the
+    execution date alone, 14 of 1,793 splits (December 2024 to December 2026) were lost, and a 1-for-75 reverse
+    split read as a gain of 12,368%.
 schema:
 - name: int_splits_on_bars
   physicalName: int_splits_on_bars
