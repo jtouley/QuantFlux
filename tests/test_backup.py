@@ -186,3 +186,40 @@ def test_a_public_log_never_shows_a_path(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("GITHUB_ACTIONS")
     with pytest.raises(SystemExit, match="secret-idea"):
         backup.main()
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_public_log_keeps_covenants_warnings_to_a_count(
+    tmp_path: Path, monkeypatch, capsys, breaks: bool
+) -> None:
+    """The look for keys before a push warns on stderr, and names files."""
+
+    def warns(*args, **more):
+        print("could not look into loop/secret-idea.json", file=sys.stderr)
+        yield "quantflux-lake-loop: push 1 file(s)"
+        if breaks:
+            raise OSError("the line dropped")
+
+    def push() -> str:
+        if breaks:
+            with pytest.raises(SystemExit, match="^Backup stopped: "):
+                backup.main()
+        else:
+            backup.main()
+        said = capsys.readouterr()
+        assert "push 1 file(s)" in said.out
+        return said.out + "--\n" + said.err
+
+    monkeypatch.setattr(backup, "run", warns)
+    monkeypatch.setenv("QUANTFLUX_LAKE", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["quantflux-backup", "push"])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    try:
+        public = push()
+    finally:
+        logging.disable(logging.NOTSET)
+    assert "secret-idea" not in public
+    assert "1 warning line(s) kept out of this public log" in public
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    own = push()
+    assert "secret-idea" in own.split("--\n")[1] and "kept out" not in own

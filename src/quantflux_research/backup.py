@@ -8,14 +8,18 @@ overwrites nothing, a log is never replaced by a shorter one, and the loop's led
 goes on from what is there or not at all.
 
 This repository is public, and so are its jobs' logs. There a fault is told by its
-kind, since its text can hold a file's path, and so a strategy's name.
+kind, since its text can hold a file's path, and so a strategy's name. What covenant
+warns of on stderr, which can name a file too, is told there only by how many lines.
 """
 
 import argparse
+import io
 import logging
 import os
 import sys
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr
 
 from covenant.lake.remote import AnotherLedger, Missing, NotPrivate, configured, run
 
@@ -28,6 +32,22 @@ SAID_ANYWHERE = (AnotherLedger, Missing, NotPrivate)
 def public_log() -> bool:
     """Whether what is printed can be read by anyone."""
     return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+@contextmanager
+def warnings_counted() -> Iterator[None]:
+    """In a public log, keep stderr out and say how many lines it was, also when
+    the run breaks off."""
+    if not public_log():
+        yield
+        return
+    said = io.StringIO()
+    try:
+        with redirect_stderr(said):
+            yield
+    finally:
+        if count := len(said.getvalue().splitlines()):
+            print(f"{count} warning line(s) kept out of this public log")
 
 
 def main() -> None:
@@ -46,10 +66,11 @@ def main() -> None:
         warnings.simplefilter("ignore")
     passed_over = args.if_there and args.action == "pull"
     try:
-        for line in run(
-            project(), lake_root(), args.action, args.datasets, if_there=passed_over
-        ):
-            print(line)
+        with warnings_counted():
+            for line in run(
+                project(), lake_root(), args.action, args.datasets, if_there=passed_over
+            ):
+                print(line)
     except Exception as exc:
         if isinstance(exc, SAID_ANYWHERE) or not public_log():
             sys.exit(f"Backup stopped: {exc}")

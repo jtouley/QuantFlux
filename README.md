@@ -513,9 +513,11 @@ Thresholds come from the real data (the calibration is in each rule's
 description), with room above what was seen. Every build measures every rule
 again and writes `builds/<id>/quality.json` (rule, dimension, severity,
 measured value, dbt status), also for a build that fails, whose error names
-each broken rule with its value. A table that a private source reaches shows
-no measured value there; a value that cannot be read is still named by its
-column, the count and the first period. A passing build's manifest keeps the rules' results, and
+each broken rule with its value. On a table that a private source reaches, the
+number that a rule's own SQL measures from that source's values is hidden
+(`value_hidden`). Counts of broken rows still show, and a value that cannot be
+read is still named by its column, the count and the first period. A passing
+build's manifest keeps the rules' results, and
 every tool result's provenance lists `quality_warnings`: the rules on its
 mart or any contract upstream of it that did not pass in that build.
 
