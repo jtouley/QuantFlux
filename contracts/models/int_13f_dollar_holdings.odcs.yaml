@@ -9,6 +9,7 @@ description:
   usage: 'Read through int_13f_checked_holdings, which also checks each line on its own.'
   limitations: 'A filing whose numbers contradict each other has no value_multiplier and no price here.'
 customProperties:
+- {property: noKey, value: "one row for each line of int_13f_holdings, whose key is checked there; this step only looks up one filing's verdict"}
 - {property: layer, value: intermediate}
 - {property: source, value: int_13f_compared_holdings}
 schema:
@@ -20,14 +21,10 @@ schema:
   properties:
   - name: accession_number
     required: true
-    primaryKey: true
-    primaryKeyPosition: 1
     relationships:
     - {type: foreignKey, to: sec_13f_submission.accession_number}
   - name: infotable_sk
     required: true
-    primaryKey: true
-    primaryKeyPosition: 2
   - name: cusip
   - name: nameofissuer
   - name: value

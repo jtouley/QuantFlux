@@ -82,11 +82,6 @@ models:
     description: Dollars per share in the unit the filing was judged to use. Empty for options, bonds
       and lines with no shares or no value.
   data_tests:
-  - unique_key:
-      arguments:
-        columns:
-        - accession_number
-        - infotable_sk
   - odcs_check:
       name: odcs__int_13f_dollar_holdings__enum_putcall
       description: Every putcall is one the contract lists; another is new, to review.

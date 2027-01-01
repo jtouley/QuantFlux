@@ -11,6 +11,7 @@ description:
   limitations: The ratios are empty for options and bonds, for lines with no shares or no value, and for securities
     that fewer than 5 managers hold.
 customProperties:
+- {property: noKey, value: "one row for each line of int_13f_holdings, whose key is checked there; this step only looks up one peer price and one first report"}
 - property: layer
   value: intermediate
 - property: source
@@ -24,15 +25,11 @@ schema:
   properties:
   - name: accession_number
     required: true
-    primaryKey: true
-    primaryKeyPosition: 1
     relationships:
     - type: foreignKey
       to: sec_13f_submission.accession_number
   - name: infotable_sk
     required: true
-    primaryKey: true
-    primaryKeyPosition: 2
   - name: cusip
     description: The security's CUSIP.
   - name: nameofissuer

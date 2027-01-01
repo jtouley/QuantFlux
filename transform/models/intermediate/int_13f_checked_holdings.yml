@@ -80,11 +80,6 @@ models:
     data_tests:
     - not_null
   data_tests:
-  - unique_key:
-      arguments:
-        columns:
-        - accession_number
-        - infotable_sk
   - odcs_check:
       name: odcs__int_13f_checked_holdings__enum_putcall
       description: Every putcall is one the contract lists; another is new, to review.
