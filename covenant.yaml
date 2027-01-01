@@ -60,6 +60,9 @@ build:
   shrink_limit: 0.01
   # A 13F mart of 116 million lines took over 12 GB without this and was killed; with it the build spills to disk.
   memory_limit: 6GB
+  # One model or test at a time, the owner's decision: two at once can fill the disk though each alone spills nothing
+  # (jtouley/covenant#153).
+  threads: 1
   # The metrics' meaning and the sessions decide what a build is, as the contracts do.
   pinned: [semantic, calendars]
 

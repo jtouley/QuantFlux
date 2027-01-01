@@ -62,6 +62,19 @@ def test_a_loss_is_accepted_for_the_build_it_was_seen_in(
     assert project().config.build.command == "quantflux-build"
 
 
+def _one_at_a_time_and_private_numbers_hidden(built: Path) -> None:
+    """covenant.yaml's one thread reached dbt. A rule on a table that a private
+    source reaches holds no number; one on public sources alone holds its own."""
+    ran = json.loads((built / "dbt" / "run_results.json").read_text())
+    assert project().config.build.threads == ran["args"]["threads"] == 1
+    said: dict[str, set[tuple[bool, bool]]] = {}
+    for rule in json.loads((built / "quality.json").read_text()):
+        number = (rule["value_hidden"], rule["value"] is not None)
+        said.setdefault(rule["contract"], set()).add(number)
+    assert said["fct_13f_holdings"] == {(False, True)}  # SEC filings, public
+    assert said["fct_daily_bars"] == {(True, False)}  # Massive's bars, private
+
+
 def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -86,6 +99,7 @@ def test_the_same_inputs_give_the_same_build_and_a_failure_leaves_a_record(
         "staging.stg_sec_form345_submission",
     }
     assert [e["action"] for e in release.serving_log(builds)] == ["serve"]
+    _one_at_a_time_and_private_numbers_hidden(builds / first.build_id)
 
     # The same inputs later: the same id, reused after its digest is checked.
     again = build(lake, NOW + timedelta(days=1))
