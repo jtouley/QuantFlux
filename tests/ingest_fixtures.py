@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ SPLITS_URL = "https://api.massive.com/v3/reference/splits"
 
 def no_pause(patch: pytest.MonkeyPatch) -> None:
     """No pacing and no 429 pause: the tests answer from memory."""
-    patch.setattr(fetch, "_wait", lambda source, started: None)
+    patch.setattr(time, "sleep", lambda seconds: None)
     patch.setattr(fetch, "RATE_LIMIT_PAUSE", 0.0)
 
 

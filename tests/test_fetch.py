@@ -5,6 +5,7 @@ The redaction cases are ported from health-data-registry's test_access_core.py.
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -91,14 +92,18 @@ def test_our_own_key_is_sent_but_never_recorded(
 
 
 def test_the_pace_is_the_slowest_of_what_the_catalog_asks(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     slept: list[float] = []
-    monkeypatch.setattr(fetch.time, "sleep", slept.append)
-    monkeypatch.setattr(fetch.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(time, "sleep", slept.append)
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
     catalog = load_catalog()
-    fetch._wait(catalog["massive-stocks-daily"], 100.0)  # 5 a minute
-    fetch._wait(catalog["sec-companyfacts"], 100.0)  # 10 a second
     fast = catalog["sec-companyfacts"].model_copy(update={"requests_per_second": 99})
-    fetch._wait(fast, 100.0)  # never faster than the fetcher's own ceiling
+    for source in (
+        catalog["massive-stocks-daily"],  # 5 a minute
+        catalog["sec-companyfacts"],  # 10 a second
+        fast,  # never faster than the fetcher's own ceiling
+    ):
+        client = respond({"/": b"{}"})
+        fetch.get(tmp_path, source, f"https://{source.host}/x", client, PLAIN)
     assert slept == [12.0, 0.1, 0.1]
