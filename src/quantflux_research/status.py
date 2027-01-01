@@ -136,7 +136,7 @@ def build_status(lake: Path) -> BuildStatus:
         built_at=found[0].built_at if found else None,
         problems=tuple(shared.build_problems(tables(), lake)),
         warnings=tuple(
-            f"{rule.contract}.{rule.rule}: {rule.value}, expected {rule.condition}"
+            f"{rule.contract}.{rule.rule}: {rule.shown}, expected {rule.condition}"
             for rule in warned
         ),
     )

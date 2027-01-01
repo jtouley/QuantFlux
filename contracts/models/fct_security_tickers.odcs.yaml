@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_security_tickers
 name: 'Which ticker each CUSIP traded under, point in time'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -29,8 +29,6 @@ schema:
   dataGranularityDescription: One row per ticker, CUSIP and file.
   properties:
   - name: ticker
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
@@ -45,21 +43,13 @@ schema:
       dimension: conformity
       severity: error
   - name: cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: >-
-      The security's CUSIP.
   - name: file
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 3
-    description: >-
-      The SEC's name for the file.
   - name: issuer_name
     physicalType: VARCHAR
     logicalType: string
@@ -70,20 +60,14 @@ schema:
       value: >-
         substring(last_named, 10)
   - name: first_day
-    physicalType: DATE
-    logicalType: date
     required: true
     description: >-
       The first settlement date the pair is listed on in the file.
   - name: last_day
-    physicalType: DATE
-    logicalType: date
     required: true
     description: >-
       The last settlement date the pair is listed on in the file.
   - name: days_seen
-    physicalType: BIGINT
-    logicalType: integer
     required: true
     description: >-
       Settlement dates the pair is listed on in the file.
@@ -96,7 +80,7 @@ schema:
     customProperties:
     - property: expression
       value: >-
-        timezone('America/New_York', CAST(published_on + INTERVAL 1 DAY AS TIMESTAMP))
+        known_after(published_on)
   quality:
   - name: tickers_with_two_cusips
     description: >-

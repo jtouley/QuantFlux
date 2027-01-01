@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_forward_returns
 name: 'Forward total returns after each trading day (outcomes, never features)'
-version: 1.2.0
+version: 1.3.0
 status: active
 description:
   purpose: Measure what an investor deciding at a day's close earned over the following weeks, to score
@@ -21,8 +21,8 @@ schema:
   description: Total returns over 5, 21 and 63 trading days, entered at the next close.
   dataGranularityDescription: One row per symbol and trading day.
   properties:
-  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
-  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The decision day.}
+  - {name: symbol, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: day, required: true, primaryKey: true, primaryKeyPosition: 2, description: The decision day.}
   - name: ret_5
     physicalType: DOUBLE
     logicalType: number
@@ -50,4 +50,4 @@ schema:
     required: false
     description: When the 63-bar outcome is known, the close of its last bar.
     customProperties:
-    - {property: expression, value: "lead(src.available_at, 64) over (partition by symbol, src.series_start order by day)"}
+    - {property: next, value: {column: available_at, per: [symbol, series_start], by: [day], steps: 64}}

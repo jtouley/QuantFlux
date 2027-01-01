@@ -18,9 +18,9 @@ schema:
   description: One index level per symbol per trading day.
   dataGranularityDescription: One row per symbol and trading day.
   properties:
-  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
-  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
-  - {name: series_start, physicalType: DATE, logicalType: date, required: true, description: The first day of the unbroken series the bar belongs to.}
+  - {name: symbol, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: day, required: true, primaryKey: true, primaryKeyPosition: 2}
+  - {name: series_start, required: true}
   - name: total_return_index
     physicalType: DOUBLE
     logicalType: number
@@ -32,8 +32,8 @@ schema:
       value: >-
         exp(sum(ln(greatest(1 + coalesce(src.total_return, 0), 1e-9)))
         over (partition by src.symbol, src.series_start order by src.day rows between unbounded preceding and current row))
-  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
-  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: 'Highest trade price, unadjusted.'}
-  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: 'Lowest trade price, unadjusted.'}
-  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
-  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - {name: close, required: true}
+  - {name: high, required: true}
+  - {name: low, required: true}
+  - {name: total_return, required: false, description: 'The day''s total return, null on the first bar of a series.'}
+  - {name: volume, required: true}

@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: fct_13f_holdings
-    contract_version: 2.1.0
+    contract_version: 2.2.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -260,6 +260,21 @@ models:
           rule: cusip_format
           dimension: conformity
           column: cusip
+  - odcs_check:
+      name: odcs__fct_13f_holdings__enum_put_call
+      description: Every put_call is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "put_call" IS NOT NULL AND "put_call" NOT IN ('Put',
+          'Call')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: fct_13f_holdings
+          rule: enum_put_call
+          dimension: conformity
+          column: put_call
   - odcs_check:
       name: odcs__fct_13f_holdings__enum_value_status
       description: Every value_status is one the contract lists; another is new, to review.

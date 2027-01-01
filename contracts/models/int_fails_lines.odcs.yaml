@@ -1,0 +1,95 @@
+apiVersion: v3.2.0
+kind: DataContract
+status: active
+id: int_fails_lines
+name: Read the ticker and its mark on each line of the SEC's fails-to-deliver files.
+version: 1.0.0
+description:
+  purpose: Read the ticker and its mark on each line of the SEC's fails-to-deliver files.
+  usage: Read through int_fails_sightings.
+  limitations: Says nothing that its source does not.
+customProperties:
+- {property: noKey, value: "a security may stand twice for a day in the files; the next step takes one"}
+- property: layer
+  value: intermediate
+- property: source
+  value: stg_sec_fails_to_deliver
+- property: filter
+  value: symbol IS NOT NULL AND regexp_full_match(upper(symbol), '[A-Z]+')
+schema:
+- name: int_fails_lines
+  physicalName: int_fails_lines
+  physicalType: table
+  description: Read the ticker and its mark on each line of the SEC's fails-to-deliver files.
+  dataGranularityDescription: One row per line with a ticker.
+  properties:
+  - name: cusip
+  - name: listed_symbol
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The ticker as the file lists it, ZZZZ or XXXX included.
+    customProperties:
+    - property: expression
+      value: upper(symbol)
+  - name: file
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The SEC's name for the file.
+    customProperties:
+    - property: expression
+      value: _period
+  - name: ticker
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: The ticker without the ZZZZ or XXXX that marks a security changing its CUSIP.
+    customProperties:
+    - property: expression
+      value: regexp_replace(upper(symbol), '^([A-Z]+)(XXXX|ZZZZ)$', '\1')
+  - name: change_mark
+    physicalType: VARCHAR
+    logicalType: string
+    description: ZZZZ or XXXX where the file adds one; empty for a plain listing. ZZZZ is nearly always the CUSIP
+      about to take the ticker, and XXXX the one that lost it.
+    customProperties:
+    - property: expression
+      value: nullif(regexp_extract(upper(symbol), '^[A-Z]+(XXXX|ZZZZ)$', 1), '')
+  - name: settlement_date
+  - name: priced
+    physicalType: VARCHAR
+    logicalType: string
+    description: The day and the price, where it has one.
+    customProperties:
+    - property: expression
+      value: CASE WHEN CAST(nullif(price, '.') AS DOUBLE) NOT IN (0, 0.01, 1) THEN strftime(settlement_date,
+        '%Y%m%d') || ' ' || price END
+  - name: named
+    physicalType: VARCHAR
+    logicalType: string
+    description: The day and the company name listed that day.
+    customProperties:
+    - property: expression
+      value: strftime(settlement_date, '%Y%m%d') || ' ' || issuer_name
+  - name: scheduled_on
+    physicalType: DATE
+    logicalType: date
+    description: The scheduled day of the file.
+    customProperties:
+    - property: expression
+      value: last_day(settlement_date) + CASE WHEN day(settlement_date) < 15 THEN 0 ELSE 15 END
+  - name: server_day
+    physicalType: DATE
+    logicalType: date
+    description: The day the SEC's server dates the file.
+    customProperties:
+    - property: expression
+      value: CAST(timezone('America/New_York', file_last_modified) AS DATE)
+  - name: published_on
+    physicalType: DATE
+    logicalType: date
+    description: The day the file was published.
+    customProperties:
+    - property: expression
+      value: CASE WHEN server_day - scheduled_on BETWEEN -5 AND 75 THEN server_day ELSE scheduled_on + 4 END

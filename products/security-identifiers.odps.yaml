@@ -17,17 +17,17 @@ description:
 tags: [sec, cusip, ticker, primary-source]
 inputPorts:
 - {name: sec_fails_to_deliver, version: 1.0.0, contractId: sec_fails_to_deliver}
-- {name: fct_13f_holdings, version: 2.1.0, contractId: fct_13f_holdings}
+- {name: fct_13f_holdings, version: 2.2.0, contractId: fct_13f_holdings}
 outputPorts:
 - name: fct_security_tickers
-  version: 1.0.0
+  version: 1.1.0
   contractId: fct_security_tickers
   type: tables
   description: The ticker each CUSIP was listed under in each half-month file.
   inputContracts:
   - {id: sec_fails_to_deliver, version: 1.0.0}
 - name: fct_cusip_changes
-  version: 1.0.0
+  version: 1.1.0
   contractId: fct_cusip_changes
   type: tables
   description: Every handover of a ticker from one CUSIP to another, with the verdict and its evidence.

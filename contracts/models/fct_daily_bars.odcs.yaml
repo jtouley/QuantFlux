@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: fct_daily_bars
 name: 'Daily bars: total-return index, dollar volume, volatility and distance from high'
-version: 2.1.0
+version: 2.2.0
 status: active
 description:
   purpose: Give the backtester one price series per symbol whose day-to-day change is the holder's total
@@ -24,9 +24,9 @@ schema:
   description: One row per symbol and trading day.
   dataGranularityDescription: One row per symbol and New York trading day.
   properties:
-  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
-  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
-  - {name: series_start, physicalType: DATE, logicalType: date, required: true, description: 'The first day of the unbroken series the bar belongs to. Between two series the return is not known.'}
+  - {name: symbol, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: day, required: true, primaryKey: true, primaryKeyPosition: 2}
+  - {name: series_start, required: true, description: 'The first day of the unbroken series the bar belongs to. Between two series the return is not known.'}
   - name: close
     physicalType: DOUBLE
     logicalType: number
@@ -34,30 +34,24 @@ schema:
     description: Total-return index, compounding every daily total return of the series up to and including this day.
     logicalTypeOptions: {minimum: 0}
     customProperties:
-    - {property: expression, value: src.total_return_index}
+    - {property: sourceField, value: total_return_index}
   - name: raw_close
-    physicalType: DOUBLE
-    logicalType: number
     required: true
     description: The last trade price as traded.
     customProperties:
-    - {property: expression, value: src.close}
+    - {property: sourceField, value: close}
   - name: raw_high
-    physicalType: DOUBLE
-    logicalType: number
     required: true
     description: The highest trade price as traded. A backtest checks a short position's margin at it.
     customProperties:
-    - {property: expression, value: src.high}
+    - {property: sourceField, value: high}
   - name: raw_low
-    physicalType: DOUBLE
-    logicalType: number
     required: true
     description: The lowest trade price as traded.
     customProperties:
-    - {property: expression, value: src.low}
-  - {name: total_return, physicalType: DOUBLE, logicalType: number, required: false, description: 'The day''s total return, null on the first bar of a series.'}
-  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+    - {property: sourceField, value: low}
+  - {name: total_return, required: false}
+  - {name: volume, required: true}
   - name: dollar_volume_63
     physicalType: DOUBLE
     logicalType: number

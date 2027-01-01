@@ -46,19 +46,23 @@ def _props(document: dict) -> list[dict]:
     return document["schema"][0]["properties"]
 
 
+def _custom(document: dict, name: str) -> dict:
+    return next(c for c in document["customProperties"] if c["property"] == name)
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
         (
-            lambda d: d["customProperties"][4]["value"].update(minimumRows=5),
+            lambda d: _custom(d, "derivedOutput")["value"].update(minimumRows=5),
             "minimumRows of at least 10",
         ),
         (
-            lambda d: d["customProperties"][4]["value"].pop("reviewed"),
+            lambda d: _custom(d, "derivedOutput")["value"].pop("reviewed"),
             "reviewed date",
         ),
         (
-            lambda d: d["customProperties"][2].update(value=[]),
+            lambda d: d["customProperties"].remove(_custom(d, "grain")),
             "a served table with a grain",
         ),
         (
@@ -95,7 +99,7 @@ def test_asof_join_is_checked() -> None:
     assert "asof left join" in model_sql(table(document), Resolver(contracts))
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"].pop("key")
-    with pytest.raises(ValueError, match="asofJoin names"):
+    with pytest.raises(ValueError, match="asofJoin is"):
         table(broken)
     broken = copy.deepcopy(document)
     broken["customProperties"][2]["value"]["after"] = "no_such_column"
@@ -273,3 +277,17 @@ def test_outcomes_wait_until_known(lake: Path) -> None:
 
     assert events(known - timedelta(seconds=1)) == ""  # nothing pooled yet
     assert events(known) == str(EVENTS)
+
+
+def test_insider_dollar_values_are_added_as_exact_decimals(lake: Path) -> None:
+    # A sum of doubles depends on the order of the rows, so the event's value would
+    # change from one build of the same files to the next.
+    built = latest_build(lake)
+    assert built is not None
+    with duckdb.connect(str(built[1]), read_only=True) as connection:
+        got = connection.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_schema = 'intermediate' "
+            "AND table_name = 'int_insider_lines' AND column_name = 'traded_usd'"
+        ).fetchall()
+    assert got == [("DECIMAL(38,6)",)]

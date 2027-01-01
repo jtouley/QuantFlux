@@ -8,8 +8,8 @@ import pytest
 from contract_fixtures import CONTRACTS, column, document, table
 from covenant.build.run import BuildFailed, latest_build
 from covenant.contracts import Table
+from covenant.generate import raw_sql
 from covenant.quality import checks
-from covenant.staging import problem_select, typed
 from price_fixtures import DAYS, NOW, bar, price_lake, save_day
 
 from quantflux_research.build import build
@@ -38,11 +38,23 @@ def _property(kind: str, name: str = "x", required: bool = False, **custom) -> d
 
 
 def _read(kind: str, values: list[str | None], **custom) -> list:
-    prop = column(_property(kind, **custom))
+    """The values as the staging SQL that covenant generates types them."""
+    changed = document("massive_splits")
+    listed = changed["schema"][0]
+    listed["quality"] = []
+    listed["properties"] = [_property(kind, **custom)]
+    model = raw_sql(table(changed))
+    source = "{{ source('raw', 'massive_splits') }}"
+    assert source in model
     with duckdb.connect() as connection:
-        connection.execute("CREATE TABLE src (x VARCHAR)")
-        connection.executemany("INSERT INTO src VALUES (?)", [[v] for v in values])
-        rows = connection.execute(f"SELECT {typed(prop)} FROM src").fetchall()  # noqa: S608
+        connection.execute(
+            "CREATE TABLE src (x VARCHAR, _snapshot_id VARCHAR, "
+            "_raw_sha256 VARCHAR, _period VARCHAR)"
+        )
+        connection.executemany(
+            "INSERT INTO src VALUES (?, 's', 'sha', 'p1')", [[v] for v in values]
+        )
+        rows = connection.execute(model.replace(source, "src")).fetchall()
     return [row[0] for row in rows]
 
 
@@ -70,13 +82,7 @@ def test_without_a_format_only_iso_dates_read() -> None:
 
 @pytest.mark.parametrize(
     ("kind", "layout"),
-    [
-        ("VARCHAR", "%m/%d/%Y"),
-        ("DATE", "%m/%d"),
-        ("DATE", "%Y%j"),
-        ("DATE", "%Y'; DROP"),
-        ("DATE", 2025),
-    ],
+    [("DATE", "%Y%j"), ("DATE", "%Y'; DROP"), ("DATE", 2025)],
 )
 def test_a_date_format_is_a_plain_layout_on_a_date_column(kind, layout) -> None:
     with pytest.raises(ValueError, match="dateFormat"):
@@ -139,8 +145,9 @@ ROWS = [
 ]
 
 
-def _problems(contract: Table, tolerated: bool = False) -> list[tuple]:
-    listing = problem_select(contract, tolerated)
+def _problems(contract: Table) -> list[tuple]:
+    """The rows that the values_are_read check lists."""
+    (check,) = [c for c in checks(contract, tables()) if c.name == "values_are_read"]
     with duckdb.connect() as connection:
         connection.execute("CREATE SCHEMA raw")
         connection.execute(
@@ -150,7 +157,7 @@ def _problems(contract: Table, tolerated: bool = False) -> list[tuple]:
         connection.executemany(
             "INSERT INTO raw.massive_splits VALUES (?, ?, ?, ?, 'sha', 'p1')", ROWS
         )
-        return sorted(connection.execute(str(listing)).fetchall(), key=str)
+        return sorted(connection.execute(str(check.listing)).fetchall(), key=str)
 
 
 def test_each_unreadable_value_is_listed_with_its_reason_and_file() -> None:
@@ -163,14 +170,6 @@ def test_each_unreadable_value_is_listed_with_its_reason_and_file() -> None:
         ("price", number, "ten", "sha", "p1"),
         ("trades", whole, "1.5", "sha", "p1"),
     ]
-
-
-def test_a_written_reason_turns_one_column_into_a_warning() -> None:
-    contract = _contract(tolerateUnreadable="The vendor sends 1.5 for a half lot.")
-    assert [row[0] for row in _problems(contract, tolerated=True)] == ["trades"]
-    assert {row[0] for row in _problems(contract)} == {"id", "price"}
-    found = {c.name: c.severity for c in checks(contract, tables()) if c.listing}
-    assert found == {"values_are_read": "error", "values_are_read_tolerated": "warning"}
 
 
 @pytest.mark.parametrize("reason", ["", "  ", True])

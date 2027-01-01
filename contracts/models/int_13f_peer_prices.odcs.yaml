@@ -1,19 +1,26 @@
 apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_peer_prices
-name: '13F price per share as filed, in the unit the form asked for'
-version: 1.2.0
+name: 13F price per share as filed, in the unit the form asked for
+version: 1.3.0
 status: active
 description:
   purpose: Give each security and quarter a first price to judge each filing's unit by.
-  usage: Read through int_13f_compared_holdings, for the middle of a whole filing's lines only. To judge one line, use int_13f_dollar_prices.
-  limitations: The middle of the lines, not of the managers, so one filing with hundreds of lines in the wrong unit can set it. A filing's own middle over all its securities outvotes that; a single line's price does not. Only filings made within 47 days of the quarter's end count, so the price never changes after the 48th day.
+  usage: Read through int_13f_compared_holdings, for the middle of a whole filing's lines only. To judge one line,
+    use int_13f_dollar_prices.
+  limitations: The middle of the lines, not of the managers, so one filing with hundreds of lines in the wrong unit
+    can set it. A filing's own middle over all its securities outvotes that; a single line's price does not. Only
+    filings made within 47 days of the quarter's end count, so the price never changes after the 48th day.
 customProperties:
-- {property: layer, value: intermediate}
-- {property: source, value: int_13f_holdings}
-- {property: filter, value: filed_price IS NOT NULL AND filing_date <= period_of_report + 47}
-# managers is one number per security and quarter, so it splits no row.
-- {property: grain, value: [cusip, period_of_report, managers]}
+- property: layer
+  value: intermediate
+- property: source
+  value: int_13f_priced_lines
+- property: grain
+  value:
+  - cusip
+  - period_of_report
+  - managers
 schema:
 - name: int_13f_peer_prices
   physicalName: int_13f_peer_prices
@@ -21,18 +28,21 @@ schema:
   description: The middle of the prices that managers' 13F lines imply for one security at one quarter end.
   dataGranularityDescription: One row per CUSIP and quarter end.
   properties:
-  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
-  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
-  - name: managers
-    physicalType: BIGINT
-    logicalType: integer
+  - name: cusip
     required: true
-    description: How many managers reported the security.
-    customProperties: [{property: from, value: int_13f_peer_counts.managers}]
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The security's CUSIP.
+  - name: period_of_report
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+  - name: managers
+    required: true
   - name: peer_price
     physicalType: DOUBLE
     logicalType: number
     description: The median dollars per share, each line read in the unit the form asked for. Empty under 5 managers.
     customProperties:
     - property: expression
-      value: CASE WHEN managers >= 5 THEN median(filed_price) END
+      value: CASE WHEN enough_to_compare(managers) THEN median(filed_price) END

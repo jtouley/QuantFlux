@@ -22,32 +22,18 @@ schema:
   dataGranularityDescription: One row per manager and possible change.
   properties:
   - name: filer_cik
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
-    description: >-
-      The filing manager's CIK.
   - name: old_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: >-
-      The old CUSIP.
   - name: new_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 3
-    description: >-
-      The new CUSIP.
   - name: shares_after
-    physicalType: DOUBLE
-    logicalType: number
     description: >-
       Shares held in the new CUSIP after the change.
     customProperties: [{property: from, value: int_13f_change_after.shares}]

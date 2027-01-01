@@ -1,111 +1,118 @@
-"""Contract change classes and the contract-version check.
+"""The contract-version check on QuantFlux's own contracts.
 
-Ported from health-data-registry's tests/test_contract_compatibility.py, without
-its owner-decision, hub and kept-history cases. Nothing lists a contract, a
-class or a rule by hand: the tests run over every contract in contracts/ and
-every class and rule of the change classes covenant ships.
+covenant's tests hold its change classes and their rules. Here: every contract
+needs the bump its change asks for, and our command fails a change without a
+bump. Nothing lists a contract by hand: the tests run over every one in
+contracts/.
 """
 
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from covenant import changes as contract_changes
-from covenant.changes import (
-    classify,
-    load_config,
-    problems,
-    smallest_bump,
-)
+from covenant import versions
 from covenant.project import Project
-from covenant.versions import check as versions_check
 from release_fixtures import CHECKOUT, repo
 
 from quantflux_research.generate import versions_main
 from quantflux_research.project import tables
 
-CONFIG = load_config(CHECKOUT)
 CONTRACT_FILES = sorted(
     p.relative_to(CHECKOUT) for p in (CHECKOUT / "contracts").rglob("*.odcs.yaml")
 )
-RULES = [(r.change_class, r.pattern) for r in CONFIG.rules]
 
 
 def _doc(path: Path) -> dict[str, Any]:
     return dict(yaml.safe_load((CHECKOUT / path).read_text()))
 
 
-def test_every_custom_property_in_use_has_a_rule_of_its_own() -> None:
-    """Each customProperties key a contract uses is classified by a rule that
-    names it, not by the default."""
-    named = [r for r in CONFIG.rules if "customProperties[" in r.pattern]
-    used = {
-        flat
-        for path in CONTRACT_FILES
-        for flat in contract_changes.flatten(_doc(path))
-        if "customProperties[" in flat
+def _bump(version: str, level: str) -> str:
+    major, minor, patch = map(int, version.split("."))
+    raised = {
+        "major": (major + 1, 0, 0),
+        "minor": (major, minor + 1, 0),
+        "patch": (major, minor, patch + 1),
     }
-    assert used
-    for flat in sorted(used):
-        assert any(r.regex.fullmatch(flat) for r in named), flat
+    return ".".join(map(str, raised[level]))
+
+
+def _check(root: Path, base: str) -> list[str]:
+    return versions.check(Project.load(root), base)
+
+
+def _write(path: Path, document: object) -> None:
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
 
 
 # Every contract ----------------------------------------------------------------
 
 
-def _metadata_change(doc: dict[str, Any]) -> dict[str, Any]:
-    new = json.loads(json.dumps(doc))
-    new["description"]["purpose"] = str(new["description"]["purpose"]) + " (reworded)"
-    return new
+def _metadata_change(doc: dict[str, Any]) -> None:
+    doc["description"]["purpose"] = str(doc["description"]["purpose"]) + " (reworded)"
 
 
-def _schema_change(doc: dict[str, Any]) -> dict[str, Any]:
-    new = json.loads(json.dumps(doc))
+def _schema_change(doc: dict[str, Any]) -> None:
     added = {"name": "one_more", "physicalType": "VARCHAR", "logicalType": "string"}
-    new["schema"][0]["properties"].append(added)
-    return new
+    doc["schema"][0]["properties"].append(added)
 
 
-def _breaking_change(doc: dict[str, Any]) -> dict[str, Any]:
-    new = json.loads(json.dumps(doc))
-    del new["schema"][0]["properties"][0]
-    return new
+def _breaking_change(doc: dict[str, Any]) -> None:
+    del doc["schema"][0]["properties"][0]
 
 
-@pytest.mark.parametrize("path", CONTRACT_FILES, ids=str)
-def test_every_contract_change_needs_a_bump_of_its_class(path: Path) -> None:
-    doc = _doc(path)
-    old = str(doc["version"])
-    meta, schema, breaking = (
-        _metadata_change(doc),
-        _schema_change(doc),
-        _breaking_change(doc),
-    )
-    assert classify(doc, meta, CONFIG).classes == {"metadata"}
-    assert classify(doc, schema, CONFIG).classes == {CONFIG.default}
-    assert "breaking" in classify(doc, breaking, CONFIG).classes
+@pytest.mark.parametrize(
+    ("change", "worst", "level", "too_small"),
+    [
+        (_metadata_change, "metadata", "patch", None),
+        (_schema_change, "schema", "minor", "patch"),
+        (_breaking_change, "breaking", "major", "patch"),
+    ],
+)
+def test_every_contract_change_needs_a_bump_of_its_class(
+    tmp_path: Path,
+    change: Callable[[dict[str, Any]], None],
+    worst: str,
+    level: str,
+    too_small: str | None,
+) -> None:
+    root, base = repo(tmp_path)
+    ids = {str(_doc(p)["id"]): str(_doc(p)["version"]) for p in CONTRACT_FILES}
 
-    def found(new: dict[str, Any], level: str | None) -> list[str]:
-        version = smallest_bump(old, level) if level else old
-        return problems(classify(doc, {**new, "version": version}, CONFIG), CONFIG)
+    def enough(name: str) -> str:
+        """Before 1.0.0 a minor bump does for a major one."""
+        return "minor" if level == "major" and ids[name].startswith("0.") else level
 
-    assert f"bump it to {smallest_bump(old, 'patch')}" in found(meta, None)[0]
-    assert not found(meta, "patch") and not found(meta, "minor")
-    assert f"set version to {smallest_bump(old, 'minor')}" in found(schema, "patch")[0]
-    assert not found(schema, "minor") and not found(schema, "major")
-    # Before 1.0.0 a minor bump does for a major one.
-    enough = "minor" if old.startswith("0.") else "major"
-    assert f"set version to {smallest_bump(old, enough)}" in found(breaking, "patch")[0]
-    assert not found(breaking, enough)
-    assert not found(doc, None)  # no change, no bump
+    def changed(bump: Callable[[str], str] | None) -> dict[str, str]:
+        """Every contract changed and bumped so: what the check says of each."""
+        for path in CONTRACT_FILES:
+            document = json.loads(json.dumps(_doc(path)))
+            change(document)
+            if bump:
+                name = str(document["id"])
+                document["version"] = _bump(ids[name], bump(name))
+            _write(root / path, document)
+        lines = (line.partition(": ") for line in _check(root, base))
+        return {name: said for name, colon, said in lines if name in ids}
+
+    found = changed((lambda _: too_small) if too_small else None)
+    assert set(found) == set(ids)
+    for name, said in found.items():
+        needed = _bump(ids[name], enough(name))
+        if too_small:
+            assert said.startswith(f"a {worst} change (")
+            assert f"needs a {enough(name)} bump" in said
+            assert f"set version to {needed} or higher" in said
+        else:
+            assert f"bump it to {needed} or higher (a {worst} change" in said
+    assert changed(enough) == {}
 
 
-def _check(root: Path, base: str) -> list[str]:
-    return versions_check(Project.load(root), base)
+# The check ---------------------------------------------------------------------
 
 
 def _main(arguments: list[str]) -> int:
@@ -117,9 +124,6 @@ def _main(arguments: list[str]) -> int:
         except SystemExit as stopped:
             return 1 if stopped.code else 0
     return 0
-
-
-# The check ---------------------------------------------------------------------
 
 
 def _reword(path: Path) -> None:
@@ -144,7 +148,7 @@ def test_the_check_on_an_unchanged_tree_passes(tmp_path: Path) -> None:
 def test_the_check_fails_a_change_without_a_bump(tmp_path: Path) -> None:
     root, base = repo(tmp_path)
     path = _contract(root)
-    needed = smallest_bump(str(_doc(path)["version"]), "patch")
+    needed = _bump(str(_doc(path)["version"]), "patch")
     _reword(path)
     found = _check(root, base)
     assert len(found) == 1 and f"bump it to {needed}" in found[0]
@@ -158,7 +162,7 @@ def test_a_stale_product_port_fails_once_the_contract_is_bumped(
     path = root / "contracts" / "models" / "fct_daily_bars.odcs.yaml"
     _reword(path)
     old = tables()["fct_daily_bars"].version
-    new = smallest_bump(old, "patch")
+    new = _bump(old, "patch")
     path.write_text(path.read_text().replace(f"version: {old}", f"version: {new}", 1))
     found = _check(root, base)
     assert len(found) == 1 and "data products do not load" in found[0]

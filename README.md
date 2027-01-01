@@ -293,6 +293,9 @@ between the raw zip and an answer is hand-written SQL:
   and columns that changed. A failed build leaves `failure.json`.
 - Going back to the code from before covenant takes one more step: delete `lake/builds/LATEST`, then run
   `quantflux-build`. That code reads the files this version saved, but not a build it made.
+- Going back from covenant v0.6.0 to v0.1.0 takes one more step too: first serve a build that v0.1.0 made, with
+  `covenant rollback <build id> --reason ...` run by the newer version, then switch the code. Without that step the older
+  version stops and blames a full disk.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
   them to parameterized SQL, checking every column against the mart's
   contract. A measure that adds rows up names the column it must not be added
@@ -510,7 +513,11 @@ Thresholds come from the real data (the calibration is in each rule's
 description), with room above what was seen. Every build measures every rule
 again and writes `builds/<id>/quality.json` (rule, dimension, severity,
 measured value, dbt status), also for a build that fails, whose error names
-each broken rule with its value. A passing build's manifest keeps them, and
+each broken rule with its value. On a table that a private source reaches, the
+number that a rule's own SQL measures from that source's values is hidden
+(`value_hidden`). Counts of broken rows still show, and a value that cannot be
+read is still named by its column, the count and the first period. A passing
+build's manifest keeps the rules' results, and
 every tool result's provenance lists `quality_warnings`: the rules on its
 mart or any contract upstream of it that did not pass in that build.
 

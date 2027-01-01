@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_daily_returns
 name: 'Daily total returns'
-version: 2.1.0
+version: 2.2.0
 status: active
 description:
   purpose: Turn unadjusted bars and corporate actions into each day's total return.
@@ -20,12 +20,12 @@ schema:
   description: One total return per symbol per trading day.
   dataGranularityDescription: One row per symbol and trading day.
   properties:
-  - {name: symbol, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The exchange ticker.}
-  - {name: day, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The New York trading day.}
-  - {name: close, physicalType: DOUBLE, logicalType: number, required: true, description: 'Last trade price, unadjusted.'}
-  - {name: high, physicalType: DOUBLE, logicalType: number, required: true, description: 'Highest trade price, unadjusted.'}
-  - {name: low, physicalType: DOUBLE, logicalType: number, required: true, description: 'Lowest trade price, unadjusted.'}
-  - {name: volume, physicalType: DOUBLE, logicalType: number, required: true, description: Shares traded.}
+  - {name: symbol, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: day, required: true, primaryKey: true, primaryKeyPosition: 2}
+  - {name: close, required: true, description: 'Last trade price, unadjusted.'}
+  - {name: high, required: true, description: 'Highest trade price, unadjusted.'}
+  - {name: low, required: true, description: 'Lowest trade price, unadjusted.'}
+  - {name: volume, required: true}
   - name: series_start
     physicalType: DATE
     logicalType: date
@@ -34,7 +34,7 @@ schema:
     customProperties:
     - property: expression
       value: >-
-        max(case when src.starts_series then src.day end)
+        max(src.day) filter (where src.starts_series)
         over (partition by src.symbol order by src.day rows between unbounded preceding and current row)
   - name: total_return
     physicalType: DOUBLE

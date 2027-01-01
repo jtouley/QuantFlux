@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_form345_owner_roles
 name: 'Insider filings: owner roles per filing'
-version: 1.1.0
+version: 1.2.0
 status: active
 description:
   purpose: Give each insider filing one role, so transactions can be grouped by who traded.
@@ -20,8 +20,6 @@ schema:
   dataGranularityDescription: One row per EDGAR accession number.
   properties:
   - name: accession_number
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
@@ -34,7 +32,7 @@ schema:
     required: true
     description: How many reporting owners the filing lists.
     customProperties:
-    - {property: expression, value: count(*)}
+    - {property: measure, value: {count: rows}}
   - name: owner_ciks
     physicalType: VARCHAR
     logicalType: string

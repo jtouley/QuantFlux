@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_change_evidence
 name: 'What 13F holdings show about a possible CUSIP change'
-version: 1.0.0
+version: 1.1.0
 status: active
 description:
   purpose: >-
@@ -23,21 +23,13 @@ schema:
   dataGranularityDescription: One row per possible change.
   properties:
   - name: old_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 1
-    description: >-
-      The old CUSIP.
   - name: new_cusip
-    physicalType: VARCHAR
-    logicalType: string
     required: true
     primaryKey: true
     primaryKeyPosition: 2
-    description: >-
-      The new CUSIP.
   - name: managers_before
     physicalType: BIGINT
     logicalType: integer
@@ -45,9 +37,7 @@ schema:
     description: >-
       Managers holding the old CUSIP at the quarter end before.
     customProperties:
-    - property: expression
-      value: >-
-        count(*)
+    - {property: measure, value: {count: rows}}
   - name: managers_carried
     physicalType: BIGINT
     logicalType: integer
@@ -55,18 +45,14 @@ schema:
     description: >-
       Of those, managers holding the new CUSIP at the quarter end after.
     customProperties:
-    - property: expression
-      value: >-
-        count(ratio)
+    - {property: measure, value: {count: ratio}}
   - name: share_ratio
     physicalType: DOUBLE
     logicalType: number
     description: >-
       The middle of their new shares per old share.
     customProperties:
-    - property: expression
-      value: >-
-        median(ratio)
+    - {property: measure, value: {median: ratio}}
   - name: at_that_ratio
     physicalType: DOUBLE
     logicalType: number

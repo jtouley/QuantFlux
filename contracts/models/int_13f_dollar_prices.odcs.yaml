@@ -1,19 +1,25 @@
 apiVersion: v3.2.0
 kind: DataContract
 id: int_13f_dollar_prices
-name: '13F price per share, once every filing is in dollars'
-version: 1.2.0
+name: 13F price per share, once every filing is in dollars
+version: 1.3.0
 status: active
 description:
   purpose: Give each security and quarter the price to check a single holding line against.
   usage: Compare a line's dollar_price with peer_price, matched on security and quarter.
-  limitations: Not a market price. Unlike int_13f_peer_prices it is taken after each filing's unit is decided, so filings in the wrong unit no longer pull it. Only filings made within 47 days of the quarter's end count, so the price never changes after the 48th day.
+  limitations: Not a market price. Unlike int_13f_peer_prices it is taken after each filing's unit is decided, so
+    filings in the wrong unit no longer pull it. Only filings made within 47 days of the quarter's end count, so
+    the price never changes after the 48th day.
 customProperties:
-- {property: layer, value: intermediate}
-- {property: source, value: int_13f_dollar_holdings}
-- {property: filter, value: dollar_price IS NOT NULL AND filing_date <= period_of_report + 47}
-# managers is one number per security and quarter, so it splits no row.
-- {property: grain, value: [cusip, period_of_report, managers]}
+- property: layer
+  value: intermediate
+- property: source
+  value: int_13f_dollar_lines
+- property: grain
+  value:
+  - cusip
+  - period_of_report
+  - managers
 schema:
 - name: int_13f_dollar_prices
   physicalName: int_13f_dollar_prices
@@ -21,18 +27,20 @@ schema:
   description: The middle of the dollar prices that managers' 13F lines imply for one security at one quarter end.
   dataGranularityDescription: One row per CUSIP and quarter end.
   properties:
-  - {name: cusip, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The security's CUSIP.}
-  - {name: period_of_report, physicalType: DATE, logicalType: date, required: true, primaryKey: true, primaryKeyPosition: 2, description: The quarter end the holdings are as of.}
-  - name: managers
-    physicalType: BIGINT
-    logicalType: integer
+  - name: cusip
     required: true
-    description: How many managers reported the security.
-    customProperties: [{property: from, value: int_13f_dollar_counts.managers}]
+    primaryKey: true
+    primaryKeyPosition: 1
+  - name: period_of_report
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+  - name: managers
+    required: true
   - name: peer_price
     physicalType: DOUBLE
     logicalType: number
     description: The median dollars per share. Empty under 5 managers.
     customProperties:
     - property: expression
-      value: CASE WHEN managers >= 5 THEN median(dollar_price) END
+      value: CASE WHEN enough_to_compare(managers) THEN median(dollar_price) END

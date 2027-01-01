@@ -8,7 +8,7 @@ models:
       enforced: true
   meta:
     contract: int_13f_filings
-    contract_version: 1.0.0
+    contract_version: 1.1.0
   columns:
   - name: accession_number
     data_type: varchar
@@ -92,3 +92,33 @@ models:
       arguments:
         columns:
         - accession_number
+  - odcs_check:
+      name: odcs__int_13f_filings__enum_submission_type
+      description: Every submission_type is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "submission_type" IS NOT NULL AND "submission_type"
+          NOT IN ('13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: int_13f_filings
+          rule: enum_submission_type
+          dimension: conformity
+          column: submission_type
+  - odcs_check:
+      name: odcs__int_13f_filings__enum_amendment_type
+      description: Every amendment_type is one the contract lists; another is new, to review.
+      arguments:
+        measure_sql: select count(*) FILTER (WHERE "amendment_type" IS NOT NULL AND "amendment_type" NOT
+          IN ('RESTATEMENT', 'NEW HOLDINGS')) from {object}
+        condition: value = 0.0
+        nothing_to_judge: false
+      config:
+        severity: warn
+        meta:
+          contract: int_13f_filings
+          rule: enum_amendment_type
+          dimension: conformity
+          column: amendment_type

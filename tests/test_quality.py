@@ -13,10 +13,12 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
+from contract_fixtures import document
 from contract_fixtures import rule as checked_rule
 from contract_fixtures import table as checked
+from covenant import versions
 from covenant.build.run import BuildFailed, BuildManifest, latest_build
-from covenant.contracts import Column, Table
+from covenant.contracts import Column, Table, load_tables
 from covenant.products import load_products
 from covenant.project import Project
 from covenant.quality import (
@@ -30,7 +32,6 @@ from covenant.quality import (
     results,
     rule_query,
 )
-from covenant.standards import FOLDER, SCHEMAS, conform, load_schema
 from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
 
 from quantflux_research.build import build
@@ -50,10 +51,9 @@ RULE = {
 
 
 def test_every_contract_and_product_conforms() -> None:
-    for path in (CHECKOUT / "contracts").rglob("*.odcs.yaml"):
-        conform("odcs", yaml.safe_load(path.read_text()), path.name)
-    for path in (CHECKOUT / "products").glob("*.odps.yaml"):
-        conform("odps", yaml.safe_load(path.read_text()), path.name)
+    # Loading refuses a document outside its standard, and every file is loaded.
+    loaded = {contract.path for contract in load_tables(project()).values()}
+    assert loaded == set((CHECKOUT / "contracts").rglob("*.odcs.yaml"))
     products = load_products(project(), tables())
     assert set(products) == {
         "insider-activity",
@@ -64,39 +64,34 @@ def test_every_contract_and_product_conforms() -> None:
     }
 
 
-def test_documents_outside_the_standards_are_refused() -> None:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    document["schema"][0]["quality"][0]["dimension"] = "vibes"
+def test_documents_outside_the_standards_are_refused(tmp_path: Path) -> None:
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"][0]["dimension"] = "vibes"
     with pytest.raises(ValueError, match="does not conform to odcs"):
-        conform("odcs", document, "x")
+        checked(changed)
+    port = {"apiVersion": "v1.0.0", "kind": "DataProduct", "id": "x"}
+    root = _products(tmp_path, lambda d: (d.clear(), d.update(port)))
     with pytest.raises(ValueError, match="does not conform to odps"):
-        conform("odps", {"apiVersion": "v1.0.0", "kind": "DataProduct", "id": "x"}, "x")
+        load_products(root, tables())
 
 
 def test_a_wrong_value_is_reported_without_its_neighbours() -> None:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    document["schema"][0]["quality"][0]["severity"] = 7
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"][0]["severity"] = 7
     with pytest.raises(ValueError) as error:
-        conform("odcs", document, "x")
+        checked(changed)
     assert "schema/0/quality/0/severity: 7 is not of type" in str(error.value)
     assert "nevaluated" not in str(error.value)
-
-
-def test_a_changed_standard_is_refused(tmp_path: Path) -> None:
-    path = tmp_path / SCHEMAS["odcs"]
-    with pytest.raises(ValueError, match="missing or is not the text Bitol published"):
-        load_schema("odcs", path)
-    path.write_text("{}")
-    with pytest.raises(ValueError, match="is not the text Bitol published"):
-        load_schema("odcs", path)
 
 
 def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
     skill = CHECKOUT / ".claude" / "skills" / "odcs-data-contracts"
     paths = sorted(map(str, (CHECKOUT / "contracts").rglob("*.odcs.yaml")))
-    schema = str(FOLDER / SCHEMAS["odcs"])
+    # The standard's text as covenant ships it, so the skill downloads nothing. The
+    # file is found by where covenant's package keeps it, until covenant hands it
+    # out (jtouley/covenant#50).
+    standards = Path(versions.__file__).parent / "standards"
+    (schema,) = map(str, standards.glob("odcs-json-schema-*.json"))
     command = [sys.executable, str(skill / "scripts" / "validate_contract.py")]
     result = subprocess.run(
         [*command, "--json", "--schema", schema, *paths], capture_output=True, text=True
@@ -127,12 +122,10 @@ def test_quality_rules_refuse_mistakes(rule: dict, message: str) -> None:
 
 
 def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
-    document = yaml.safe_load(
-        (CHECKOUT / "contracts" / "massive_splits.odcs.yaml").read_text()
-    )
-    document["schema"][0]["quality"] = list(table)
-    document["schema"][0]["properties"][1]["quality"] = list(column)
-    return document
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"] = list(table)
+    changed["schema"][0]["properties"][1]["quality"] = list(column)
+    return changed
 
 
 @pytest.mark.parametrize(
@@ -166,7 +159,7 @@ def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
         (
             [RULE | {"name": "has_rows", "metric": "rowCount", "mustBe": 0}],
             [],
-            "a generated check's name",
+            "covenant writes the check has_rows itself",
         ),
         ([{k: v for k, v in RULE.items() if k != "dimension"}], [], "no dimension"),
     ],
@@ -177,7 +170,8 @@ def test_rule_placement_is_checked(table, column, message: str) -> None:
 
 
 def _measure(rule: dict, column: str | None, rows: list[tuple]) -> float | None:
-    on = Column({"name": column}) if column else None
+    kinds = {"symbol": "varchar", "ratio": "double"}
+    on = Column({"name": column, "physicalType": kinds[column]}) if column else None
     q = rule_query(checked_rule(RULE | rule), on)
     with duckdb.connect() as connection:
         connection.execute("create table t (symbol varchar, ratio double)")
@@ -267,13 +261,12 @@ def test_a_value_rule_on_an_empty_column_judges_nothing(unit: str) -> None:
 # Values a column may take ------------------------------------------------------
 
 
-def _with_enum(enum: list[dict], *rules: dict, kind: str = "VARCHAR") -> Table:
-    document = _with_rules(column=list(rules))
-    logical = {"VARCHAR": "string", "DOUBLE": "number"}[kind]
-    document["schema"][0]["properties"][1].update(
-        enum=enum, physicalType=kind, logicalType=logical
+def _with_enum(enum: list[dict], *rules: dict) -> Table:
+    changed = _with_rules(column=list(rules))
+    changed["schema"][0]["properties"][1].update(
+        enum=enum, physicalType="VARCHAR", logicalType="string"
     )
-    return checked(document)
+    return checked(changed)
 
 
 def test_an_enum_becomes_a_warning_on_the_values_it_lists() -> None:
@@ -305,17 +298,15 @@ def test_a_rule_of_its_own_replaces_the_generated_enum_check() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enum", "kind", "message"),
+    ("enum", "message"),
     [
-        ([{"value": "A"}, {"value": "A"}], "VARCHAR", "non-unique elements"),
-        ([{"value": "1"}], "DOUBLE", "not of the column's type"),
-        ([{"value": "A", "label": ""}], "VARCHAR", "label"),
-        ([{"value": "A", "meaning": "x"}], "VARCHAR", "'meaning' was unexpected"),
+        ([{"value": "A"}, {"value": "A"}], "non-unique elements"),
+        ([{"value": "A", "meaning": "x"}], "'meaning' was unexpected"),
     ],
 )
-def test_a_wrong_enum_is_refused(enum, kind, message: str) -> None:
+def test_a_wrong_enum_is_refused(enum, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        _with_enum(enum, kind=kind)
+        _with_enum(enum)
 
 
 def test_every_enum_in_the_contracts_is_checked_once() -> None:
@@ -455,13 +446,14 @@ def test_could_not_run_is_not_the_same_as_failed(tmp_path: Path) -> None:
     path.write_text(json.dumps({"results": nodes}))
     statuses = read_run_results(path)
     contracts = {contract.id: contract}
-    found = results(contracts, statuses, measure(tmp_path / "none", contracts))
+    measured = measure(tmp_path / "none", contracts, statuses)
+    found = results(contracts, statuses, measured)
     by_rule = {r.rule: r.status for r in found}
     assert by_rule["positive_cash"] == "fail"
     assert by_rule["has_rows"] == "error"
     assert by_rule["currency_code"] == "not_evaluated"
     assert by_rule["rows_raw_to_staging"] == "not_run"
-    lines = failures(found, contracts, tmp_path / "none")
+    lines = failures(found, contracts, tmp_path / "none", [])
     assert len(lines) == 3
     assert any("could not run or returned no number" in line for line in lines)
     assert any("no row has a value in currency" in line for line in lines)
@@ -485,7 +477,6 @@ def _products(tmp_path: Path, edit) -> Project:
     [
         (lambda d: d["inputPorts"][0].update(version="9.9.9"), "not 9.9.9"),
         (lambda d: d["inputPorts"][0].update(contractId="nope"), "no contract nope"),
-        (lambda d: d["inputPorts"].pop(), "not an input"),
         (
             lambda d: d["inputPorts"].append(
                 {
@@ -577,12 +568,11 @@ def test_an_ordinary_tuesday_is_missed_and_a_holiday_is_not(tmp_path: Path) -> N
     for contract in ("massive_daily_bars", "fct_daily_bars"):
         for rule in ("no_missing_trading_days", "bars_only_on_sessions"):
             assert by_rule[(contract, rule)].status == "pass"
-            assert by_rule[(contract, rule)].value == 0.0
     tuesday = date(2026, 4, 7)
     assert tuesday in DAYS
     other = tmp_path / "other"
     price_lake(other, [day for day in DAYS if day != tuesday])
-    with pytest.raises(BuildFailed, match="no_missing_trading_days.* 1 breaks this"):
+    with pytest.raises(BuildFailed, match="massive_daily_bars.no_missing_trading_days"):
         build(other, NOW)
     assert latest_build(other) is None
 
@@ -605,7 +595,8 @@ def test_warnings_are_recorded_and_passed_on(tmp_path: Path) -> None:
     new = by_rule[("massive_dividends", "enum_dividend_type")]
     assert (new.status, new.value, new.severity) == ("warn", 1.0, "warning")
     assert by_rule[("massive_daily_bars", "ohlc_consistent")].status == "pass"
-    assert by_rule[("massive_daily_bars", "ohlc_consistent")].value == 0.0
+    # Massive's data is private: a number that a rule's own SQL measures is not kept.
+    assert by_rule[("massive_daily_bars", "ohlc_consistent")].value_hidden
     # A source nobody has fetched holds nothing back, and its rules judged nothing.
     assert by_rule[("sec_13f_infotable", "has_rows")].status == "no_data"
     upstream = {c.id for c in upstream_contracts("fct_daily_bars")}
