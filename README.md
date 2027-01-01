@@ -293,6 +293,9 @@ between the raw zip and an answer is hand-written SQL:
   and columns that changed. A failed build leaves `failure.json`.
 - Going back to the code from before covenant takes one more step: delete `lake/builds/LATEST`, then run
   `quantflux-build`. That code reads the files this version saved, but not a build it made.
+- Going back from covenant v0.5.0 to v0.1.0 takes one more step too: first serve a build that v0.1.0 made, with
+  `covenant rollback <build id> --reason ...` run by the newer version, then switch the code. Without that step the older
+  version stops and blames a full disk.
 - `semantic/metrics/*.yaml` define the tools' questions. `query.py` compiles
   them to parameterized SQL, checking every column against the mart's
   contract. A measure that adds rows up names the column it must not be added
