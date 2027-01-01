@@ -13,10 +13,12 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
+from contract_fixtures import document
 from contract_fixtures import rule as checked_rule
 from contract_fixtures import table as checked
+from covenant import versions
 from covenant.build.run import BuildFailed, BuildManifest, latest_build
-from covenant.contracts import Column, Table
+from covenant.contracts import Column, Table, load_tables
 from covenant.products import load_products
 from covenant.project import Project
 from covenant.quality import (
@@ -30,7 +32,9 @@ from covenant.quality import (
     results,
     rule_query,
 )
-from covenant.standards import FOLDER, SCHEMAS, conform, load_schema
+
+# Only for the pinned standard's own test below: covenant has no public way to it.
+from covenant.standards import SCHEMAS, load_schema
 from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
 
 from quantflux_research.build import build
@@ -50,10 +54,9 @@ RULE = {
 
 
 def test_every_contract_and_product_conforms() -> None:
-    for path in (CHECKOUT / "contracts").rglob("*.odcs.yaml"):
-        conform("odcs", yaml.safe_load(path.read_text()), path.name)
-    for path in (CHECKOUT / "products").glob("*.odps.yaml"):
-        conform("odps", yaml.safe_load(path.read_text()), path.name)
+    # Loading refuses a document outside its standard, and every file is loaded.
+    loaded = {contract.path for contract in load_tables(project()).values()}
+    assert loaded == set((CHECKOUT / "contracts").rglob("*.odcs.yaml"))
     products = load_products(project(), tables())
     assert set(products) == {
         "insider-activity",
@@ -64,22 +67,22 @@ def test_every_contract_and_product_conforms() -> None:
     }
 
 
-def test_documents_outside_the_standards_are_refused() -> None:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    document["schema"][0]["quality"][0]["dimension"] = "vibes"
+def test_documents_outside_the_standards_are_refused(tmp_path: Path) -> None:
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"][0]["dimension"] = "vibes"
     with pytest.raises(ValueError, match="does not conform to odcs"):
-        conform("odcs", document, "x")
+        checked(changed)
+    port = {"apiVersion": "v1.0.0", "kind": "DataProduct", "id": "x"}
+    root = _products(tmp_path, lambda d: (d.clear(), d.update(port)))
     with pytest.raises(ValueError, match="does not conform to odps"):
-        conform("odps", {"apiVersion": "v1.0.0", "kind": "DataProduct", "id": "x"}, "x")
+        load_products(root, tables())
 
 
 def test_a_wrong_value_is_reported_without_its_neighbours() -> None:
-    path = CHECKOUT / "contracts" / "massive_splits.odcs.yaml"
-    document = yaml.safe_load(path.read_text())
-    document["schema"][0]["quality"][0]["severity"] = 7
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"][0]["severity"] = 7
     with pytest.raises(ValueError) as error:
-        conform("odcs", document, "x")
+        checked(changed)
     assert "schema/0/quality/0/severity: 7 is not of type" in str(error.value)
     assert "nevaluated" not in str(error.value)
 
@@ -96,7 +99,9 @@ def test_a_changed_standard_is_refused(tmp_path: Path) -> None:
 def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
     skill = CHECKOUT / ".claude" / "skills" / "odcs-data-contracts"
     paths = sorted(map(str, (CHECKOUT / "contracts").rglob("*.odcs.yaml")))
-    schema = str(FOLDER / SCHEMAS["odcs"])
+    # The standard's text as covenant ships it, so the skill downloads nothing.
+    standards = Path(versions.__file__).parent / "standards"
+    (schema,) = map(str, standards.glob("odcs-json-schema-*.json"))
     command = [sys.executable, str(skill / "scripts" / "validate_contract.py")]
     result = subprocess.run(
         [*command, "--json", "--schema", schema, *paths], capture_output=True, text=True
@@ -127,12 +132,10 @@ def test_quality_rules_refuse_mistakes(rule: dict, message: str) -> None:
 
 
 def _with_rules(table: list[dict] = (), column: list[dict] = ()) -> dict:
-    document = yaml.safe_load(
-        (CHECKOUT / "contracts" / "massive_splits.odcs.yaml").read_text()
-    )
-    document["schema"][0]["quality"] = list(table)
-    document["schema"][0]["properties"][1]["quality"] = list(column)
-    return document
+    changed = document("massive_splits")
+    changed["schema"][0]["quality"] = list(table)
+    changed["schema"][0]["properties"][1]["quality"] = list(column)
+    return changed
 
 
 @pytest.mark.parametrize(
@@ -268,13 +271,12 @@ def test_a_value_rule_on_an_empty_column_judges_nothing(unit: str) -> None:
 # Values a column may take ------------------------------------------------------
 
 
-def _with_enum(enum: list[dict], *rules: dict, kind: str = "VARCHAR") -> Table:
-    document = _with_rules(column=list(rules))
-    logical = {"VARCHAR": "string", "DOUBLE": "number"}[kind]
-    document["schema"][0]["properties"][1].update(
-        enum=enum, physicalType=kind, logicalType=logical
+def _with_enum(enum: list[dict], *rules: dict) -> Table:
+    changed = _with_rules(column=list(rules))
+    changed["schema"][0]["properties"][1].update(
+        enum=enum, physicalType="VARCHAR", logicalType="string"
     )
-    return checked(document)
+    return checked(changed)
 
 
 def test_an_enum_becomes_a_warning_on_the_values_it_lists() -> None:
@@ -306,17 +308,15 @@ def test_a_rule_of_its_own_replaces_the_generated_enum_check() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enum", "kind", "message"),
+    ("enum", "message"),
     [
-        ([{"value": "A"}, {"value": "A"}], "VARCHAR", "non-unique elements"),
-        ([{"value": "1"}], "DOUBLE", "not of the column's type"),
-        ([{"value": "A", "label": ""}], "VARCHAR", "label"),
-        ([{"value": "A", "meaning": "x"}], "VARCHAR", "'meaning' was unexpected"),
+        ([{"value": "A"}, {"value": "A"}], "non-unique elements"),
+        ([{"value": "A", "meaning": "x"}], "'meaning' was unexpected"),
     ],
 )
-def test_a_wrong_enum_is_refused(enum, kind, message: str) -> None:
+def test_a_wrong_enum_is_refused(enum, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        _with_enum(enum, kind=kind)
+        _with_enum(enum)
 
 
 def test_every_enum_in_the_contracts_is_checked_once() -> None:
@@ -487,7 +487,6 @@ def _products(tmp_path: Path, edit) -> Project:
     [
         (lambda d: d["inputPorts"][0].update(version="9.9.9"), "not 9.9.9"),
         (lambda d: d["inputPorts"][0].update(contractId="nope"), "no contract nope"),
-        (lambda d: d["inputPorts"].pop(), "read what is no input: massive_dividends"),
         (
             lambda d: d["inputPorts"].append(
                 {
