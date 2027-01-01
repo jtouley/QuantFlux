@@ -35,5 +35,6 @@ models:
     data_type: boolean
     description: Whether the filer marked a Rule 10b5-1 trading plan.
   - name: traded_usd
-    data_type: double
-    description: Dollar value of the line at its reported price.
+    data_type: decimal(38, 6)
+    description: Dollar value of the line at its reported price. An exact decimal, so a sum does not depend
+      on row order.

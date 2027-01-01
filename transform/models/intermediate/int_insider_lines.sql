@@ -6,6 +6,6 @@ select
     coalesce(cast(src."owner_role" as varchar), 'other') as "owner_role",
     cast(src."filing_date" as date) as "filing_date",
     cast(src."is_10b5_1" as boolean) as "is_10b5_1",
-    cast((abs(signed_value)) as double) as "traded_usd"
+    cast((abs(signed_value)) as decimal(38, 6)) as "traded_usd"
 from {{ ref('fct_insider_transactions') }} as src
 where is_open_market

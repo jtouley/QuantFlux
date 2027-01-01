@@ -277,3 +277,17 @@ def test_outcomes_wait_until_known(lake: Path) -> None:
 
     assert events(known - timedelta(seconds=1)) == ""  # nothing pooled yet
     assert events(known) == str(EVENTS)
+
+
+def test_insider_dollar_values_are_added_as_exact_decimals(lake: Path) -> None:
+    # A sum of doubles depends on the order of the rows, so the event's value would
+    # change from one build of the same files to the next.
+    built = latest_build(lake)
+    assert built is not None
+    with duckdb.connect(str(built[1]), read_only=True) as connection:
+        got = connection.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_schema = 'intermediate' "
+            "AND table_name = 'int_insider_lines' AND column_name = 'traded_usd'"
+        ).fetchall()
+    assert got == [("DECIMAL(38,6)",)]

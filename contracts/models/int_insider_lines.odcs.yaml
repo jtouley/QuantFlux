@@ -48,9 +48,9 @@ schema:
   - name: filing_date
   - name: is_10b5_1
   - name: traded_usd
-    physicalType: DOUBLE
+    physicalType: DECIMAL(38, 6)
     logicalType: number
-    description: Dollar value of the line at its reported price.
+    description: Dollar value of the line at its reported price. An exact decimal, so a sum does not depend on row order.
     customProperties:
     - property: expression
       value: abs(signed_value)
