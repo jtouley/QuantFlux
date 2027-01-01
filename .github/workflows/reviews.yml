@@ -1,0 +1,28 @@
+# Sets the commit status `Reviews` on pull requests. Copy this file as it is.
+name: Reviews
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  issue_comment: # zizmor: ignore[dangerous-triggers] no checkout, and nothing from the pull request is run
+    types: [created, edited, deleted]
+
+permissions: {}
+
+jobs:
+  set-status: # not named Reviews: a passing job must not pass for the status
+    # Not comments on plain issues. Forks and Dependabot get a read-only token on the other two events.
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request ||
+      github.event_name != 'issue_comment' && github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: reviews-${{ github.event.pull_request.number || github.event.issue.number }}
+    permissions:
+      pull-requests: read # lists the reviews, comments, files and commits
+      statuses: write # sets the Reviews status
+    steps:
+      - uses: jtouley/shared-ci/reviews@main # zizmor: ignore[unpinned-uses] the owner's own repo
