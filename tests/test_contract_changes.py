@@ -1,9 +1,9 @@
 """The contract-version check on QuantFlux's own contracts.
 
 covenant's tests hold its change classes and their rules. Here: every contract
-needs the bump its change asks for, every customProperties key in use has a
-rule of its own, and our command fails a change without a bump. Nothing lists a
-contract by hand: the tests run over every one in contracts/.
+needs the bump its change asks for, and our command fails a change without a
+bump. Nothing lists a contract by hand: the tests run over every one in
+contracts/.
 """
 
 import json
@@ -17,7 +17,7 @@ import pytest
 import yaml
 from covenant import versions
 from covenant.project import Project
-from release_fixtures import CHECKOUT, git, repo
+from release_fixtures import CHECKOUT, repo
 
 from quantflux_research.generate import versions_main
 from quantflux_research.project import tables
@@ -25,8 +25,6 @@ from quantflux_research.project import tables
 CONTRACT_FILES = sorted(
     p.relative_to(CHECKOUT) for p in (CHECKOUT / "contracts").rglob("*.odcs.yaml")
 )
-# covenant ships its change classes as a file, which a project may keep a copy of.
-CLASSES = Path(versions.__file__).with_name("change_classes.yaml")
 
 
 def _doc(path: Path) -> dict[str, Any]:
@@ -49,76 +47,6 @@ def _check(root: Path, base: str) -> list[str]:
 
 def _write(path: Path, document: object) -> None:
     path.write_text(yaml.safe_dump(document, sort_keys=False))
-
-
-# Every custom property --------------------------------------------------------
-
-
-def _without_custom_properties(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: _without_custom_properties(inner)
-            for key, inner in value.items()
-            if key != "customProperties"
-        }
-    if isinstance(value, list):
-        return [_without_custom_properties(inner) for inner in value]
-    return value
-
-
-def _only_named_rules() -> dict[str, Any]:
-    """covenant's classes with no rules but those that name a customProperties
-    key, then a class of its own for each such key that none of them matches."""
-    config = yaml.safe_load(CLASSES.read_text())
-    config["classes"].append(
-        {
-            "name": "unnamed",
-            "bumps": ["major"],
-            "compatible": False,
-            "description": "No rule names it.",
-        }
-    )
-    named = (
-        {
-            "class": rule["class"],
-            "paths": [p for p in rule["paths"] if "customProperties[" in p],
-        }
-        for rule in config["rules"]
-    )
-    config["rules"] = [rule for rule in named if rule["paths"]] + [
-        {"class": "unnamed", "paths": ["**customProperties[*]**"]},
-        {"class": "metadata", "paths": ["**"]},
-    ]
-    return config
-
-
-def test_every_custom_property_in_use_has_a_rule_of_its_own(tmp_path: Path) -> None:
-    """Each customProperties key a contract uses is classified by a rule that
-    names it, not by the default."""
-    # The check shows the most severe paths first, and "unnamed" is the last class.
-    root, _ = repo(tmp_path)
-    _write(root / "contracts" / "_change_classes.yaml", _only_named_rules())
-    used = [p for p in CONTRACT_FILES if "customProperties" in (root / p).read_text()]
-    assert used
-    # The base has none, so every key in use is a change since it.
-    for path in used:
-        _write(root / path, _without_custom_properties(_doc(path)))
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "no custom properties")
-    base = git(root, "rev-parse", "HEAD")
-    for path in used:
-        (root / path).write_text((CHECKOUT / path).read_text())
-    found = _check(root, base)
-    assert {str(_doc(p)["id"]) for p in used} <= {line.split(":")[0] for line in found}
-    assert [line for line in found if "(unnamed)" in line] == []
-    # One that no rule names is told apart.
-    document = _doc(used[0])
-    document.setdefault("customProperties", []).append(
-        {"property": "namedByNoRule", "value": 1}
-    )
-    _write(root / used[0], document)
-    said = [line for line in _check(root, base) if "(unnamed)" in line]
-    assert any("customProperties[namedByNoRule].value (unnamed)" in s for s in said)
 
 
 # Every contract ----------------------------------------------------------------

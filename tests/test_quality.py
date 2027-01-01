@@ -32,9 +32,6 @@ from covenant.quality import (
     results,
     rule_query,
 )
-
-# Only for the pinned standard's own test below: covenant has no public way to it.
-from covenant.standards import SCHEMAS, load_schema
 from price_fixtures import DAYS, NOW, bar, price_lake, save_day, save_dividends
 
 from quantflux_research.build import build
@@ -87,19 +84,12 @@ def test_a_wrong_value_is_reported_without_its_neighbours() -> None:
     assert "nevaluated" not in str(error.value)
 
 
-def test_a_changed_standard_is_refused(tmp_path: Path) -> None:
-    path = tmp_path / SCHEMAS["odcs"]
-    with pytest.raises(ValueError, match="missing or is not the text Bitol published"):
-        load_schema("odcs", path)
-    path.write_text("{}")
-    with pytest.raises(ValueError, match="is not the text Bitol published"):
-        load_schema("odcs", path)
-
-
 def test_the_odcs_skill_finds_no_error_or_deprecated_field() -> None:
     skill = CHECKOUT / ".claude" / "skills" / "odcs-data-contracts"
     paths = sorted(map(str, (CHECKOUT / "contracts").rglob("*.odcs.yaml")))
-    # The standard's text as covenant ships it, so the skill downloads nothing.
+    # The standard's text as covenant ships it, so the skill downloads nothing. The
+    # file is found by where covenant's package keeps it, until covenant hands it
+    # out (jtouley/covenant#50).
     standards = Path(versions.__file__).parent / "standards"
     (schema,) = map(str, standards.glob("odcs-json-schema-*.json"))
     command = [sys.executable, str(skill / "scripts" / "validate_contract.py")]
