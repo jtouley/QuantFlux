@@ -87,5 +87,6 @@ are in `covenant.yaml`.
 
 ## Pull requests
 
-Run `make check` before opening a pull request. Review source terms and
+Lint before pushing (`make lint`). The push runs the test files edited on the
+branch, and CI runs every test; nobody picks tests. Review source terms and
 contracts before enabling a fetch.

@@ -1,5 +1,12 @@
 # Install once: uv run pre-commit install. `make check`, and so CI, runs every hook on every file.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
 repos:
+  # At a push, only the test files edited on the branch run, chosen from the diff. CI runs every test.
+  - repo: https://github.com/jtouley/shared-ci
+    rev: cddf7adc861562600b1f19078360215ad6def175
+    hooks:
+      - id: edited-tests
   # This repository is public. A key, a data file or a private config that reaches it stays in its history.
   # Ported from health-data-registry and coffee-data-tracker.
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -10,6 +17,8 @@ repos:
         args: [--assume-in-merge]
       - id: check-added-large-files
         args: [--maxkb=500, --enforce-all]
+        # default_stages doesn't reach a hook whose own definition names the push stage; this does. The same below.
+        stages: [pre-commit]
       - id: detect-private-key
       - id: check-yaml
       - id: check-toml
@@ -17,15 +26,19 @@ repos:
       - id: check-case-conflict
       - id: check-symlinks
       - id: check-executables-have-shebangs
+        stages: [pre-commit]
       - id: check-shebang-scripts-are-executable
+        stages: [pre-commit]
         # Copied by `covenant skills`, so byte for byte. Every other hook reads them too.
         exclude: &copied ^\.claude/skills/(covenant-review/|odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
       - id: mixed-line-ending
         args: [--fix=lf]
         exclude: *copied
       - id: end-of-file-fixer
+        stages: [pre-commit]
         exclude: *copied
       - id: trailing-whitespace
+        stages: [pre-commit]
         exclude: *copied
   - repo: local
     hooks:
