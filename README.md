@@ -1120,9 +1120,12 @@ stands still, and nobody is judged on days it lacks. Each new ID starts with fre
 ## Develop
 
 ```sh
-uv run --locked pre-commit install   # once per clone
-make check                           # every gate on every file, then the tests
+uv run --locked pre-commit install   # once per clone; run it again in an existing one
+make lint                            # before pushing: every gate on every file
 ```
+
+A push runs the test files edited on the branch since it left `origin/main`, and CI runs
+every test, so nobody picks tests. A break in a test nobody edited shows only in CI.
 
 `make check` runs what CI runs on a pull request: the hooks, covenant's code gates and
 every test, with all branches of `gate.py` and a floor for the rest. It needs Git, Node
